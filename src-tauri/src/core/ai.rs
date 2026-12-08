@@ -6,6 +6,7 @@ use ort::{
     value::Tensor,
 };
 use std::{
+    cell::RefCell,
     fs,
     io::{Read, Write},
     path::{Path, PathBuf},
@@ -13,6 +14,10 @@ use std::{
     time::{Duration, Instant},
 };
 use tauri::Emitter;
+
+thread_local! {
+    static AI_RESIZER: RefCell<fir::Resizer> = RefCell::new(fir::Resizer::new());
+}
 
 #[derive(Clone, Copy)]
 struct ModelSpec {
@@ -22,6 +27,7 @@ struct ModelSpec {
     description: &'static str,
     url: &'static str,
     size_bytes: u64,
+    blake3_hex: &'static str,
 }
 
 const NIMA_SPEC: ModelSpec = ModelSpec {
@@ -29,8 +35,9 @@ const NIMA_SPEC: ModelSpec = ModelSpec {
     file_name: "nima_mobilenet_aesthetic.onnx",
     name: "NIMA 美學品質模型",
     description: "評估畫面構圖、光影與美感（MobileNet ONNX），用於推薦最佳照片",
-    url: "https://huggingface.co/cromsc/nima-mobilenet-aesthetic/resolve/main/nima_mobilenet_aesthetic.onnx",
+    url: "https://huggingface.co/cromsc/nima-mobilenet-aesthetic/resolve/9884a024f1f186109a52a111a99733f5b281e6d8/nima_mobilenet_aesthetic.onnx",
     size_bytes: 12_867_270,
+    blake3_hex: "c9aaed6c0ce767aa2563a1c588654697866701209fa89725c845f21ddca7d3d3",
 };
 
 const ULTRAFACE_SPEC: ModelSpec = ModelSpec {
@@ -40,9 +47,26 @@ const ULTRAFACE_SPEC: ModelSpec = ModelSpec {
     description: "偵測人臉位置並優先評估臉部與眼部對焦清晰度，避免淺景深誤判為模糊",
     url: "https://huggingface.co/onnxmodelzoo/version-RFB-320/resolve/6fd293d22b523ec88959f104b8eef5395e3adfbc/version-RFB-320.onnx",
     size_bytes: 1_270_727,
+    blake3_hex: "4c2ef850b89fa92539cf4e4dd32f5ba6dbd3fec2a26c56245c80eabfcdebc2d6",
 };
 
 const MODEL_SPECS: [ModelSpec; 2] = [NIMA_SPEC, ULTRAFACE_SPEC];
+
+pub(crate) fn file_blake3_hex(path: &Path) -> Result<String, String> {
+    let mut file = fs::File::open(path).map_err(|error| format!("無法讀取模型檔：{error}"))?;
+    let mut hasher = blake3::Hasher::new();
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let read = file
+            .read(&mut buffer)
+            .map_err(|error| format!("無法驗證模型檔：{error}"))?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(hasher.finalize().to_hex().to_string())
+}
 
 static ORT_ENV: LazyLock<Result<Environment, String>> = LazyLock::new(|| {
     ort::init()
@@ -70,6 +94,7 @@ pub struct LoadedOnnxModels {
 pub struct AiState {
     models_dir: PathBuf,
     loaded: Arc<Mutex<Option<Arc<LoadedOnnxModels>>>>,
+    download_lock: Arc<Mutex<()>>,
 }
 
 impl AiState {
@@ -77,6 +102,7 @@ impl AiState {
         Self {
             models_dir,
             loaded: Arc::new(Mutex::new(None)),
+            download_lock: Arc::new(Mutex::new(())),
         }
     }
 
@@ -120,7 +146,17 @@ impl AiState {
     fn is_installed(&self, spec: ModelSpec) -> bool {
         let path = self.model_path(spec);
         fs::metadata(&path)
-            .map(|metadata| metadata.is_file() && metadata.len() > 100_000)
+            .map(|metadata| metadata.is_file() && metadata.len() == spec.size_bytes)
+            .unwrap_or(false)
+    }
+
+    fn verify_installed(&self, spec: ModelSpec) -> bool {
+        if !self.is_installed(spec) {
+            return false;
+        }
+        let path = self.model_path(spec);
+        file_blake3_hex(&path)
+            .map(|digest| digest == spec.blake3_hex)
             .unwrap_or(false)
     }
 
@@ -151,6 +187,10 @@ impl AiState {
     }
 
     pub fn download_models(&self, app: &tauri::AppHandle) -> Result<AiModelStatus, String> {
+        let _download_guard = self
+            .download_lock
+            .lock()
+            .map_err(|_| "AI 模型下載狀態異常，請稍後再試".to_string())?;
         fs::create_dir_all(&self.models_dir)
             .map_err(|error| format!("無法建立 AI 模型資料夾：{error}"))?;
 
@@ -160,7 +200,7 @@ impl AiState {
             .new_agent();
 
         for spec in MODEL_SPECS {
-            if self.is_installed(spec) {
+            if self.verify_installed(spec) {
                 continue;
             }
             let target = self.model_path(spec);
@@ -186,45 +226,62 @@ impl AiState {
                 .and_then(|value| value.to_str().ok())
                 .and_then(|value| value.parse::<u64>().ok())
                 .unwrap_or(spec.size_bytes);
+            if total_bytes > spec.size_bytes.saturating_add(4096) {
+                return Err(format!("{} 檔案大小異常，已中止下載", spec.name));
+            }
 
             let mut reader = response.into_body().into_reader();
             let mut file =
                 fs::File::create(&temp).map_err(|error| format!("無法建立暫存模型檔：{error}"))?;
             let mut buffer = vec![0u8; 64 * 1024];
             let mut downloaded = 0_u64;
+            let mut hasher = blake3::Hasher::new();
             let mut last_emit = Instant::now();
+            let max_allowed_bytes = spec.size_bytes.saturating_add(4096);
 
-            loop {
-                let read = reader
-                    .read(&mut buffer)
-                    .map_err(|error| format!("下載 {} 中斷：{error}", spec.name))?;
-                if read == 0 {
-                    break;
+            let write_result: Result<(), String> = (|| {
+                loop {
+                    let read = reader
+                        .read(&mut buffer)
+                        .map_err(|error| format!("下載 {} 中斷：{error}", spec.name))?;
+                    if read == 0 {
+                        break;
+                    }
+                    downloaded = downloaded.saturating_add(read as u64);
+                    if downloaded > max_allowed_bytes {
+                        return Err(format!("下載的 {} 超出預期大小，已中止", spec.name));
+                    }
+                    hasher.update(&buffer[..read]);
+                    file.write_all(&buffer[..read])
+                        .map_err(|error| format!("寫入 {} 失敗：{error}", spec.name))?;
+                    if last_emit.elapsed() >= Duration::from_millis(120) {
+                        last_emit = Instant::now();
+                        let _ = app.emit(
+                            "cadris://ai-download-progress",
+                            AiDownloadProgress {
+                                model_id: spec.id.into(),
+                                model_name: spec.name.into(),
+                                downloaded_bytes: downloaded,
+                                total_bytes,
+                                done: false,
+                            },
+                        );
+                    }
                 }
-                file.write_all(&buffer[..read])
-                    .map_err(|error| format!("寫入 {} 失敗：{error}", spec.name))?;
-                downloaded += read as u64;
-                if last_emit.elapsed() >= Duration::from_millis(120) {
-                    last_emit = Instant::now();
-                    let _ = app.emit(
-                        "cadris://ai-download-progress",
-                        AiDownloadProgress {
-                            model_id: spec.id.into(),
-                            model_name: spec.name.into(),
-                            downloaded_bytes: downloaded,
-                            total_bytes,
-                            done: false,
-                        },
-                    );
-                }
-            }
-            file.flush()
-                .map_err(|error| format!("完成寫入 {} 失敗：{error}", spec.name))?;
+                file.flush()
+                    .map_err(|error| format!("完成寫入 {} 失敗：{error}", spec.name))?;
+                Ok(())
+            })();
             drop(file);
-
-            if downloaded < 100_000 {
+            if let Err(error) = write_result {
                 let _ = fs::remove_file(&temp);
-                return Err(format!("下載的 {} 檔案不完整", spec.name));
+                return Err(error);
+            }
+
+            let digest = hasher.finalize().to_hex().to_string();
+            if downloaded != spec.size_bytes || digest != spec.blake3_hex {
+                let _ = fs::remove_file(&temp);
+                return Err(format!("下載的 {} 完整性驗證失敗，請重試", spec.name));
             }
             fs::rename(&temp, &target).map_err(|error| {
                 let _ = fs::remove_file(&temp);
@@ -271,8 +328,8 @@ impl AiState {
 
         let nima_path = self.model_path(NIMA_SPEC);
         let ultraface_path = self.model_path(ULTRAFACE_SPEC);
-        let has_nima = self.is_installed(NIMA_SPEC);
-        let has_ultraface = self.is_installed(ULTRAFACE_SPEC);
+        let has_nima = self.verify_installed(NIMA_SPEC);
+        let has_ultraface = self.verify_installed(ULTRAFACE_SPEC);
         if !has_nima && !has_ultraface {
             return None;
         }
@@ -355,30 +412,98 @@ fn build_session(env: &Environment, model_path: &Path) -> Result<(Session, bool)
     Ok((session, false))
 }
 
-fn resize_rgb_exact(rgb: &image::RgbImage, dst_w: u32, dst_h: u32) -> Option<Vec<u8>> {
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct LetterboxMapping {
+    pub(crate) dst_w: f32,
+    pub(crate) dst_h: f32,
+    pub(crate) pad_x: f32,
+    pub(crate) pad_y: f32,
+    pub(crate) inner_w: f32,
+    pub(crate) inner_h: f32,
+}
+
+impl LetterboxMapping {
+    pub(crate) fn map_box_to_source(
+        self,
+        x1: f32,
+        y1: f32,
+        x2: f32,
+        y2: f32,
+    ) -> Option<(f32, f32, f32, f32)> {
+        if ![x1, y1, x2, y2].iter().all(|v| v.is_finite())
+            || self.inner_w <= 0.0
+            || self.inner_h <= 0.0
+        {
+            return None;
+        }
+        let sx1 = ((x1 * self.dst_w - self.pad_x) / self.inner_w).clamp(0.0, 1.0);
+        let sy1 = ((y1 * self.dst_h - self.pad_y) / self.inner_h).clamp(0.0, 1.0);
+        let sx2 = ((x2 * self.dst_w - self.pad_x) / self.inner_w).clamp(0.0, 1.0);
+        let sy2 = ((y2 * self.dst_h - self.pad_y) / self.inner_h).clamp(0.0, 1.0);
+        Some((sx1, sy1, sx2, sy2))
+    }
+}
+
+pub(crate) fn resize_rgb_letterbox(
+    rgb: &image::RgbImage,
+    dst_w: u32,
+    dst_h: u32,
+    pad_value: u8,
+) -> Option<(Vec<u8>, LetterboxMapping)> {
     let (src_w, src_h) = rgb.dimensions();
-    if src_w == 0 || src_h == 0 {
+    if src_w == 0 || src_h == 0 || dst_w == 0 || dst_h == 0 {
         return None;
     }
-    if src_w == dst_w && src_h == dst_h {
-        return Some(rgb.as_raw().clone());
+    let scale = (dst_w as f64 / src_w as f64).min(dst_h as f64 / src_h as f64);
+    let inner_w = ((src_w as f64 * scale).round() as u32).clamp(1, dst_w);
+    let inner_h = ((src_h as f64 * scale).round() as u32).clamp(1, dst_h);
+    let pad_x = (dst_w - inner_w) / 2;
+    let pad_y = (dst_h - inner_h) / 2;
+    let mapping = LetterboxMapping {
+        dst_w: dst_w as f32,
+        dst_h: dst_h as f32,
+        pad_x: pad_x as f32,
+        pad_y: pad_y as f32,
+        inner_w: inner_w as f32,
+        inner_h: inner_h as f32,
+    };
+
+    let scaled = if src_w == inner_w && src_h == inner_h {
+        rgb.as_raw().clone()
+    } else {
+        let source =
+            fir::images::ImageRef::new(src_w, src_h, rgb.as_raw(), fir::PixelType::U8x3).ok()?;
+        let mut target = fir::images::Image::new(inner_w, inner_h, fir::PixelType::U8x3);
+        let options = fir::ResizeOptions::new()
+            .resize_alg(fir::ResizeAlg::Convolution(fir::FilterType::Bilinear));
+        AI_RESIZER
+            .with(|resizer| resizer.borrow_mut().resize(&source, &mut target, &options))
+            .ok()?;
+        target.into_vec()
+    };
+
+    if inner_w == dst_w && inner_h == dst_h {
+        return Some((scaled, mapping));
     }
-    let source =
-        fir::images::ImageRef::new(src_w, src_h, rgb.as_raw(), fir::PixelType::U8x3).ok()?;
-    let mut target = fir::images::Image::new(dst_w, dst_h, fir::PixelType::U8x3);
-    let options = fir::ResizeOptions::new()
-        .resize_alg(fir::ResizeAlg::Convolution(fir::FilterType::Bilinear));
-    fir::Resizer::new()
-        .resize(&source, &mut target, &options)
-        .ok()?;
-    Some(target.into_vec())
+
+    let mut canvas = vec![pad_value; (dst_w as usize) * (dst_h as usize) * 3];
+    let row_bytes = (inner_w as usize) * 3;
+    let dst_stride = (dst_w as usize) * 3;
+    let pad_x_bytes = (pad_x as usize) * 3;
+    for row in 0..(inner_h as usize) {
+        let src_start = row * row_bytes;
+        let dst_start = ((pad_y as usize) + row) * dst_stride + pad_x_bytes;
+        canvas[dst_start..dst_start + row_bytes]
+            .copy_from_slice(&scaled[src_start..src_start + row_bytes]);
+    }
+    Some((canvas, mapping))
 }
 
 impl LoadedOnnxModels {
     /// Predicts an aesthetic score in `0..=100` using NIMA MobileNet ONNX (`[1, 224, 224, 3]` NHWC).
     pub fn predict_aesthetic_score(&self, rgb: &image::RgbImage) -> Option<u8> {
         let session_mutex = self.nima.as_ref()?;
-        let resized = resize_rgb_exact(rgb, 224, 224)?;
+        let (resized, _) = resize_rgb_letterbox(rgb, 224, 224, 128)?;
         let input_data = resized
             .into_iter()
             .map(|px| (px as f32 / 127.5) - 1.0)
@@ -387,6 +512,9 @@ impl LoadedOnnxModels {
 
         let mut session = session_mutex.lock().ok()?;
         let outputs = session.run(ort::inputs![tensor]).ok()?;
+        if outputs.len() == 0 {
+            return None;
+        }
         let (_, probs) = outputs[0].try_extract_tensor::<f32>().ok()?;
         if probs.len() < 10 {
             return None;
@@ -394,13 +522,19 @@ impl LoadedOnnxModels {
         let mut expected = 0.0_f32;
         let mut sum = 0.0_f32;
         for (index, &prob) in probs.iter().take(10).enumerate() {
+            if !prob.is_finite() || prob < 0.0 {
+                return None;
+            }
             expected += (index as f32 + 1.0) * prob;
             sum += prob;
         }
-        if sum <= 0.01 {
+        if !sum.is_finite() || sum <= 0.01 {
             return None;
         }
         let mean_1_to_10 = expected / sum;
+        if !mean_1_to_10.is_finite() {
+            return None;
+        }
         // Map typical AVA NIMA scores (~3.2–7.4) smoothly onto 0..100 for culling comparison.
         let normalized = ((mean_1_to_10 - 3.0) / 4.2 * 100.0).clamp(0.0, 100.0);
         Some(normalized.round() as u8)
@@ -411,7 +545,7 @@ impl LoadedOnnxModels {
         let Some(session_mutex) = self.ultraface.as_ref() else {
             return Vec::new();
         };
-        let Some(resized) = resize_rgb_exact(rgb, 320, 240) else {
+        let Some((resized, mapping)) = resize_rgb_letterbox(rgb, 320, 240, 127) else {
             return Vec::new();
         };
         const PLANE: usize = 320 * 240;
@@ -430,6 +564,9 @@ impl LoadedOnnxModels {
         let Ok(outputs) = session.run(ort::inputs![tensor]) else {
             return Vec::new();
         };
+        if outputs.len() < 2 {
+            return Vec::new();
+        }
         let Ok((_, scores)) = outputs[0].try_extract_tensor::<f32>() else {
             return Vec::new();
         };
@@ -441,13 +578,17 @@ impl LoadedOnnxModels {
         let count = (scores.len() / 2).min(boxes.len() / 4);
         for index in 0..count {
             let face_score = scores[index * 2 + 1];
-            if face_score < 0.70 {
+            if !face_score.is_finite() || face_score < 0.70 {
                 continue;
             }
-            let x1 = boxes[index * 4].clamp(0.0, 1.0);
-            let y1 = boxes[index * 4 + 1].clamp(0.0, 1.0);
-            let x2 = boxes[index * 4 + 2].clamp(0.0, 1.0);
-            let y2 = boxes[index * 4 + 3].clamp(0.0, 1.0);
+            let Some((x1, y1, x2, y2)) = mapping.map_box_to_source(
+                boxes[index * 4],
+                boxes[index * 4 + 1],
+                boxes[index * 4 + 2],
+                boxes[index * 4 + 3],
+            ) else {
+                continue;
+            };
             if x2 - x1 < 0.03 || y2 - y1 < 0.03 {
                 continue;
             }

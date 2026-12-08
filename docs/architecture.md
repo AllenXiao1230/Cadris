@@ -16,17 +16,22 @@ Cadris/
 │   ├── lib/
 │   │   ├── constants.ts               # 格點尺寸、副檔名、主題與預設快捷鍵
 │   │   ├── format.ts                  # 檔案大小、星等、時間、排序與快捷鍵格式化
+│   │   ├── format.test.ts             # 格式化與 CJK DOM ID 防碰撞測試
+│   │   ├── glassOptics.ts             # WebGL2 液態玻璃暗色光學預設參數（折射／高光／色散）
+│   │   ├── tauriApi.ts                # 強型別 Tauri IPC 命令封裝層
 │   │   ├── preferences.ts             # localStorage 偏好讀寫與範圍驗證
 │   │   ├── library.ts                 # RAW 配對、連拍分組、多選、快取鍵與格點導覽
 │   │   ├── library.test.ts            # 圖庫規則 Node 單元測試
-│   │   ├── thumbnailCache.ts          # 預覽來源 LRU 快取與優先權排程佇列
-│   │   └── thumbnailCache.test.ts     # 排程佇列與併發上限測試
+│   │   ├── thumbnailCache.ts          # 預覽來源 LRU 快取、世代防護與優先權排程佇列
+│   │   └── thumbnailCache.test.ts     # 排程佇列、世代競爭與併發上限測試
 │   ├── hooks/
+│   │   ├── useAiAssistance.ts         # 離線 AI 模型狀態、下載與分析進度管理
 │   │   ├── usePreferences.ts          # 偏好設定狀態與持久化同步
 │   │   ├── useViewportPanZoom.ts      # 單張／比較檢視縮放與平移控制
 │   │   └── usePhotoKeyboard.ts        # 全域鍵盤操作與快捷鍵錄製
 │   └── components/
-│       ├── common/                    # 跨檢視共用元件（CachedPhotoImage、Icon）
+│       ├── liquid-glass/              # WebGL2 液態玻璃引擎（源自 bilalgursen/liquid-glass：engine、dom-snapshot、GlassLayer、GlassLens）
+│       ├── common/                    # 跨檢視共用元件（CachedPhotoImage、ErrorBoundary、Icon）
 │       ├── layout/                    # 殼層版面元件（Header、Toolbar、BottomDock、Empty、Progress、Banner）
 │       ├── gallery/                   # 虛擬化圖庫與進階篩選（GalleryView、AdvancedFilters）
 │       ├── review/                    # 單張與多張比較檢視（LoupeView、CompareView）
@@ -60,6 +65,7 @@ Cadris/
 │       └── tests.rs                   # Rust 單元與整合測試
 ├── docs/
 │   ├── architecture.md                # 本文件
+│   ├── task-log.md                    # 專案任務完成紀錄
 │   ├── release-smoke-test.md          # 發行前實機驗收清單
 │   └── assets/icon-concepts/          # 應用程式圖示設計草稿（不參與打包）
 ├── e2e/cadris.spec.ts                 # Playwright 瀏覽器端對端流程測試

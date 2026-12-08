@@ -2,11 +2,13 @@ use crate::{
     commands::run_blocking,
     core::{
         db::DbState,
-        export::export_library_decisions,
+        export::{read_export_rows, write_export_rows},
         paths::cache_directory,
-        protocol::{clear_preview_sources, PreviewState},
-        sync::{flush_native_sync_queue, read_native_sync_status},
-        thumbnails::{cache_status_for, prune_thumbnail_cache_to_limit},
+        protocol::{clear_preview_sources, evict_preview_paths, PreviewState},
+        sync::{flush_native_sync_queue_detached, read_native_sync_status},
+        thumbnails::{
+            cache_status_from_disk, prune_thumbnail_cache_to_limit, scan_cache_directory,
+        },
     },
     models::{CacheStatus, ExportRequest, NativeSyncStatus},
 };
@@ -24,9 +26,10 @@ pub async fn export_decisions(
 ) -> Result<(), String> {
     let db = db.inner().clone();
     run_blocking(move || {
-        db.with_manifest(Path::new(&root), |connection, _| {
-            export_library_decisions(connection, request)
-        })
+        let rows = db.with_manifest(Path::new(&root), |connection, _| {
+            read_export_rows(connection)
+        })?;
+        write_export_rows(rows, request)
     })
     .await
 }
@@ -54,7 +57,16 @@ pub async fn retry_native_sync(
     run_blocking(move || {
         let root_path = PathBuf::from(&root);
         db.with_manifest(&root_path, |connection, _| {
-            flush_native_sync_queue(&root_path, connection, 512)?;
+            connection
+                .execute(
+                    "UPDATE native_sync_queue SET attempts = 0, last_error = NULL",
+                    [],
+                )
+                .map_err(|error| format!("無法重設 Finder 同步佇列：{error}"))?;
+            Ok(())
+        })?;
+        flush_native_sync_queue_detached(&db, &root_path, 512, true)?;
+        db.with_manifest(&root_path, |connection, _| {
             read_native_sync_status(connection)
         })
     })
@@ -69,8 +81,8 @@ pub async fn repair_native_sync(
     let db = db.inner().clone();
     run_blocking(move || {
         let root_path = PathBuf::from(&root);
-        db.with_manifest(&root_path, |connection, _| {
-            if cfg!(target_os = "macos") {
+        if cfg!(target_os = "macos") {
+            db.with_manifest(&root_path, |connection, _| {
                 connection
                     .execute(
                         "INSERT INTO native_sync_queue(relative_path, decision, queued_at, attempts, last_error)
@@ -79,8 +91,11 @@ pub async fn repair_native_sync(
                         [],
                     )
                     .map_err(|error| format!("無法重建 Finder 同步佇列：{error}"))?;
-                flush_native_sync_queue(&root_path, connection, 512)?;
-            }
+                Ok(())
+            })?;
+            flush_native_sync_queue_detached(&db, &root_path, 512, true)?;
+        }
+        db.with_manifest(&root_path, |connection, _| {
             read_native_sync_status(connection)
         })
     })
@@ -92,8 +107,9 @@ pub async fn cache_status(db: State<'_, DbState>, root: String) -> Result<CacheS
     let db = db.inner().clone();
     run_blocking(move || {
         let root_path = PathBuf::from(root);
+        let (bytes, files, available_bytes) = scan_cache_directory(&root_path);
         db.with_manifest(&root_path, |connection, _| {
-            cache_status_for(&root_path, connection)
+            cache_status_from_disk(bytes, files, available_bytes, connection)
         })
     })
     .await
@@ -101,10 +117,12 @@ pub async fn cache_status(db: State<'_, DbState>, root: String) -> Result<CacheS
 
 #[tauri::command]
 pub async fn set_cache_limit(
+    preview_state: State<'_, PreviewState>,
     db: State<'_, DbState>,
     root: String,
     limit_mb: u64,
 ) -> Result<CacheStatus, String> {
+    let preview_state = preview_state.inner().clone();
     let db = db.inner().clone();
     run_blocking(move || {
         let root_path = PathBuf::from(root);
@@ -116,12 +134,17 @@ pub async fn set_cache_limit(
                     [limit_mb.to_string()],
                 )
                 .map_err(|error| format!("無法更新快取上限：{error}"))?;
-            prune_thumbnail_cache_to_limit(
-                &cache_directory(&root_path),
-                limit_mb * 1024 * 1024,
-                None,
-            );
-            cache_status_for(&root_path, connection)
+            Ok(())
+        })?;
+        let removed = prune_thumbnail_cache_to_limit(
+            &cache_directory(&root_path),
+            limit_mb * 1024 * 1024,
+            None,
+        );
+        evict_preview_paths(&preview_state, &removed);
+        let (bytes, files, available_bytes) = scan_cache_directory(&root_path);
+        db.with_manifest(&root_path, |connection, _| {
+            cache_status_from_disk(bytes, files, available_bytes, connection)
         })
     })
     .await
@@ -142,8 +165,9 @@ pub async fn clear_thumbnail_cache(
         if cache.exists() {
             fs::remove_dir_all(&cache).map_err(|error| format!("無法清除衍生預覽快取：{error}"))?;
         }
+        let (bytes, files, available_bytes) = scan_cache_directory(&root_path);
         db.with_manifest(&root_path, |connection, _| {
-            cache_status_for(&root_path, connection)
+            cache_status_from_disk(bytes, files, available_bytes, connection)
         })
     })
     .await

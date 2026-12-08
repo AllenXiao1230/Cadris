@@ -3,12 +3,12 @@ import { readFileSync } from "node:fs";
 const css = readFileSync(new URL("../src/styles/App.css", import.meta.url), "utf8");
 const themes = [
   ["midnight", /:root\s*\{([\s\S]*?)\n\}/],
-  ["graphite", /\.app\[data-theme="graphite"\]\s*\{([^}]*)\}/],
-  ["warm", /\.app\[data-theme="warm"\]\s*\{([^}]*)\}/],
-  ["ocean", /\.app\[data-theme="ocean"\]\s*\{([^}]*)\}/],
-  ["plum", /\.app\[data-theme="plum"\]\s*\{([^}]*)\}/],
-  ["amber", /\.app\[data-theme="amber"\]\s*\{([^}]*)\}/],
-  ["slate", /\.app\[data-theme="slate"\]\s*\{([^}]*)\}/],
+  ["graphite", /(?::root\[data-theme="graphite"\],\s*)?\.app\[data-theme="graphite"\]\s*\{([^}]*)\}/],
+  ["warm", /(?::root\[data-theme="warm"\],\s*)?\.app\[data-theme="warm"\]\s*\{([^}]*)\}/],
+  ["ocean", /(?::root\[data-theme="ocean"\],\s*)?\.app\[data-theme="ocean"\]\s*\{([^}]*)\}/],
+  ["plum", /(?::root\[data-theme="plum"\],\s*)?\.app\[data-theme="plum"\]\s*\{([^}]*)\}/],
+  ["amber", /(?::root\[data-theme="amber"\],\s*)?\.app\[data-theme="amber"\]\s*\{([^}]*)\}/],
+  ["slate", /(?::root\[data-theme="slate"\],\s*)?\.app\[data-theme="slate"\]\s*\{([^}]*)\}/],
 ];
 
 function readTokens(block) {
@@ -29,14 +29,27 @@ const root = readTokens(themes[0][1].exec(css)?.[1] ?? "");
 let failed = false;
 for (const [name, pattern] of themes) {
   const tokens = { ...root, ...readTokens(pattern.exec(css)?.[1] ?? "") };
-  for (const [foreground, background] of [["ink", "app-background"], ["muted", "app-background"], ["quiet", "app-background"], ["on-accent", "accent"], ["on-danger", "danger"]]) {
+  for (const [foreground, background] of [
+    ["ink", "app-background"],
+    ["muted", "app-background"],
+    ["quiet", "app-background"],
+    ["accent", "app-background"],
+    ["success", "app-background"],
+    ["warning", "app-background"],
+    ["on-accent", "accent"],
+    ["on-danger", "danger"],
+  ]) {
     const ratio = contrast(tokens[foreground], tokens[background]);
     if (ratio < 4.5) { console.error(`${name}: ${foreground} / ${background} is ${ratio.toFixed(2)}:1`); failed = true; }
     else console.log(`${name}: ${foreground} / ${background} is ${ratio.toFixed(2)}:1`);
   }
 }
 const withoutThemeDeclarations = themes.reduce((output, [, pattern]) => output.replace(pattern, ""), css);
-const hardcodedColors = [...withoutThemeDeclarations.matchAll(/#[0-9a-fA-F]{3,8}\b|(?<![-\w])(?:black|white|transparent)(?![-\w])/gi)].map((match) => match[0]);
+const hardcodedColors = [
+  ...withoutThemeDeclarations.matchAll(
+    /#[0-9a-fA-F]{3,8}\b|(?<![-\w])(?:black|white|transparent)(?![-\w])|\b(?:rgba?|hsla?|oklch)\s*\(/gi,
+  ),
+].map((match) => match[0]);
 if (hardcodedColors.length) {
   console.error(`Theme tokens must own every color literal outside their declarations: ${hardcodedColors.join(", ")}`);
   failed = true;

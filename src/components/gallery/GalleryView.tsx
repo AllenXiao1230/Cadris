@@ -1,5 +1,5 @@
 import { memo, useMemo, type MouseEvent, type RefObject, type UIEvent } from "react";
-import { GRID_PADDING, labels } from "../../lib/constants";
+import { GRID_GAP, GRID_PADDING, labels } from "../../lib/constants";
 import { optionId, ratingLabel } from "../../lib/format";
 import type {
   AssistanceResult,
@@ -8,7 +8,6 @@ import type {
   GalleryRow,
   GridMode,
   LibraryItem,
-  Photo,
   PreviewProfile,
 } from "../../types/photo";
 import { CachedPhotoImage } from "../common/CachedPhotoImage";
@@ -159,6 +158,8 @@ function getCardState(
 
 export function GalleryView(props: GalleryViewProps) {
   const comparisonSet = useMemo(() => new Set(props.comparison), [props.comparison]);
+  const activeItem = props.libraryItems[props.active];
+  const activeOptionId = activeItem ? optionId(activeItem.primary.relativePath) : undefined;
   const shared = {
     root: props.root,
     previewProfile: props.previewProfile,
@@ -170,16 +171,19 @@ export function GalleryView(props: GalleryViewProps) {
   };
 
   if (props.gridMode === "square") {
+    const rowStride = props.cardHeight + GRID_GAP;
+    const contentHeight = props.rowCount > 0 ? props.rowCount * rowStride - GRID_GAP + GRID_PADDING * 2 : GRID_PADDING * 2;
     return (
       <section className="grid-viewport" ref={props.gridViewportRef} aria-label={`${props.libraryItems.length} 個圖庫項目的正方形圖庫`} onScroll={props.onScroll}>
-        <div className="grid-spacer" style={{ height: Math.max(props.gridBounds.height, props.rowCount * props.cardHeight + GRID_PADDING * 2) }}>
+        <div className="grid-spacer" style={{ height: Math.max(props.gridBounds.height, contentHeight) }}>
           <div
             className="grid square-grid"
             role="listbox"
             aria-label="照片選取清單"
             aria-multiselectable="true"
+            aria-activedescendant={activeOptionId}
             style={{
-              top: props.firstRow * props.cardHeight + GRID_PADDING,
+              top: props.firstRow * rowStride + GRID_PADDING,
               left: GRID_PADDING,
               right: GRID_PADDING,
               gridTemplateColumns: `repeat(${props.columnCount}, minmax(0, 1fr))`,
@@ -213,10 +217,11 @@ export function GalleryView(props: GalleryViewProps) {
           role="listbox"
           aria-label="照片選取清單"
           aria-multiselectable="true"
+          aria-activedescendant={activeOptionId}
           style={{ top: props.galleryRows[props.firstGalleryRow]?.top ?? GRID_PADDING, left: GRID_PADDING, right: GRID_PADDING }}
         >
-          {props.galleryRows.slice(props.firstGalleryRow, props.lastGalleryRow).map((row: GalleryRow) => (
-            <div className="photo-row" key={row.top} style={{ height: row.height }}>
+          {props.galleryRows.slice(props.firstGalleryRow, props.lastGalleryRow).map((row: GalleryRow, rowOffset) => (
+            <div className="photo-row" key={row.items[0]?.item.key ?? props.firstGalleryRow + rowOffset} style={{ height: row.height }}>
               {row.items.map((entry: GalleryItem) => (
                 <Card
                   key={entry.item.key}
@@ -235,5 +240,3 @@ export function GalleryView(props: GalleryViewProps) {
     </section>
   );
 }
-
-export type { Photo };

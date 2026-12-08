@@ -56,4 +56,33 @@ describe("thumbnail request queue", () => {
     evictThumbnailSource("grid", "broken-key");
     expect(readThumbnailSource("grid", "broken-key")).toBeUndefined();
   });
+
+  it("does not hang or poison a new request when an older in-flight task settles after cache clear", async () => {
+    vi.useFakeTimers();
+    let resolveOld: ((value: string) => void) | null = null;
+    const oldReq = acquireThumbnail("same-key", "grid", () => new Promise<string>((resolve) => { resolveOld = resolve; }));
+    await vi.advanceTimersByTimeAsync(16);
+    expect(resolveOld).not.toBeNull();
+
+    // Clear cache while old request is in flight, then queue a fresh request under the same key.
+    clearThumbnailCache();
+    const newReq = acquireThumbnail("same-key", "grid", async () => "fresh-source");
+    // Old request finishes now: it must NOT delete the new task or repopulate the cache.
+    resolveOld!("stale-source");
+    await expect(oldReq.promise).resolves.toBe("");
+    rememberThumbnailSource("grid", "same-key", "stale-source", oldReq.generation);
+    expect(readThumbnailSource("grid", "same-key")).toBeUndefined();
+
+    await vi.advanceTimersByTimeAsync(32);
+    await expect(newReq.promise).resolves.toBe("fresh-source");
+  });
+
+  it("supports cancelling a queued preload before it starts", async () => {
+    vi.useFakeTimers();
+    const load = vi.fn().mockResolvedValue("thumbnail");
+    const cancel = preloadThumbnail("cancel-preload", "grid", "cancel-cache-key", load);
+    cancel();
+    await vi.advanceTimersByTimeAsync(32);
+    expect(load).not.toHaveBeenCalled();
+  });
 });

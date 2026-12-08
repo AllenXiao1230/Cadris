@@ -1,12 +1,8 @@
-use crate::models::ExportRequest;
+use crate::{core::paths::validate_relative_path, models::ExportRequest};
 use rusqlite::Connection;
-use std::{
-    collections::BTreeMap,
-    fs,
-    path::{Path, PathBuf},
-};
+use std::{collections::BTreeMap, fs, path::PathBuf};
 
-type ExportRow = (
+pub type ExportRow = (
     String,
     String,
     String,
@@ -25,17 +21,27 @@ fn decision_priority(decision: &str) -> u8 {
     }
 }
 
-pub fn export_library_decisions(
-    connection: &Connection,
-    request: ExportRequest,
-) -> Result<(), String> {
+fn csv_cell(value: &str) -> String {
+    let neutralized = if value
+        .chars()
+        .next()
+        .is_some_and(|first| matches!(first, '=' | '+' | '-' | '@' | '\t' | '\r'))
+    {
+        format!("'{value}")
+    } else {
+        value.to_string()
+    };
+    format!("\"{}\"", neutralized.replace('"', "\"\""))
+}
+
+pub fn read_export_rows(connection: &Connection) -> Result<Vec<ExportRow>, String> {
     let mut statement = connection
         .prepare_cached(
             "SELECT p.relative_path, p.name, p.extension, p.camera, p.lens, p.captured_at, d.decision, d.rating
              FROM library_photos p LEFT JOIN decisions d ON d.relative_path = p.relative_path ORDER BY p.relative_path",
         )
         .map_err(|error| format!("無法準備匯出：{error}"))?;
-    let rows: Vec<ExportRow> = statement
+    let rows = statement
         .query_map([], |row| {
             Ok((
                 row.get::<_, String>(0)?,
@@ -52,6 +58,10 @@ pub fn export_library_decisions(
         .map_err(|error| format!("無法讀取匯出資料：{error}"))?
         .collect::<Result<Vec<_>, _>>()
         .map_err(|error| format!("無法讀取匯出資料：{error}"))?;
+    Ok(rows)
+}
+
+pub fn write_export_rows(rows: Vec<ExportRow>, request: ExportRequest) -> Result<(), String> {
     let destination = PathBuf::from(request.destination);
     match request.format.as_str() {
         "csv" => {
@@ -71,7 +81,7 @@ pub fn export_library_decisions(
                         row.7.to_string(),
                     ]
                     .iter()
-                    .map(|value| format!("\"{}\"", value.replace('"', "\"\"")))
+                    .map(|value| csv_cell(value))
                     .collect::<Vec<_>>()
                     .join(","),
                 );
@@ -107,12 +117,15 @@ pub fn export_library_decisions(
             if destination.exists() {
                 return Err("選取的位置已有 Cadris XMP 輸出資料夾，請選擇另一個位置".into());
             }
-            fs::create_dir_all(&destination)
-                .map_err(|error| format!("無法建立 XMP 輸出資料夾：{error}"))?;
-            // Deduplicate paired RAW+JPEG sidecars deterministically, preferring reviewed/higher-rated entries.
+            // Deduplicate paired RAW+JPEG sidecars deterministically, rejecting unsafe paths first.
             let mut sidecars = BTreeMap::<PathBuf, (String, u8)>::new();
             for row in rows {
-                let sidecar = destination.join(Path::new(&row.0)).with_extension("xmp");
+                let relative = validate_relative_path(&row.0)
+                    .map_err(|_| format!("拒絕匯出不安全的相對路徑：{}", row.0))?;
+                let sidecar = destination.join(relative).with_extension("xmp");
+                if !sidecar.starts_with(&destination) {
+                    return Err(format!("拒絕匯出超出目標資料夾的路徑：{}", row.0));
+                }
                 let replace =
                     sidecars
                         .get(&sidecar)
@@ -124,6 +137,8 @@ pub fn export_library_decisions(
                     sidecars.insert(sidecar, (row.6, row.7));
                 }
             }
+            fs::create_dir_all(&destination)
+                .map_err(|error| format!("無法建立 XMP 輸出資料夾：{error}"))?;
             for (sidecar, (decision, rating)) in sidecars {
                 if let Some(parent) = sidecar.parent() {
                     fs::create_dir_all(parent)
@@ -143,4 +158,13 @@ pub fn export_library_decisions(
         _ => return Err("不支援的匯出格式".into()),
     }
     Ok(())
+}
+
+#[cfg(test)]
+pub fn export_library_decisions(
+    connection: &Connection,
+    request: ExportRequest,
+) -> Result<(), String> {
+    let rows = read_export_rows(connection)?;
+    write_export_rows(rows, request)
 }

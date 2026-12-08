@@ -205,7 +205,7 @@ fn thumbnail_cache_uses_native_preview_urls_and_reuses_files() {
     let original = original_image_source(&directory, "photo.png")
         .unwrap()
         .unwrap();
-    assert_eq!(original.path, source);
+    assert_eq!(original.path, fs::canonicalize(&source).unwrap());
     let previews = PreviewState::default();
     let url_first = register_preview_source(&previews, original.clone()).unwrap();
     let url_second = register_preview_source(&previews, original).unwrap();
@@ -301,7 +301,7 @@ fn renamed_photo_moves_its_saved_decision_when_identity_is_unambiguous() {
     let current_fingerprints = HashMap::from([("after.jpg".to_string(), "same-photo".to_string())]);
     let decisions = read_decisions(&connection).unwrap();
     migrate_renamed_decisions(
-        &connection,
+        &mut connection,
         &indexed,
         &current_paths,
         &current_fingerprints,
@@ -393,7 +393,7 @@ fn ambiguous_renamed_photo_requires_an_explicit_resolution() {
     ]);
     let decisions = read_decisions(&connection).unwrap();
     migrate_renamed_decisions(
-        &connection,
+        &mut connection,
         &indexed,
         &current_paths,
         &current_fingerprints,
@@ -854,5 +854,240 @@ fn finder_sync_preserves_unmanaged_tags_and_replaces_cadris_decision() {
     assert!(tags.iter().any(|tag| tag == "Client: Alice"));
     assert!(tags.iter().any(|tag| tag == "Cadris: Keep\n2"));
     assert!(!tags.iter().any(|tag| tag.starts_with("Cadris: Reject")));
+    fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
+fn xmp_export_rejects_traversal_and_absolute_paths() {
+    use crate::core::export::export_library_decisions;
+    let directory = test_directory("export-xmp-traversal");
+    let _ = fs::remove_dir_all(&directory);
+    fs::create_dir_all(&directory).unwrap();
+    let connection = open_manifest(&directory).unwrap();
+    connection
+        .execute(
+            "INSERT INTO library_photos(relative_path, name, extension, size, modified_at, indexed_at)
+             VALUES ('../escape.jpg', 'escape.jpg', 'JPG', 100, 1, unixepoch())",
+            [],
+        )
+        .unwrap();
+    let out_dir = directory.join("out");
+    fs::create_dir_all(&out_dir).unwrap();
+    let result = export_library_decisions(
+        &connection,
+        ExportRequest {
+            format: "xmp".into(),
+            destination: out_dir.to_string_lossy().into_owned(),
+        },
+    );
+    assert!(result.is_err());
+    assert!(!out_dir.join("escape.xmp").exists());
+    assert!(!directory.join("escape.xmp").exists());
+    drop(connection);
+    fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
+fn csv_export_neutralizes_formula_injection() {
+    use crate::core::export::export_library_decisions;
+    let directory = test_directory("export-csv-formula");
+    let _ = fs::remove_dir_all(&directory);
+    fs::create_dir_all(&directory).unwrap();
+    let connection = open_manifest(&directory).unwrap();
+    connection
+        .execute(
+            "INSERT INTO library_photos(relative_path, name, extension, size, modified_at, camera, indexed_at)
+             VALUES ('=CMD().jpg', '=CMD().jpg', 'JPG', 100, 1, '+SUM(A1:A2)', unixepoch())",
+            [],
+        )
+        .unwrap();
+    let csv_path = directory.join("out.csv");
+    export_library_decisions(
+        &connection,
+        ExportRequest {
+            format: "csv".into(),
+            destination: csv_path.to_string_lossy().into_owned(),
+        },
+    )
+    .unwrap();
+    let content = fs::read_to_string(&csv_path).unwrap();
+    assert!(content.contains("\"'=CMD().jpg\""));
+    assert!(content.contains("\"'+SUM(A1:A2)\""));
+    drop(connection);
+    fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
+fn unresolved_migration_conflict_survives_second_scan() {
+    let directory = test_directory("rename-conflict-second-scan");
+    let _ = fs::remove_dir_all(&directory);
+    fs::create_dir_all(&directory).unwrap();
+    let mut connection = open_manifest(&directory).unwrap();
+    let old = test_photo(&directory, "before.jpg");
+    let fp_initial = HashMap::from([(old.relative_path.clone(), "same-photo".into())]);
+    index_photos(&mut connection, &[old], &fp_initial, &HashMap::new()).unwrap();
+    connection
+        .execute(
+            "INSERT INTO decisions(relative_path, decision, rating, updated_at) VALUES ('before.jpg', 'keep', 5, unixepoch())",
+            [],
+        )
+        .unwrap();
+
+    // Scan 1: before.jpg replaced by ambiguous after-a.jpg and after-b.jpg.
+    let a = test_photo(&directory, "after-a.jpg");
+    let b = test_photo(&directory, "after-b.jpg");
+    let indexed_1 = read_indexed_photos(&connection).unwrap();
+    let current_paths = HashSet::from(["after-a.jpg".to_string(), "after-b.jpg".to_string()]);
+    let fp_after = HashMap::from([
+        ("after-a.jpg".to_string(), "same-photo".to_string()),
+        ("after-b.jpg".to_string(), "same-photo".to_string()),
+    ]);
+    let decisions_1 = read_decisions(&connection).unwrap();
+    migrate_renamed_decisions(
+        &mut connection,
+        &indexed_1,
+        &current_paths,
+        &fp_after,
+        &decisions_1,
+    )
+    .unwrap();
+    index_photos(
+        &mut connection,
+        &[a.clone(), b.clone()],
+        &fp_after,
+        &indexed_1,
+    )
+    .unwrap();
+
+    // Scan 2: before.jpg is no longer in library_photos, yet the conflict must survive!
+    let indexed_2 = read_indexed_photos(&connection).unwrap();
+    let decisions_2 = read_decisions(&connection).unwrap();
+    migrate_renamed_decisions(
+        &mut connection,
+        &indexed_2,
+        &current_paths,
+        &fp_after,
+        &decisions_2,
+    )
+    .unwrap();
+
+    let count: i64 = connection
+        .query_row(
+            "SELECT COUNT(*) FROM decision_migration_conflicts WHERE old_path = 'before.jpg'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, 1);
+    drop(connection);
+    fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
+fn paused_review_session_stays_latest_over_older_unpaused_session() {
+    use crate::commands::sessions::{resume_review_session_impl, update_review_session_impl};
+    let directory = test_directory("session-paused-order");
+    let _ = fs::remove_dir_all(&directory);
+    fs::create_dir_all(&directory).unwrap();
+    let db = DbState::default();
+
+    let first = update_review_session_impl(
+        &db,
+        &directory,
+        Some("session-old".into()),
+        Some("one.jpg".into()),
+        1,
+        10,
+        false,
+    )
+    .unwrap();
+    assert!(first.paused_at.is_none());
+
+    let second = update_review_session_impl(
+        &db,
+        &directory,
+        Some("session-new".into()),
+        Some("two.jpg".into()),
+        4,
+        10,
+        true,
+    )
+    .unwrap();
+    assert_eq!(second.id, "session-new");
+    assert!(second.paused_at.is_some());
+
+    let resumed = resume_review_session_impl(&db, &directory)
+        .unwrap()
+        .unwrap();
+    assert_eq!(resumed.id, "session-new");
+    assert!(resumed.paused_at.is_some());
+    fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
+fn protocol_404_response_sets_no_store_cache_control() {
+    use crate::core::protocol::read_preview_response;
+    use tauri::http;
+    let missing = read_preview_response(None);
+    assert_eq!(missing.status(), http::StatusCode::NOT_FOUND);
+    assert_eq!(
+        missing
+            .headers()
+            .get(http::header::CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok()),
+        Some("no-store")
+    );
+}
+
+#[test]
+fn letterbox_mapping_preserves_portrait_aspect_and_rejects_nan() {
+    use crate::core::ai::resize_rgb_letterbox;
+    let portrait = image::RgbImage::new(200, 400);
+    let (pixels, mapping) = resize_rgb_letterbox(&portrait, 320, 240, 127).unwrap();
+    assert_eq!(pixels.len(), 320 * 240 * 3);
+    assert_eq!(mapping.inner_h, 240.0);
+    assert_eq!(mapping.inner_w, 120.0);
+    assert_eq!(mapping.pad_x, 100.0);
+    // Center of letterboxed image maps back to center of portrait.
+    let (x1, y1, x2, y2) = mapping.map_box_to_source(0.5, 0.25, 0.5, 0.75).unwrap();
+    assert!((x1 - 0.5).abs() < 0.02);
+    assert!((y1 - 0.25).abs() < 0.02);
+    assert!((x2 - 0.5).abs() < 0.02);
+    assert!((y2 - 0.75).abs() < 0.02);
+    assert!(mapping.map_box_to_source(f32::NAN, 0.1, 0.5, 0.5).is_none());
+}
+
+#[test]
+fn native_sync_queue_skips_exhausted_failures_and_prioritizes_fresh_items() {
+    use crate::core::sync::{flush_native_sync_queue, MAX_AUTO_SYNC_ATTEMPTS};
+    let directory = test_directory("sync-hol-order");
+    let _ = fs::remove_dir_all(&directory);
+    fs::create_dir_all(&directory).unwrap();
+    let fresh = directory.join("fresh.jpg");
+    fs::write(&fresh, b"photo").unwrap();
+    let mut connection = open_manifest(&directory).unwrap();
+    connection
+        .execute(
+            "INSERT INTO native_sync_queue(relative_path, decision, queued_at, attempts, last_error)
+             VALUES ('missing-old.jpg', 'keep', 1, ?1, 'missing')",
+            [MAX_AUTO_SYNC_ATTEMPTS],
+        )
+        .unwrap();
+    connection
+        .execute(
+            "INSERT INTO native_sync_queue(relative_path, decision, queued_at, attempts, last_error)
+             VALUES ('fresh.jpg', 'keep', 100, 0, NULL)",
+            [],
+        )
+        .unwrap();
+
+    let (synced, pending) = flush_native_sync_queue(&directory, &mut connection, 1).unwrap();
+    if cfg!(target_os = "macos") {
+        assert_eq!(synced, 1);
+        assert_eq!(pending, 1);
+    } else {
+        assert_eq!(synced, 0);
+    }
+    drop(connection);
     fs::remove_dir_all(&directory).unwrap();
 }

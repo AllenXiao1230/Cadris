@@ -1,23 +1,26 @@
 use crate::{
     core::{
         ai::{AiState, FaceBox, LoadedOnnxModels},
-        paths::{library_photo_path, modified_at, unique_library_paths},
-        scan::SCAN_POOL,
-        thumbnails::{extract_embedded_jpeg_preview, thumbnail_path, valid_thumbnail_cache},
+        paths::{library_photo_path, modified_at, unique_library_paths, worker_count},
+        thumbnails::{
+            extract_embedded_jpeg_preview, read_raw_exif_orientation, thumbnail_path,
+            valid_thumbnail_cache,
+        },
     },
     models::{AiAnalysisProgress, AssistanceResult, ThumbnailVariant},
 };
 use fast_image_resize as fir;
 use image::ImageDecoder;
-use rayon::prelude::*;
+use rayon::{prelude::*, ThreadPool, ThreadPoolBuilder};
 use std::{
+    cell::RefCell,
     collections::{HashMap, HashSet},
     fs,
     io::Cursor,
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicUsize, Ordering},
-        Arc, Mutex,
+        Arc, LazyLock, Mutex,
     },
     time::{Duration, Instant},
 };
@@ -25,16 +28,33 @@ use tauri::Emitter;
 
 const ANALYSIS_MAX_EDGE: u32 = 512;
 
+static AI_POOL: LazyLock<ThreadPool> = LazyLock::new(|| {
+    ThreadPoolBuilder::new()
+        .num_threads(worker_count(4))
+        .thread_name(|index| format!("cadris-ai-{index}"))
+        .build()
+        .expect("建立 Cadris AI 分析執行緒池失敗")
+});
+
+thread_local! {
+    static ANALYSIS_RESIZER: RefCell<fir::Resizer> = RefCell::new(fir::Resizer::new());
+}
+
 fn preferred_analysis_source(root: &Path, relative_path: &str, original: &Path) -> PathBuf {
     if let Ok(metadata) = fs::metadata(original) {
         let size = metadata.len();
         let mtime = modified_at(&metadata);
-        for variant in [ThumbnailVariant::Detail, ThumbnailVariant::Grid] {
-            for profile in ["balanced", "quality", "speed"] {
-                let candidate = thumbnail_path(root, relative_path, size, mtime, variant, profile);
-                if valid_thumbnail_cache(&candidate) {
-                    return candidate;
-                }
+        // Prefer >=512px cached previews (Detail or balanced/quality Grid) to keep sharpness scoring consistent.
+        for (variant, profile) in [
+            (ThumbnailVariant::Detail, "balanced"),
+            (ThumbnailVariant::Detail, "quality"),
+            (ThumbnailVariant::Detail, "speed"),
+            (ThumbnailVariant::Grid, "quality"),
+            (ThumbnailVariant::Grid, "balanced"),
+        ] {
+            let candidate = thumbnail_path(root, relative_path, size, mtime, variant, profile);
+            if valid_thumbnail_cache(&candidate) {
+                return candidate;
             }
         }
     }
@@ -48,9 +68,14 @@ fn decode_rgb_for_analysis(path: &Path) -> Option<image::RgbImage> {
             .with_guessed_format()
             .ok()?;
         let mut decoder = reader.into_decoder().ok()?;
-        let orientation = decoder
+        let orientation = match decoder
             .orientation()
-            .unwrap_or(image::metadata::Orientation::NoTransforms);
+            .unwrap_or(image::metadata::Orientation::NoTransforms)
+        {
+            image::metadata::Orientation::NoTransforms => read_raw_exif_orientation(path)
+                .unwrap_or(image::metadata::Orientation::NoTransforms),
+            embedded_orientation => embedded_orientation,
+        };
         let mut img = image::DynamicImage::from_decoder(decoder).ok()?;
         img.apply_orientation(orientation);
         Some(img)
@@ -71,8 +96,8 @@ fn decode_rgb_for_analysis(path: &Path) -> Option<image::RgbImage> {
     let mut target = fir::images::Image::new(dst_w, dst_h, fir::PixelType::U8x3);
     let options = fir::ResizeOptions::new()
         .resize_alg(fir::ResizeAlg::Convolution(fir::FilterType::Bilinear));
-    fir::Resizer::new()
-        .resize(&source, &mut target, &options)
+    ANALYSIS_RESIZER
+        .with(|resizer| resizer.borrow_mut().resize(&source, &mut target, &options))
         .ok()?;
     image::RgbImage::from_raw(dst_w, dst_h, target.into_vec())
 }
@@ -101,12 +126,12 @@ fn rgb_to_luma(rgb: &image::RgbImage) -> Vec<f32> {
 }
 
 fn compute_dhash(rgb: &image::RgbImage) -> u64 {
-    let small = image::imageops::resize(rgb, 16, 16, image::imageops::FilterType::Triangle);
+    let small = image::imageops::resize(rgb, 9, 8, image::imageops::FilterType::Triangle);
     let mut hash = 0_u64;
     for row in 0..8 {
         for column in 0..8 {
-            let l_px = small.get_pixel(column * 2, row * 2);
-            let r_px = small.get_pixel(column * 2 + 1, row * 2);
+            let l_px = small.get_pixel(column, row);
+            let r_px = small.get_pixel(column + 1, row);
             let left = 0.299 * l_px[0] as f32 + 0.587 * l_px[1] as f32 + 0.114 * l_px[2] as f32;
             let right = 0.299 * r_px[0] as f32 + 0.587 * r_px[1] as f32 + 0.114 * r_px[2] as f32;
             if left > right {
@@ -557,7 +582,7 @@ pub fn analyze_library_assistance(
     let processed = Arc::new(AtomicUsize::new(0));
     let last_emit = Arc::new(Mutex::new(Instant::now()));
 
-    let frames = SCAN_POOL.install(|| {
+    let frames = AI_POOL.install(|| {
         paths
             .into_par_iter()
             .filter_map(|relative_path| {
@@ -610,7 +635,8 @@ pub fn analyze_library_assistance(
     let mut parent = (0..frames.len()).collect::<Vec<_>>();
     let mut first_similar = vec![None; frames.len()];
     for (index, frame) in frames.iter().enumerate() {
-        let neighbors = similarity_index.similar_paths(&frame.relative_path, frame.hash, 7);
+        let mut neighbors = similarity_index.similar_paths(&frame.relative_path, frame.hash, 7);
+        neighbors.sort();
         first_similar[index] = neighbors.first().cloned();
         for neighbor in neighbors {
             if let Some(&other_index) = index_by_path.get(&neighbor) {

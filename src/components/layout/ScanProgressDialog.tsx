@@ -1,5 +1,7 @@
+import { GLASS_DIALOG_OPTICS } from "../../lib/glassOptics";
 import type { ScanProgress } from "../../types/photo";
 import { Icon } from "../common/Icon";
+import { GlassLayer } from "../liquid-glass/glass-layer";
 
 type ScanProgressDialogProps = {
   progress: ScanProgress;
@@ -16,7 +18,8 @@ export function ScanProgressDialog({ progress }: ScanProgressDialogProps) {
 
   return (
     <div className="scan-progress-backdrop">
-      <section className="scan-progress-dialog" aria-labelledby="scan-progress-title" aria-describedby="scan-progress-status">
+      <section data-glass-host="" className="scan-progress-dialog" aria-labelledby="scan-progress-title" aria-describedby="scan-progress-status">
+        <GlassLayer material="clear" blur={5} tint={0.74} swell={false} optics={GLASS_DIALOG_OPTICS} />
         <div className="scan-progress-heading">
           <span className="scan-progress-mark" aria-hidden="true">
             <Icon name="folder" />

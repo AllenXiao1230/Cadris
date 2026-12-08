@@ -3,16 +3,30 @@ use rayon::{ThreadPool, ThreadPoolBuilder};
 use std::{
     collections::{HashMap, VecDeque},
     fs,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicU64, Ordering},
         Arc, LazyLock, Mutex,
     },
+    time::{SystemTime, UNIX_EPOCH},
 };
 use tauri::http;
 
-pub const PREVIEW_SOURCE_LIMIT: usize = 2048;
+pub const PREVIEW_SOURCE_LIMIT: usize = 16_384;
 static PREVIEW_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+static PREVIEW_NONCE: LazyLock<[u8; 16]> = LazyLock::new(|| {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(&std::process::id().to_le_bytes());
+    hasher.update(&nanos.to_le_bytes());
+    let hash = hasher.finalize();
+    let mut nonce = [0u8; 16];
+    nonce.copy_from_slice(&hash.as_bytes()[..16]);
+    nonce
+});
 
 pub static PROTOCOL_POOL: LazyLock<ThreadPool> = LazyLock::new(|| {
     ThreadPoolBuilder::new()
@@ -62,11 +76,12 @@ pub fn register_preview_source(
         entries.order.push_back(existing.clone());
         return Ok(preview_url(&existing));
     }
-    let token = format!(
-        "{:x}-{:016x}",
-        std::process::id(),
-        PREVIEW_SEQUENCE.fetch_add(1, Ordering::Relaxed)
-    );
+    let seq = PREVIEW_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(&*PREVIEW_NONCE);
+    hasher.update(&seq.to_le_bytes());
+    let digest = hasher.finalize().to_hex();
+    let token = format!("{}-{seq:x}", &digest[..16]);
     entries.sources.insert(token.clone(), source);
     entries.by_source.insert(source_key, token.clone());
     entries.order.push_back(token.clone());
@@ -84,6 +99,46 @@ pub fn preview_source_for_token(state: &PreviewState, token: &str) -> Option<Pre
     state.entries.lock().ok()?.sources.get(token).cloned()
 }
 
+pub fn evict_preview_paths(state: &PreviewState, paths: &[PathBuf]) {
+    if paths.is_empty() {
+        return;
+    }
+    if let Ok(mut entries) = state.entries.lock() {
+        let removed_tokens: Vec<String> = entries
+            .sources
+            .iter()
+            .filter(|(_, source)| paths.iter().any(|path| path == &source.path))
+            .map(|(token, _)| token.clone())
+            .collect();
+        for token in removed_tokens {
+            if let Some(removed) = entries.sources.remove(&token) {
+                entries.by_source.remove(&(removed.path, removed.mime));
+            }
+            entries.order.retain(|item| item != &token);
+        }
+    }
+}
+
+pub fn evict_preview_outside_root(state: &PreviewState, root: &Path) {
+    let canonical_root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    if let Ok(mut entries) = state.entries.lock() {
+        let removed_tokens: Vec<String> = entries
+            .sources
+            .iter()
+            .filter(|(_, source)| {
+                !source.path.starts_with(root) && !source.path.starts_with(&canonical_root)
+            })
+            .map(|(token, _)| token.clone())
+            .collect();
+        for token in removed_tokens {
+            if let Some(removed) = entries.sources.remove(&token) {
+                entries.by_source.remove(&(removed.path, removed.mime));
+            }
+            entries.order.retain(|item| item != &token);
+        }
+    }
+}
+
 pub fn clear_preview_sources(state: &PreviewState) {
     if let Ok(mut entries) = state.entries.lock() {
         entries.sources.clear();
@@ -97,10 +152,15 @@ pub fn preview_response(
     mime: &'static str,
     body: Vec<u8>,
 ) -> http::Response<Vec<u8>> {
+    let cache_control = if status == http::StatusCode::OK {
+        "private, max-age=300"
+    } else {
+        "no-store"
+    };
     http::Response::builder()
         .status(status)
         .header(http::header::CONTENT_TYPE, mime)
-        .header(http::header::CACHE_CONTROL, "private, max-age=300")
+        .header(http::header::CACHE_CONTROL, cache_control)
         .body(body)
         .expect("建立影像預覽回應失敗")
 }

@@ -3,16 +3,19 @@ use crate::{
     core::{
         db::{current_decision, history_batch_id, record_decision_history, DbState},
         paths::{library_photo_path, unique_library_paths},
-        sync::flush_native_sync_queue,
+        sync::flush_native_sync_queue_detached,
     },
     models::{BatchDecisionSaveResult, BurstBestFrame, DecisionHistoryEntry},
 };
 use rusqlite::params;
 use std::{
     path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
     thread,
 };
 use tauri::State;
+
+static NATIVE_SYNC_WORKER_ACTIVE: AtomicBool = AtomicBool::new(false);
 
 pub(crate) fn save_decisions_batch_impl(
     db: &DbState,
@@ -30,7 +33,7 @@ pub(crate) fn save_decisions_batch_impl(
             pending_native_sync: 0,
         });
     }
-    let (native_synced, pending_native_sync) = db.with_manifest(root, |connection, _| {
+    db.with_manifest(root, |connection, _| {
         let transaction = connection
             .transaction()
             .map_err(|error| format!("無法開始批次儲存旗標：{error}"))?;
@@ -77,25 +80,37 @@ pub(crate) fn save_decisions_batch_impl(
         transaction
             .commit()
             .map_err(|error| format!("無法完成批次儲存旗標：{error}"))?;
-        flush_native_sync_queue(root, connection, 32)
+        Ok(())
     })?;
 
-    if cfg!(target_os = "macos") && native_synced == 32 && pending_native_sync > 0 {
+    let (native_synced, pending_native_sync) =
+        flush_native_sync_queue_detached(db, root, 32, false)?;
+
+    if cfg!(target_os = "macos")
+        && native_synced > 0
+        && pending_native_sync > 0
+        && NATIVE_SYNC_WORKER_ACTIVE
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed)
+            .is_ok()
+    {
         let bg_db = db.clone();
         let bg_root = root.to_path_buf();
-        let _ = thread::Builder::new()
+        if thread::Builder::new()
             .name("cadris-native-sync".into())
             .spawn(move || {
-                while let Ok((synced, remaining)) = bg_db
-                    .with_manifest(&bg_root, |connection, _| {
-                        flush_native_sync_queue(&bg_root, connection, 128)
-                    })
+                while let Ok((synced, remaining)) =
+                    flush_native_sync_queue_detached(&bg_db, &bg_root, 128, false)
                 {
                     if synced == 0 || remaining == 0 {
                         break;
                     }
                 }
-            });
+                NATIVE_SYNC_WORKER_ACTIVE.store(false, Ordering::Release);
+            })
+            .is_err()
+        {
+            NATIVE_SYNC_WORKER_ACTIVE.store(false, Ordering::Release);
+        }
     }
 
     Ok(BatchDecisionSaveResult {
@@ -265,9 +280,10 @@ pub async fn restore_history_entry(
             transaction
                 .commit()
                 .map_err(|error| format!("無法完成還原：{error}"))?;
-            let _ = flush_native_sync_queue(&root, connection, 32);
             Ok(())
-        })
+        })?;
+        let _ = flush_native_sync_queue_detached(&db, &root, 32, false);
+        Ok(())
     })
     .await
 }

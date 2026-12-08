@@ -14,6 +14,14 @@ import {
 import { clearThumbnailCache } from "../lib/thumbnailCache";
 import type { GridMode, PreviewProfile, ShortcutMap, Theme } from "../types/photo";
 
+function writeStorage(key: string, value: string) {
+  try {
+    window.localStorage.setItem(key, value);
+  } catch {
+    // Ignore storage quota/privacy mode failures; in-memory preferences remain active.
+  }
+}
+
 export function usePreferences() {
   const [theme, setTheme] = useState<Theme>(loadTheme);
   const [shortcuts, setShortcuts] = useState<ShortcutMap>(loadShortcuts);
@@ -32,19 +40,19 @@ export function usePreferences() {
     }
   });
 
-  useEffect(() => { window.localStorage.setItem("cadris.shortcuts", JSON.stringify(shortcuts)); }, [shortcuts]);
-  useEffect(() => { window.localStorage.setItem("cadris.theme", theme); }, [theme]);
-  useEffect(() => { window.localStorage.setItem("cadris.burst-gap-ms", String(burstGapMs)); }, [burstGapMs]);
-  useEffect(() => { window.localStorage.setItem("cadris.preview-profile", previewProfile); clearThumbnailCache(); }, [previewProfile]);
-  useEffect(() => { window.localStorage.setItem("cadris.preload-count", String(preloadCount)); }, [preloadCount]);
-  useEffect(() => { window.localStorage.setItem("cadris.raw-cache-only", String(rawCacheOnly)); clearThumbnailCache(); }, [rawCacheOnly]);
-  useEffect(() => { window.localStorage.setItem("cadris.auto-advance", String(autoAdvance)); }, [autoAdvance]);
-  useEffect(() => { window.localStorage.setItem("cadris.grid-size", String(gridSize)); }, [gridSize]);
-  useEffect(() => { window.localStorage.setItem("cadris.grid-mode", gridMode); }, [gridMode]);
+  useEffect(() => { writeStorage("cadris.shortcuts", JSON.stringify(shortcuts)); }, [shortcuts]);
+  useEffect(() => { writeStorage("cadris.theme", theme); }, [theme]);
+  useEffect(() => { writeStorage("cadris.burst-gap-ms", String(burstGapMs)); }, [burstGapMs]);
+  useEffect(() => { writeStorage("cadris.preview-profile", previewProfile); clearThumbnailCache(); }, [previewProfile]);
+  useEffect(() => { writeStorage("cadris.preload-count", String(preloadCount)); }, [preloadCount]);
+  useEffect(() => { writeStorage("cadris.raw-cache-only", String(rawCacheOnly)); clearThumbnailCache(); }, [rawCacheOnly]);
+  useEffect(() => { writeStorage("cadris.auto-advance", String(autoAdvance)); }, [autoAdvance]);
+  useEffect(() => { writeStorage("cadris.grid-size", String(gridSize)); }, [gridSize]);
+  useEffect(() => { writeStorage("cadris.grid-mode", gridMode); }, [gridMode]);
 
   const dismissReviewHint = useCallback(() => {
     setShowReviewHint(false);
-    window.localStorage.setItem("cadris.review-hint-dismissed", "1");
+    writeStorage("cadris.review-hint-dismissed", "1");
   }, []);
 
   const resetDefaultShortcuts = useCallback(() => {

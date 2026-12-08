@@ -41,9 +41,13 @@ export function rowAt(rows: GalleryRow[], position: number) {
   return answer;
 }
 
+const folderOf = (relativePath: string) => {
+  const slash = Math.max(relativePath.lastIndexOf("/"), relativePath.lastIndexOf("\\"));
+  return slash >= 0 ? relativePath.slice(0, slash).replace(/\\/g, "/") : "";
+};
+
 const photoPairKey = (photo: Photo) => {
-  const slash = photo.relativePath.lastIndexOf("/");
-  const folder = slash >= 0 ? photo.relativePath.slice(0, slash) : "";
+  const folder = folderOf(photo.relativePath);
   const stem = photo.name.replace(/\.[^.]+$/, "").toLocaleLowerCase();
   return `${folder}/${stem}`;
 };
@@ -85,8 +89,7 @@ export function buildBurstGroups(items: LibraryItem[], gapMs = 1500): BurstGroup
   for (const item of items) {
     const timestamp = captureTime(item.primary.capturedAt);
     if (!timestamp) continue;
-    const slash = item.primary.relativePath.lastIndexOf("/");
-    const folder = slash >= 0 ? item.primary.relativePath.slice(0, slash) : "";
+    const folder = folderOf(item.primary.relativePath);
     const list = byFolder.get(folder);
     const entry = { photo: item.primary, timestamp };
     if (list) list.push(entry);

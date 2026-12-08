@@ -1,6 +1,6 @@
 import { useEffect, useState, type ImgHTMLAttributes, type SyntheticEvent } from "react";
-import { invoke } from "@tauri-apps/api/core";
 import { thumbnailCacheKeys } from "../../lib/library";
+import { tauriApi } from "../../lib/tauriApi";
 import { acquireThumbnail, evictThumbnailSource, readThumbnailSource, rememberThumbnailSource } from "../../lib/thumbnailCache";
 import type { Photo, PreviewProfile, ThumbnailVariant } from "../../types/photo";
 
@@ -46,9 +46,11 @@ export function CachedPhotoImage({
     setIsFailed(false);
     setIsLoading(true);
     setSource(null);
-    const request = acquireThumbnail(requestKey, variant, () => invoke<string | null>("thumbnail_for", { root, relativePath: photo.relativePath, variant, profile, cacheOnly }).then((thumbnailSource) => thumbnailSource ?? ""));
+    const request = acquireThumbnail(requestKey, variant, () =>
+      tauriApi.thumbnailFor({ root, relativePath: photo.relativePath, variant, profile, cacheOnly }).then((thumbnailSource) => thumbnailSource ?? ""),
+    );
     void request.promise.then((nextSource) => {
-      rememberThumbnailSource(variant, cacheKey, nextSource);
+      rememberThumbnailSource(variant, cacheKey, nextSource, request.generation);
       if (mounted) {
         setIsFailed(!nextSource);
         setIsLoading(false);

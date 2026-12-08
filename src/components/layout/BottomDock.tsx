@@ -1,6 +1,14 @@
 import { useEffect, useRef, useState } from "react";
-import type { Decision, GridMode, Photo, View } from "../../types/photo";
+import { defaultShortcuts } from "../../lib/constants";
+import { shortcutLabel } from "../../lib/format";
+import {
+  GLASS_CONTROL_GROUP_OPTICS,
+  GLASS_FOCAL_GROUP_OPTICS,
+  GLASS_POPOVER_OPTICS,
+} from "../../lib/glassOptics";
+import type { Decision, GridMode, Photo, ShortcutMap, View } from "../../types/photo";
 import { Icon } from "../common/Icon";
+import { GlassLayer } from "../liquid-glass/glass-layer";
 
 type BottomDockProps = {
   view: View;
@@ -11,6 +19,7 @@ type BottomDockProps = {
   selectionLength: number;
   comparison: string[];
   saving: boolean;
+  shortcuts?: ShortcutMap;
   onSetView: (view: View) => void;
   onSetGridMode: (mode: GridMode) => void;
   onSetGridSize: (size: number) => void;
@@ -30,6 +39,7 @@ export function BottomDock({
   selectionLength,
   comparison,
   saving,
+  shortcuts = defaultShortcuts,
   onSetView,
   onSetGridMode,
   onSetGridSize,
@@ -70,9 +80,15 @@ export function BottomDock({
 
   const isCurrentInComparison = Boolean(current && comparison.includes(current.relativePath));
 
+  const keepKey = shortcutLabel(shortcuts.keep);
+  const clearKey = shortcutLabel(shortcuts.unreviewed);
+  const rejectKey = shortcutLabel(shortcuts.reject);
+  const compareKey = shortcutLabel(shortcuts["compare-toggle"]);
+
   return (
     <section className="bottom-dock" aria-label="檢視與編輯控制">
-      <div className="dock-view" role="group" aria-label="檢視方式">
+      <div className="dock-view" role="group" aria-label="檢視方式" data-glass-host="">
+        <GlassLayer material="clear" blur={3} tint={0.54} swell={false} pull={false} optics={GLASS_CONTROL_GROUP_OPTICS} />
         <button
           type="button"
           aria-pressed={view === "grid"}
@@ -130,7 +146,8 @@ export function BottomDock({
         )}
       </div>
 
-      <div className="review-controls" role="group" aria-label="目前選取照片的旗標與星等">
+      <div className="review-controls" role="group" aria-label="目前選取照片的旗標與星等" data-glass-host="">
+        <GlassLayer material="clear" blur={3} tint={0.62} swell={false} pull={false} optics={GLASS_FOCAL_GROUP_OPTICS} />
         <div className="decision-controls" role="group" aria-label="旗標">
           <button
             type="button"
@@ -139,11 +156,11 @@ export function BottomDock({
             disabled={saving}
             onClick={() => onDecision("keep")}
             aria-label="保留"
-            title="保留 (Z)"
+            title={`保留 (${keepKey})`}
           >
             <Icon name="check" />
             <span>保留</span>
-            <kbd>Z</kbd>
+            <kbd>{keepKey}</kbd>
           </button>
           <button
             type="button"
@@ -152,11 +169,11 @@ export function BottomDock({
             disabled={saving}
             onClick={() => onDecision("unreviewed")}
             aria-label="清除旗標"
-            title="清除旗標 (U)"
+            title={`清除旗標 (${clearKey})`}
           >
             <Icon name="circle" />
             <span>清除</span>
-            <kbd>U</kbd>
+            <kbd>{clearKey}</kbd>
           </button>
           <button
             type="button"
@@ -165,11 +182,11 @@ export function BottomDock({
             disabled={saving}
             onClick={() => onDecision("reject")}
             aria-label="淘汰"
-            title="淘汰 (X)"
+            title={`淘汰 (${rejectKey})`}
           >
             <Icon name="close" />
             <span>淘汰</span>
-            <kbd>X</kbd>
+            <kbd>{rejectKey}</kbd>
           </button>
         </div>
 
@@ -190,6 +207,7 @@ export function BottomDock({
           {ratingPickerOpen && (
             <div
               ref={ratingMenuRef}
+              data-glass-host=""
               className="rating-menu"
               id="rating-picker"
               role="group"
@@ -202,6 +220,7 @@ export function BottomDock({
                 }
               }}
             >
+              <GlassLayer material="clear" blur={4} tint={0.68} swell={false} optics={GLASS_POPOVER_OPTICS} />
               {[1, 2, 3, 4, 5].map((value) => {
                 const applyingToBatch = selectedCount > 1;
                 const clearRating = !applyingToBatch && current?.rating === value;
@@ -239,18 +258,19 @@ export function BottomDock({
         </div>
       </div>
 
-      <div className="compare-controls" role="group" aria-label="比較清單">
+      <div className="compare-controls" role="group" aria-label="比較清單" data-glass-host="">
+        <GlassLayer material="clear" blur={3} tint={0.54} swell={false} pull={false} optics={GLASS_CONTROL_GROUP_OPTICS} />
         <button
           type="button"
           className={isCurrentInComparison ? "comparison-add selected" : "comparison-add"}
           aria-pressed={isCurrentInComparison}
           onClick={onToggleComparison}
           aria-label="加入或移出比較"
-          title="加入或移出比較 (C)"
+          title={`加入或移出比較 (${compareKey})`}
         >
           <Icon name="compare" />
           <span>{isCurrentInComparison ? "移出比較" : "加入比較"}</span>
-          <kbd>C</kbd>
+          <kbd>{compareKey}</kbd>
         </button>
         {selectionLength > 1 && (
           <button type="button" onClick={onAddSelectionToComparison} aria-label="將選取照片加入比較" title="加入已選照片">
@@ -271,7 +291,8 @@ export function BottomDock({
       </div>
 
       {view === "grid" && (
-        <label className="dock-zoom">
+        <label className="dock-zoom" data-glass-host="">
+          <GlassLayer material="clear" blur={3} tint={0.54} swell={false} pull={false} optics={GLASS_CONTROL_GROUP_OPTICS} />
           縮放{" "}
           <input
             aria-label="圖庫縮圖尺寸"

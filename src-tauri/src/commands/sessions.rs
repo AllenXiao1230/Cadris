@@ -5,7 +5,7 @@ use crate::{
             current_decision_with_updated_at, history_batch_id, record_decision_history, DbState,
         },
         paths::library_photo_path,
-        sync::flush_native_sync_queue,
+        sync::flush_native_sync_queue_detached,
     },
     models::{
         DecisionMigrationConflict, ReviewSession, ReviewSnapshot, SnapshotMergeResult,
@@ -23,8 +23,34 @@ use tauri::State;
 fn read_latest_session(connection: &Connection) -> Result<Option<ReviewSession>, String> {
     match connection.query_row(
         "SELECT id, started_at, updated_at, paused_at, active_path, reviewed_count, total_count
-         FROM review_sessions ORDER BY paused_at IS NULL DESC, updated_at DESC LIMIT 1",
+         FROM review_sessions ORDER BY updated_at DESC, rowid DESC LIMIT 1",
         [],
+        |row| {
+            Ok(ReviewSession {
+                id: row.get(0)?,
+                started_at: row.get(1)?,
+                updated_at: row.get(2)?,
+                paused_at: row.get(3)?,
+                active_path: row.get(4)?,
+                reviewed_count: row.get::<_, i64>(5)? as usize,
+                total_count: row.get::<_, i64>(6)? as usize,
+            })
+        },
+    ) {
+        Ok(session) => Ok(Some(session)),
+        Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+        Err(error) => Err(format!("無法讀取工作階段：{error}")),
+    }
+}
+
+pub(crate) fn read_session_by_id(
+    connection: &Connection,
+    id: &str,
+) -> Result<Option<ReviewSession>, String> {
+    match connection.query_row(
+        "SELECT id, started_at, updated_at, paused_at, active_path, reviewed_count, total_count
+         FROM review_sessions WHERE id = ?1",
+        [id],
         |row| {
             Ok(ReviewSession {
                 id: row.get(0)?,
@@ -49,12 +75,38 @@ pub async fn resume_review_session(
     root: String,
 ) -> Result<Option<ReviewSession>, String> {
     let db = db.inner().clone();
-    run_blocking(move || {
-        db.with_manifest(Path::new(&root), |connection, _| {
-            read_latest_session(connection)
-        })
+    run_blocking(move || resume_review_session_impl(&db, Path::new(&root))).await
+}
+
+pub(crate) fn update_review_session_impl(
+    db: &DbState,
+    root: &Path,
+    id: Option<String>,
+    active_path: Option<String>,
+    reviewed_count: usize,
+    total_count: usize,
+    paused: bool,
+) -> Result<ReviewSession, String> {
+    db.with_manifest(root, |connection, _| {
+        let id = id.unwrap_or_else(history_batch_id);
+        connection
+            .execute(
+                "INSERT INTO review_sessions(id, started_at, updated_at, paused_at, active_path, reviewed_count, total_count)
+                 VALUES (?1, unixepoch(), unixepoch(), CASE WHEN ?5 THEN unixepoch() ELSE NULL END, ?2, ?3, ?4)
+                 ON CONFLICT(id) DO UPDATE SET updated_at = unixepoch(), paused_at = CASE WHEN ?5 THEN unixepoch() ELSE NULL END,
+                     active_path = excluded.active_path, reviewed_count = excluded.reviewed_count, total_count = excluded.total_count",
+                params![id, active_path, reviewed_count as i64, total_count as i64, paused],
+            )
+            .map_err(|error| format!("無法更新工作階段：{error}"))?;
+        read_session_by_id(connection, &id)?.ok_or_else(|| "無法讀取工作階段".into())
     })
-    .await
+}
+
+pub(crate) fn resume_review_session_impl(
+    db: &DbState,
+    root: &Path,
+) -> Result<Option<ReviewSession>, String> {
+    db.with_manifest(root, |connection, _| read_latest_session(connection))
 }
 
 #[tauri::command]
@@ -69,19 +121,15 @@ pub async fn update_review_session(
 ) -> Result<ReviewSession, String> {
     let db = db.inner().clone();
     run_blocking(move || {
-        db.with_manifest(Path::new(&root), |connection, _| {
-            let id = id.unwrap_or_else(history_batch_id);
-            connection
-                .execute(
-                    "INSERT INTO review_sessions(id, started_at, updated_at, paused_at, active_path, reviewed_count, total_count)
-                     VALUES (?1, unixepoch(), unixepoch(), CASE WHEN ?6 THEN unixepoch() ELSE NULL END, ?2, ?3, ?4)
-                     ON CONFLICT(id) DO UPDATE SET updated_at = unixepoch(), paused_at = CASE WHEN ?6 THEN unixepoch() ELSE NULL END,
-                         active_path = excluded.active_path, reviewed_count = excluded.reviewed_count, total_count = excluded.total_count",
-                    params![id, active_path, reviewed_count as i64, total_count as i64, 0_i64, paused],
-                )
-                .map_err(|error| format!("無法更新工作階段：{error}"))?;
-            read_latest_session(connection)?.ok_or_else(|| "無法讀取工作階段".into())
-        })
+        update_review_session_impl(
+            &db,
+            Path::new(&root),
+            id,
+            active_path,
+            reviewed_count,
+            total_count,
+            paused,
+        )
     })
     .await
 }
@@ -95,7 +143,7 @@ pub async fn create_review_snapshot(
     let db = db.inner().clone();
     run_blocking(move || {
         let root_path = PathBuf::from(root);
-        db.with_manifest(&root_path, |connection, _| {
+        let decisions = db.with_manifest(&root_path, |connection, _| {
             let mut statement = connection
                 .prepare_cached(
                     "SELECT relative_path, decision, rating, updated_at FROM decisions ORDER BY relative_path",
@@ -113,27 +161,34 @@ pub async fn create_review_snapshot(
                 .map_err(|error| format!("無法讀取決定：{error}"))?
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(|error| format!("無法讀取決定：{error}"))?;
-            let id = format!("snapshot-{}", history_batch_id());
-            let state = serde_json::json!({
-                "schema": 1,
-                "createdAt": SystemTime::now().duration_since(UNIX_EPOCH).map(|value| value.as_secs()).unwrap_or(0),
-                "decisions": decisions
-            });
-            let content =
-                serde_json::to_string_pretty(&state).map_err(|error| error.to_string())?;
-            let directory = root_path.join(".cadris").join("snapshots");
-            fs::create_dir_all(&directory)
-                .map_err(|error| format!("無法建立快照資料夾：{error}"))?;
-            fs::write(directory.join(format!("{id}.json")), &content)
-                .map_err(|error| format!("無法寫入快照：{error}"))?;
+            Ok(decisions)
+        })?;
+        let id = format!("snapshot-{}", history_batch_id());
+        let state = serde_json::json!({
+            "schema": 1,
+            "createdAt": SystemTime::now().duration_since(UNIX_EPOCH).map(|value| value.as_secs()).unwrap_or(0),
+            "decisions": decisions
+        });
+        let content =
+            serde_json::to_string_pretty(&state).map_err(|error| error.to_string())?;
+        let directory = root_path.join(".cadris").join("snapshots");
+        fs::create_dir_all(&directory)
+            .map_err(|error| format!("無法建立快照資料夾：{error}"))?;
+        let file_path = directory.join(format!("{id}.json"));
+        fs::write(&file_path, &content).map_err(|error| format!("無法寫入快照：{error}"))?;
+        if let Err(error) = db.with_manifest(&root_path, |connection, _| {
             connection
                 .execute(
                     "INSERT INTO review_snapshots(id, label, created_at, state_json) VALUES (?1, ?2, unixepoch(), ?3)",
                     params![id, label, content],
                 )
                 .map_err(|error| format!("無法記錄快照：{error}"))?;
-            Ok(id)
-        })
+            Ok(())
+        }) {
+            let _ = fs::remove_file(&file_path);
+            return Err(error);
+        }
+        Ok(id)
     })
     .await
 }
@@ -173,7 +228,7 @@ pub(crate) fn merge_review_snapshot_impl(
     root_path: &Path,
     id: &str,
 ) -> Result<SnapshotMergeResult, String> {
-    db.with_manifest(root_path, |connection, _| {
+    let result = db.with_manifest(root_path, |connection, _| {
         let (state_json, stored_created_at): (String, i64) = connection
             .query_row(
                 "SELECT state_json, created_at FROM review_snapshots WHERE id = ?1",
@@ -243,12 +298,13 @@ pub(crate) fn merge_review_snapshot_impl(
         transaction
             .commit()
             .map_err(|error| format!("無法完成快照合併：{error}"))?;
-        let _ = flush_native_sync_queue(root_path, connection, 128);
         Ok(SnapshotMergeResult {
             restored,
             skipped_newer,
         })
-    })
+    })?;
+    let _ = flush_native_sync_queue_detached(db, root_path, 128, false);
+    Ok(result)
 }
 
 #[tauri::command]
@@ -336,12 +392,31 @@ pub(crate) fn resolve_decision_migration_impl(
             if moved == 0 {
                 return Err("目標照片已有決定，為避免覆寫，Cadris 未做任何變更。".into());
             }
+            if cfg!(target_os = "macos") {
+                let applied_decision: String = transaction
+                    .query_row(
+                        "SELECT decision FROM decisions WHERE relative_path = ?1",
+                        [&target_path],
+                        |row| row.get(0),
+                    )
+                    .unwrap_or_else(|_| "unreviewed".into());
+                transaction
+                    .execute(
+                        "INSERT INTO native_sync_queue(relative_path, decision, queued_at, attempts, last_error)
+                         VALUES (?1, ?2, unixepoch(), 0, NULL)
+                         ON CONFLICT(relative_path) DO UPDATE SET
+                            decision = excluded.decision, queued_at = excluded.queued_at,
+                            attempts = 0, last_error = NULL",
+                        params![target_path, applied_decision],
+                    )
+                    .map_err(|error| format!("無法排入 Finder 標籤同步：{error}"))?;
+            }
             transaction
                 .execute(
-                    "UPDATE native_sync_queue SET relative_path = ?1 WHERE relative_path = ?2",
-                    params![target_path, old_path],
+                    "DELETE FROM native_sync_queue WHERE relative_path = ?1",
+                    [old_path],
                 )
-                .map_err(|error| format!("無法更新同步項目：{error}"))?;
+                .map_err(|error| format!("無法清理舊路徑同步項目：{error}"))?;
         } else if action == "ignore" {
             transaction
                 .execute("DELETE FROM decisions WHERE relative_path = ?1", [old_path])
@@ -370,7 +445,11 @@ pub(crate) fn resolve_decision_migration_impl(
         transaction
             .commit()
             .map_err(|error| format!("無法完成路徑變更處理：{error}"))
-    })
+    })?;
+    if action == "apply" {
+        let _ = flush_native_sync_queue_detached(db, root_path, 32, false);
+    }
+    Ok(())
 }
 
 #[tauri::command]

@@ -1,17 +1,23 @@
 use crate::{
-    core::paths::library_photo_path,
+    core::{db::DbState, paths::library_photo_path},
     models::{NativeSyncStatus, SyncIssue},
 };
 use rusqlite::{params, Connection};
 use std::path::Path;
 
+pub const MAX_AUTO_SYNC_ATTEMPTS: i64 = 5;
+
 #[cfg(target_os = "macos")]
 pub fn sync_native_decision(path: &Path, decision: &str) -> Result<bool, String> {
     const ATTRIBUTE: &str = "com.apple.metadata:_kMDItemUserTags";
-    let existing = xattr::get(path, ATTRIBUTE)
+    let existing = match xattr::get(path, ATTRIBUTE)
         .map_err(|error| format!("無法讀取 Finder 標籤：{error}"))?
-        .and_then(|bytes| plist::from_bytes::<Vec<String>>(&bytes).ok())
-        .unwrap_or_default();
+    {
+        Some(bytes) => plist::from_bytes::<Vec<String>>(&bytes).map_err(|error| {
+            format!("既有的 Finder 標籤格式無法解析，為避免覆蓋已中止寫入：{error}")
+        })?,
+        None => Vec::new(),
+    };
     let mut tags: Vec<String> = existing
         .into_iter()
         .filter(|tag| {
@@ -23,6 +29,14 @@ pub fn sync_native_decision(path: &Path, decision: &str) -> Result<bool, String>
         "keep" => tags.push("Cadris: Keep\n2".into()),
         "reject" => tags.push("Cadris: Reject\n6".into()),
         _ => {}
+    }
+    if tags.is_empty() {
+        match xattr::remove(path, ATTRIBUTE) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("無法移除 Finder 標籤：{error}")),
+        }
+        return Ok(true);
     }
     let mut bytes = Vec::new();
     plist::to_writer_binary(&mut bytes, &tags)
@@ -37,53 +51,135 @@ pub fn sync_native_decision(_: &Path, _: &str) -> Result<bool, String> {
     Ok(false)
 }
 
-pub fn flush_native_sync_queue(
-    root: &Path,
+enum SyncOutcome {
+    Synced(String),
+    Skipped,
+    Failed(String, String),
+}
+
+fn select_sync_batch(
     connection: &Connection,
     limit: usize,
-) -> Result<(usize, usize), String> {
-    if !cfg!(target_os = "macos") {
-        return Ok((0, 0));
-    }
+    include_exhausted: bool,
+) -> Result<Vec<(String, String)>, String> {
+    let max_attempts = if include_exhausted {
+        i64::MAX
+    } else {
+        MAX_AUTO_SYNC_ATTEMPTS
+    };
     let mut statement = connection
         .prepare_cached(
-            "SELECT relative_path, decision FROM native_sync_queue ORDER BY queued_at LIMIT ?1",
+            "SELECT relative_path, decision FROM native_sync_queue
+             WHERE attempts < ?2
+             ORDER BY attempts ASC, queued_at ASC LIMIT ?1",
         )
         .map_err(|error| format!("無法讀取 Finder 標籤同步佇列：{error}"))?;
-    let queued = statement
-        .query_map([limit as i64], |row| {
+    let rows = statement
+        .query_map(params![limit as i64, max_attempts], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
         })
         .map_err(|error| format!("無法讀取 Finder 標籤同步佇列：{error}"))?
         .collect::<Result<Vec<_>, _>>()
         .map_err(|error| format!("無法讀取 Finder 標籤同步佇列：{error}"))?;
-    let mut synced = 0;
-    for (relative_path, decision) in queued {
-        match library_photo_path(root, &relative_path)
-            .and_then(|path| sync_native_decision(&path, &decision))
-        {
-            Ok(true) => {
-                connection
-                    .execute(
-                        "DELETE FROM native_sync_queue WHERE relative_path = ?1",
-                        [&relative_path],
-                    )
-                    .map_err(|error| format!("無法更新 Finder 標籤同步佇列：{error}"))?;
-                synced += 1;
+    Ok(rows)
+}
+
+fn execute_sync_batch(root: &Path, queued: Vec<(String, String)>) -> Vec<SyncOutcome> {
+    queued
+        .into_iter()
+        .map(|(relative_path, decision)| {
+            match library_photo_path(root, &relative_path)
+                .and_then(|path| sync_native_decision(&path, &decision))
+            {
+                Ok(true) => SyncOutcome::Synced(relative_path),
+                Ok(false) => SyncOutcome::Skipped,
+                Err(error) => SyncOutcome::Failed(relative_path, error),
             }
-            Ok(false) => {}
-            Err(error) => {
-                connection
-                    .execute(
-                        "UPDATE native_sync_queue SET attempts = attempts + 1, last_error = ?2 WHERE relative_path = ?1",
-                        params![relative_path, error],
-                    )
-                    .map_err(|error| format!("無法更新 Finder 標籤同步佇列：{error}"))?;
+        })
+        .collect()
+}
+
+fn apply_sync_outcomes(
+    connection: &mut Connection,
+    outcomes: Vec<SyncOutcome>,
+) -> Result<(usize, usize), String> {
+    let mut synced = 0;
+    let transaction = connection
+        .transaction()
+        .map_err(|error| format!("無法開始更新 Finder 標籤同步佇列：{error}"))?;
+    {
+        let mut delete_stmt = transaction
+            .prepare_cached("DELETE FROM native_sync_queue WHERE relative_path = ?1")
+            .map_err(|error| format!("無法更新 Finder 標籤同步佇列：{error}"))?;
+        let mut fail_stmt = transaction
+            .prepare_cached(
+                "UPDATE native_sync_queue
+                 SET attempts = attempts + 1, last_error = ?2
+                 WHERE relative_path = ?1",
+            )
+            .map_err(|error| format!("無法更新 Finder 標籤同步佇列：{error}"))?;
+        for outcome in outcomes {
+            match outcome {
+                SyncOutcome::Synced(relative_path) => {
+                    delete_stmt
+                        .execute([&relative_path])
+                        .map_err(|error| format!("無法更新 Finder 標籤同步佇列：{error}"))?;
+                    synced += 1;
+                }
+                SyncOutcome::Skipped => {}
+                SyncOutcome::Failed(relative_path, error) => {
+                    fail_stmt
+                        .execute(params![relative_path, error])
+                        .map_err(|error| format!("無法更新 Finder 標籤同步佇列：{error}"))?;
+                }
             }
         }
     }
+    transaction
+        .commit()
+        .map_err(|error| format!("無法完成更新 Finder 標籤同步佇列：{error}"))?;
     let pending = pending_native_sync_count(connection)?;
     Ok((synced, pending))
+}
+
+pub fn flush_native_sync_queue_detached(
+    db: &DbState,
+    root: &Path,
+    limit: usize,
+    include_exhausted: bool,
+) -> Result<(usize, usize), String> {
+    if !cfg!(target_os = "macos") {
+        return Ok((0, 0));
+    }
+    let queued = db.with_manifest(root, |connection, _| {
+        select_sync_batch(connection, limit, include_exhausted)
+    })?;
+    if queued.is_empty() {
+        let pending =
+            db.with_manifest(root, |connection, _| pending_native_sync_count(connection))?;
+        return Ok((0, pending));
+    }
+    let outcomes = execute_sync_batch(root, queued);
+    db.with_manifest(root, |connection, _| {
+        apply_sync_outcomes(connection, outcomes)
+    })
+}
+
+#[cfg(test)]
+pub fn flush_native_sync_queue(
+    root: &Path,
+    connection: &mut Connection,
+    limit: usize,
+) -> Result<(usize, usize), String> {
+    if !cfg!(target_os = "macos") {
+        return Ok((0, 0));
+    }
+    let queued = select_sync_batch(connection, limit, false)?;
+    if queued.is_empty() {
+        return Ok((0, pending_native_sync_count(connection)?));
+    }
+    let outcomes = execute_sync_batch(root, queued);
+    apply_sync_outcomes(connection, outcomes)
 }
 
 pub fn pending_native_sync_count(connection: &Connection) -> Result<usize, String> {

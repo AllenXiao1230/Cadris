@@ -2,7 +2,7 @@ use crate::{
     core::{
         db::{index_photos, read_decisions, read_indexed_photos, DbState},
         paths::{collect_photo_candidates, worker_count},
-        sync::flush_native_sync_queue,
+        sync::flush_native_sync_queue_detached,
         thumbnails::{
             build_thumbnail, foreground_thumbnails_active, has_cached_thumbnail, WARMUP_POOL,
         },
@@ -312,7 +312,7 @@ fn emit_warmup_update(
 }
 
 pub fn migrate_renamed_decisions(
-    connection: &Connection,
+    connection: &mut Connection,
     indexed: &HashMap<String, IndexedPhoto>,
     current_paths: &HashSet<String>,
     fingerprints: &HashMap<String, String>,
@@ -344,12 +344,53 @@ pub fn migrate_renamed_decisions(
     new_by_fingerprint
         .values_mut()
         .for_each(|paths| paths.sort());
+
+    // Preserve previously recorded unresolved conflicts whose old_path was removed from
+    // `library_photos` on an earlier scan so subsequent scans never silently drop them.
+    let existing_conflicts: Vec<(String, String, String, u8, Vec<String>)> = {
+        let mut stmt = connection
+            .prepare_cached(
+                "SELECT old_path, fingerprint, decision, rating, candidate_paths_json
+                 FROM decision_migration_conflicts",
+            )
+            .map_err(|error| format!("無法讀取待處理的路徑變更：{error}"))?;
+        let rows = stmt
+            .query_map([], |row| {
+                let raw_candidates: String = row.get(4)?;
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, u8>(3)?,
+                    serde_json::from_str::<Vec<String>>(&raw_candidates).unwrap_or_default(),
+                ))
+            })
+            .map_err(|error| format!("無法讀取待處理的路徑變更：{error}"))?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|error| format!("無法讀取待處理的路徑變更：{error}"))?
+    };
+
+    let mut current_by_fingerprint = HashMap::<String, Vec<String>>::new();
+    for (relative_path, fingerprint) in fingerprints {
+        if current_paths.contains(relative_path) {
+            current_by_fingerprint
+                .entry(fingerprint.clone())
+                .or_default()
+                .push(relative_path.clone());
+        }
+    }
+    current_by_fingerprint
+        .values_mut()
+        .for_each(|paths| paths.sort());
+
     let transaction = connection
-        .unchecked_transaction()
+        .transaction()
         .map_err(|error| format!("無法開始決定遷移：{error}"))?;
     transaction
         .execute("DELETE FROM decision_migration_conflicts", [])
         .map_err(|error| format!("無法更新待處理的路徑變更：{error}"))?;
+
+    let mut handled_old_paths = HashSet::<String>::new();
     for (fingerprint, old_paths) in missing_by_fingerprint {
         let Some(new_paths) = new_by_fingerprint.get(&fingerprint) else {
             continue;
@@ -366,10 +407,22 @@ pub fn migrate_renamed_decisions(
             if migrated > 0 {
                 transaction
                     .execute(
-                        "UPDATE native_sync_queue SET relative_path = ?1 WHERE relative_path = ?2",
+                        "INSERT INTO native_sync_queue(relative_path, decision, queued_at, attempts, last_error)
+                         SELECT ?1, decision, queued_at, attempts, last_error
+                         FROM native_sync_queue WHERE relative_path = ?2
+                         ON CONFLICT(relative_path) DO UPDATE SET
+                            decision = excluded.decision, queued_at = excluded.queued_at,
+                            attempts = 0, last_error = NULL",
                         params![new_paths[0], old_paths[0]],
                     )
                     .map_err(|error| format!("無法保留重新命名照片的同步項目：{error}"))?;
+                transaction
+                    .execute(
+                        "DELETE FROM native_sync_queue WHERE relative_path = ?1",
+                        params![old_paths[0]],
+                    )
+                    .map_err(|error| format!("無法清理舊路徑同步項目：{error}"))?;
+                handled_old_paths.insert(old_paths[0].clone());
                 continue;
             }
         }
@@ -399,8 +452,67 @@ pub fn migrate_renamed_decisions(
                     params![old_path, fingerprint, decision, rating, candidate_paths_json],
                 )
                 .map_err(|error| format!("無法記錄待處理的路徑變更：{error}"))?;
+            handled_old_paths.insert(old_path);
         }
     }
+
+    for (old_path, fingerprint, saved_decision, saved_rating, prev_candidates) in existing_conflicts
+    {
+        if handled_old_paths.contains(&old_path) || current_paths.contains(&old_path) {
+            continue;
+        }
+        let Some((decision, rating)) = decisions.get(&old_path) else {
+            continue;
+        };
+        if decision == "unreviewed" && *rating == 0 {
+            continue;
+        }
+        let resolved = transaction
+            .query_row(
+                "SELECT action FROM decision_migration_resolutions WHERE old_path = ?1 AND fingerprint = ?2",
+                params![old_path, fingerprint],
+                |row| row.get::<_, String>(0),
+            )
+            .ok();
+        if resolved.is_some() {
+            continue;
+        }
+        let mut live_candidates: Vec<String> = prev_candidates
+            .into_iter()
+            .filter(|candidate| current_paths.contains(candidate))
+            .collect();
+        if let Some(matched) = current_by_fingerprint.get(&fingerprint) {
+            for path in matched {
+                if !live_candidates.contains(path) {
+                    live_candidates.push(path.clone());
+                }
+            }
+        }
+        live_candidates.sort();
+        if live_candidates.is_empty() {
+            continue;
+        }
+        let candidate_paths_json = serde_json::to_string(&live_candidates)
+            .map_err(|error| format!("無法儲存路徑變更候選：{error}"))?;
+        let final_decision = if decision.is_empty() {
+            saved_decision.as_str()
+        } else {
+            decision.as_str()
+        };
+        let final_rating = if *rating == 0 && saved_rating > 0 {
+            saved_rating
+        } else {
+            *rating
+        };
+        transaction
+            .execute(
+                "INSERT INTO decision_migration_conflicts(old_path, fingerprint, decision, rating, candidate_paths_json, detected_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, unixepoch())",
+                params![old_path, fingerprint, final_decision, final_rating, candidate_paths_json],
+            )
+            .map_err(|error| format!("無法保留待處理的路徑變更：{error}"))?;
+    }
+
     transaction
         .commit()
         .map_err(|error| format!("無法完成決定遷移：{error}"))
@@ -665,9 +777,9 @@ pub fn scan_library_worker(
             &fingerprints,
             &saved_decisions,
         )?;
-        let _ = flush_native_sync_queue(&root, connection, 64);
         read_decisions(connection)
     })?;
+    let _ = flush_native_sync_queue_detached(&db, &root, 64, false);
 
     let mut photos = Vec::with_capacity(candidates.len());
     for candidate in &candidates {

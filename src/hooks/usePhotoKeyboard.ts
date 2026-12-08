@@ -10,15 +10,16 @@ type UsePhotoKeyboardOptions = {
   setShortcuts: Dispatch<SetStateAction<ShortcutMap>>;
   setShortcutStatus: Dispatch<SetStateAction<string>>;
   settings: boolean;
+  onCloseSettings: () => void;
   selection: string[];
   setSelection: Dispatch<SetStateAction<string[]>>;
   setSelectionAnchor: Dispatch<SetStateAction<number | null>>;
+  selectAll: () => void;
   view: View;
   setView: Dispatch<SetStateAction<View>>;
   hasCurrent: boolean;
   resetLoupe: () => void;
   toggleLoupeDetail: () => void;
-  updateLoupeScale: (scale: number) => void;
   setCompareZoom: Dispatch<SetStateAction<boolean>>;
   setComparePan: Dispatch<SetStateAction<{ x: number; y: number }>>;
   move: (direction: number) => void;
@@ -38,6 +39,7 @@ export function usePhotoKeyboard(initialOptions: UsePhotoKeyboardOptions) {
 
   useEffect(() => {
     const key = (event: KeyboardEvent) => {
+      if (event.isComposing || event.key === "Process") return;
       const options = optionsRef.current;
       const target = event.target;
       if (options.editingShortcut) {
@@ -63,35 +65,67 @@ export function usePhotoKeyboard(initialOptions: UsePhotoKeyboardOptions) {
       ) {
         return;
       }
-      if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "z") {
-        event.preventDefault();
-        void options.undo();
+      if (options.settings) {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          options.onCloseSettings();
+        }
         return;
       }
+      if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey) {
+        const lowered = event.key.toLowerCase();
+        if (lowered === "z") {
+          event.preventDefault();
+          void options.undo();
+          return;
+        }
+        if (lowered === "a" && options.view === "grid") {
+          event.preventDefault();
+          options.selectAll();
+          return;
+        }
+      }
       if (event.metaKey || event.ctrlKey || event.altKey) return;
-      if (options.settings) return;
       const pressed = normalizeShortcut(event.key);
-      if (pressed === "Escape" && options.selection.length) { event.preventDefault(); options.setSelection([]); options.setSelectionAnchor(null); options.notify("已清除選取"); return; }
-      if (pressed === options.shortcuts.previous) { event.preventDefault(); options.move(-1); options.notify(`${shortcutLabel(pressed)}　上一張`); }
-      if (pressed === options.shortcuts.next) { event.preventDefault(); options.move(1); options.notify(`${shortcutLabel(pressed)}　下一張`); }
-      if (options.view === "grid" && pressed === "ArrowUp") { event.preventDefault(); options.moveVertical(-1); }
-      if (options.view === "grid" && pressed === "ArrowDown") { event.preventDefault(); options.moveVertical(1); }
+      if (pressed === "Escape") {
+        if (options.selection.length) {
+          event.preventDefault();
+          options.setSelection([]);
+          options.setSelectionAnchor(null);
+          options.notify("已清除選取");
+          return;
+        }
+        if (options.view !== "grid") {
+          event.preventDefault();
+          options.setView("grid");
+          options.resetLoupe();
+          options.notify("Esc　圖庫檢視");
+          return;
+        }
+      }
+      if (pressed === options.shortcuts.previous) { event.preventDefault(); options.move(-1); options.notify(`${shortcutLabel(pressed)}　上一張`); return; }
+      if (pressed === options.shortcuts.next) { event.preventDefault(); options.move(1); options.notify(`${shortcutLabel(pressed)}　下一張`); return; }
+      if (options.view === "grid" && pressed === "ArrowUp") { event.preventDefault(); options.moveVertical(-1); return; }
+      if (options.view === "grid" && pressed === "ArrowDown") { event.preventDefault(); options.moveVertical(1); return; }
       if (pressed === options.shortcuts["toggle-view"]) {
         event.preventDefault();
         if (options.view === "grid" && options.hasCurrent) { options.setView("loupe"); options.notify(`${shortcutLabel(pressed)}　單張檢視`); }
         else if (options.view === "loupe") { options.toggleLoupeDetail(); options.notify(`${shortcutLabel(pressed)}　切換原始像素細節`); }
         else if (options.view === "compare") { options.setCompareZoom((value) => !value); options.setComparePan({ x: 0, y: 0 }); options.notify(`${shortcutLabel(pressed)}　同步細節縮放`); }
+        return;
       }
-      if (pressed === options.shortcuts.grid) { event.preventDefault(); options.setView("grid"); options.resetLoupe(); options.notify(`${shortcutLabel(pressed)}　圖庫檢視`); }
-      if (pressed === options.shortcuts["compare-toggle"]) { event.preventDefault(); options.toggleComparison(); }
-      if (pressed === options.shortcuts.keep) void options.decision("keep", true);
-      if (pressed === options.shortcuts.reject) void options.decision("reject", true);
-      if (pressed === options.shortcuts.unreviewed) void options.decision("unreviewed", true);
+      if (pressed === options.shortcuts.grid) { event.preventDefault(); options.setView("grid"); options.resetLoupe(); options.notify(`${shortcutLabel(pressed)}　圖庫檢視`); return; }
+      if (pressed === options.shortcuts["compare-toggle"]) { event.preventDefault(); options.toggleComparison(); return; }
+      if (pressed === options.shortcuts.keep) { void options.decision("keep", true); return; }
+      if (pressed === options.shortcuts.reject) { void options.decision("reject", true); return; }
+      if (pressed === options.shortcuts.unreviewed) { void options.decision("unreviewed", true); return; }
       const ratingAction = (["rating-0", "rating-1", "rating-2", "rating-3", "rating-4", "rating-5"] as const).find((action) => pressed === options.shortcuts[action]);
-      if (ratingAction) void options.rating(Number(ratingAction.slice(-1)), true);
-      if (options.view === "grid" && (pressed === options.shortcuts["zoom-out"] || pressed === options.shortcuts["zoom-in"])) {
+      if (ratingAction) { void options.rating(Number(ratingAction.slice(-1)), true); return; }
+      const isZoomIn = pressed === options.shortcuts["zoom-in"] || (options.shortcuts["zoom-in"] === "=" && pressed === "+");
+      const isZoomOut = pressed === options.shortcuts["zoom-out"];
+      if (options.view === "grid" && (isZoomOut || isZoomIn)) {
         event.preventDefault();
-        const next = Math.max(120, Math.min(340, options.gridSize + (pressed === options.shortcuts["zoom-in"] ? 20 : -20)));
+        const next = Math.max(120, Math.min(340, options.gridSize + (isZoomIn ? 20 : -20)));
         options.setGridSize(next);
         options.notify(`${shortcutLabel(pressed)}　圖庫縮放 ${next}px`);
       }

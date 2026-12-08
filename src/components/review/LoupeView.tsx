@@ -1,15 +1,19 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent, type RefObject } from "react";
-import { labels, LOUPE_MAX_SCALE, LOUPE_MIN_SCALE } from "../../lib/constants";
-import { bytes, ratingLabel } from "../../lib/format";
+import { defaultShortcuts, labels, LOUPE_MAX_SCALE, LOUPE_MIN_SCALE } from "../../lib/constants";
+import { bytes, ratingLabel, shortcutLabel } from "../../lib/format";
+import { GLASS_LIVE_OVERLAY_OPTICS } from "../../lib/glassOptics";
 import type {
   AssistanceResult,
   BurstInfo,
-  Decision,
+  DecisionHistoryEntry,
   LibraryItem,
   Photo,
   PreviewProfile,
+  ShortcutMap,
 } from "../../types/photo";
 import { CachedPhotoImage } from "../common/CachedPhotoImage";
+import { GlassLayer } from "../liquid-glass/glass-layer";
+
 type LoupeViewProps = {
   root: string;
   previewProfile: PreviewProfile;
@@ -19,9 +23,11 @@ type LoupeViewProps = {
   currentBurst?: BurstInfo;
   isBurstBest: boolean;
   assistance?: AssistanceResult;
-  history: { id: number; previousDecision: Decision; nextDecision: Decision; previousRating: number; nextRating: number }[];
+  history: DecisionHistoryEntry[];
+  shortcuts?: ShortcutMap;
   scale: number;
   pan: { x: number; y: number };
+  interacting?: boolean;
   stageRef: RefObject<HTMLDivElement | null>;
   onStartPan: (event: PointerEvent<HTMLDivElement>) => void;
   onMovePan: (event: PointerEvent<HTMLDivElement>) => void;
@@ -33,7 +39,7 @@ type LoupeViewProps = {
   onRememberRatio: (relativePath: string, image: HTMLImageElement) => void;
   onAddBurstToComparison: () => void;
   onMarkBurstBest: () => void;
-  onRestoreHistory: (entry: { id: number; previousDecision: Decision; nextDecision: Decision; previousRating: number; nextRating: number }) => void;
+  onRestoreHistory: (entry: DecisionHistoryEntry) => void;
 };
 
 export function LoupeView({
@@ -46,8 +52,10 @@ export function LoupeView({
   isBurstBest,
   assistance,
   history,
+  shortcuts = defaultShortcuts,
   scale,
   pan,
+  interacting = false,
   stageRef,
   onStartPan,
   onMovePan,
@@ -149,6 +157,7 @@ export function LoupeView({
         aria-label={scale > LOUPE_MIN_SCALE ? "原始像素照片；使用方向鍵平移" : "照片檢視"}
         aria-keyshortcuts={scale > LOUPE_MIN_SCALE ? "ArrowLeft ArrowRight ArrowUp ArrowDown" : undefined}
         onKeyDown={(event) => {
+          if (scale <= LOUPE_MIN_SCALE) return;
           const offset = nudgeForKey(event.key);
           if (!offset) return;
           event.preventDefault();
@@ -161,6 +170,7 @@ export function LoupeView({
         onPointerCancel={onEndPan}
       >
         <CachedPhotoImage
+          key={current.relativePath}
           root={root}
           photo={current}
           variant="original"
@@ -172,7 +182,17 @@ export function LoupeView({
           onLoad={(event) => handleImageLoad(event.currentTarget)}
           style={{ transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${scale})` }}
         />
-        <div className="loupe-controls" role="group" aria-label="照片縮放控制" onPointerDown={(event) => event.stopPropagation()}>
+        <div data-glass-host="" className="loupe-controls" role="group" aria-label="照片縮放控制" onPointerDown={(event) => event.stopPropagation()}>
+          <GlassLayer
+            material="clear"
+            blur={2}
+            tint={0.52}
+            live={interacting}
+            backdrop=".stage"
+            swell={false}
+            pull={false}
+            optics={GLASS_LIVE_OVERLAY_OPTICS}
+          />
           <button type="button" onClick={() => onScale(scale - 0.2)}>縮小</button>
           <label>
             縮放{" "}
@@ -194,7 +214,7 @@ export function LoupeView({
         </div>
       </div>
       <aside>
-        <label className={current.decision}>{labels[current.decision]}</label>
+        <span className={`loupe-decision-pill ${current.decision}`}>{labels[current.decision]}</span>
         <h2>{current.name}</h2>
         <p>{current.relativePath}</p>
         {currentItem?.kind === "pair" && (
@@ -256,9 +276,9 @@ export function LoupeView({
           </section>
         )}
         <p>
-          單張檢視會先完整呈現構圖；按「1:1」或 Space 以原始像素檢查細節。
+          單張檢視會先完整呈現構圖；按「1:1」或 {shortcutLabel(shortcuts["toggle-view"])} 以原始像素檢查細節。
           <br />可拖曳或用方向鍵平移
-          <br />C：加入比較　← →：前後張　G：圖庫
+          <br />{shortcutLabel(shortcuts["compare-toggle"])}：加入比較　{shortcutLabel(shortcuts.previous)} {shortcutLabel(shortcuts.next)}：前後張　{shortcutLabel(shortcuts.grid)}：圖庫
         </p>
       </aside>
     </section>

@@ -1,6 +1,9 @@
 import { labels } from "../../lib/constants";
+import { GLASS_CONTROL_GROUP_OPTICS } from "../../lib/glassOptics";
 import type { Decision, SortOption } from "../../types/photo";
 import { Icon } from "../common/Icon";
+import { GlassLayer } from "../liquid-glass/glass-layer";
+import { GlassLens } from "../liquid-glass/glass-lens";
 
 type LibraryToolbarProps = {
   filter: "all" | Decision;
@@ -30,27 +33,43 @@ export function LibraryToolbar({
   return (
     <nav aria-label="圖庫工具列">
       <div className="library-tools-start">
-        <div className="filter-group" aria-label="篩選照片">
-          {(["all", "unreviewed", "keep", "reject"] as const).map((nextFilter) => (
-            <button
-              key={nextFilter}
-              type="button"
-              aria-pressed={filter === nextFilter}
-              className={filter === nextFilter ? "active" : ""}
-              onClick={() => onFilterChange(nextFilter)}
-            >
-              {nextFilter === "all" ? `全部 ${stats.all}` : `${labels[nextFilter]} ${stats[nextFilter]}`}
-            </button>
-          ))}
+        <div className="filter-group" role="radiogroup" aria-label="篩選照片" data-glass-host="">
+          <GlassLens value={filter} />
+          {(["all", "unreviewed", "keep", "reject"] as const).map((nextFilter) => {
+            const selected = filter === nextFilter;
+            return (
+              <button
+                key={nextFilter}
+                type="button"
+                role="radio"
+                aria-checked={selected}
+                className={selected ? "active" : ""}
+                onClick={() => onFilterChange(nextFilter)}
+              >
+                {selected && <span aria-hidden="true" data-glass-highlight="" className="filter-lens-highlight" />}
+                <span className="filter-lens-label">
+                  {nextFilter === "all" ? `全部 ${stats.all}` : `${labels[nextFilter]} ${stats[nextFilter]}`}
+                </span>
+              </button>
+            );
+          })}
         </div>
         <button
           type="button"
-          className={showAdvancedFilters ? "active icon-button" : "icon-button"}
+          data-glass-host=""
+          className={showAdvancedFilters ? "active icon-button filter-toggle-button" : "icon-button filter-toggle-button"}
           aria-pressed={showAdvancedFilters}
           onClick={onToggleAdvancedFilters}
           aria-label="進階篩選"
           title="進階篩選"
         >
+          <GlassLayer
+            material="clear"
+            blur={2}
+            tint={0.5}
+            pull
+            optics={GLASS_CONTROL_GROUP_OPTICS}
+          />
           <Icon name="filter" />
         </button>
       </div>

@@ -13,26 +13,33 @@ use image::{
 use rayon::{ThreadPool, ThreadPoolBuilder};
 use rusqlite::Connection;
 use std::{
+    cell::RefCell,
     collections::{HashMap, HashSet},
     fs,
     io::{BufReader, Cursor, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         Arc, LazyLock, Mutex,
     },
+    thread,
     time::{Duration, SystemTime},
 };
 
 #[cfg(target_os = "macos")]
 use std::{
     process::{Command, Stdio},
-    thread,
     time::Instant,
 };
 
 pub const THUMBNAIL_CACHE_LIMIT_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const TOUCH_STALE_INTERVAL: Duration = Duration::from_secs(60);
+const ORPHAN_TMP_MAX_AGE: Duration = Duration::from_secs(600);
+static BACKGROUND_PRUNE_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+thread_local! {
+    static THUMB_RESIZER: RefCell<fir::Resizer> = RefCell::new(fir::Resizer::new());
+}
 const MAX_EMBEDDED_JPEG_BYTES: usize = 32 * 1024 * 1024;
 const RAW_EXTENSIONS: &[&str] = &["dng", "raf", "cr3", "cr2", "nef", "arw", "orf", "rw2"];
 
@@ -187,8 +194,8 @@ fn resize_for_thumbnail(
                 .map_err(|error| format!("無法準備縮圖像素：{error}"))?;
         let mut target =
             fir::images::Image::new(thumbnail_width, thumbnail_height, fir::PixelType::U8x4);
-        fir::Resizer::new()
-            .resize(&source, &mut target, &options)
+        THUMB_RESIZER
+            .with(|resizer| resizer.borrow_mut().resize(&source, &mut target, &options))
             .map_err(|error| format!("無法縮放縮圖：{error}"))?;
         let image =
             image::RgbaImage::from_raw(thumbnail_width, thumbnail_height, target.into_vec())
@@ -210,8 +217,8 @@ fn resize_for_thumbnail(
             .map_err(|error| format!("無法準備縮圖像素：{error}"))?;
     let mut target =
         fir::images::Image::new(thumbnail_width, thumbnail_height, fir::PixelType::U8x3);
-    fir::Resizer::new()
-        .resize(&source, &mut target, &options)
+    THUMB_RESIZER
+        .with(|resizer| resizer.borrow_mut().resize(&source, &mut target, &options))
         .map_err(|error| format!("無法縮放縮圖：{error}"))?;
     let image = image::RgbImage::from_raw(thumbnail_width, thumbnail_height, target.into_vec())
         .ok_or_else(|| "無法建立縮放後的縮圖".to_string())?;
@@ -323,7 +330,7 @@ fn read_tiff_u32_values(
     value_bytes: &[u8; 4],
     little_endian: bool,
 ) -> Vec<u32> {
-    if field_type != 4 || count == 0 || count > 16 {
+    if !matches!(field_type, 4 | 13) || count == 0 || count > 16 {
         return Vec::new();
     }
     if count == 1 {
@@ -355,7 +362,7 @@ fn collect_tiff_jpeg_ranges(file: &mut fs::File, file_len: u64) -> Vec<(u64, usi
         _ => return Vec::new(),
     };
     let magic = read_u16_endian(&header[2..4], little_endian);
-    if magic != 42 && magic != 0x4F52 && magic != 0x5352 {
+    if !matches!(magic, 42 | 0x0055 | 0x4F52 | 0x5352) {
         return Vec::new();
     }
     let first_ifd = read_u32_endian(&header[4..8], little_endian) as u64;
@@ -377,13 +384,20 @@ fn collect_tiff_jpeg_ranges(file: &mut fs::File, file_len: u64) -> Vec<(u64, usi
         if file.read_exact(&mut count_buf).is_err() {
             continue;
         }
-        let entry_count = (read_u16_endian(&count_buf, little_endian) as usize).min(256);
+        let raw_entry_count = read_u16_endian(&count_buf, little_endian) as usize;
+        let entry_count = raw_entry_count.min(256);
         let mut entries_buf = vec![0u8; entry_count * 12];
         if file.read_exact(&mut entries_buf).is_err() {
             continue;
         }
+        let next_ifd_offset = ifd_offset
+            .saturating_add(2)
+            .saturating_add((raw_entry_count as u64).saturating_mul(12));
         let mut next_buf = [0u8; 4];
-        if file.read_exact(&mut next_buf).is_ok() {
+        if next_ifd_offset + 4 <= file_len
+            && file.seek(SeekFrom::Start(next_ifd_offset)).is_ok()
+            && file.read_exact(&mut next_buf).is_ok()
+        {
             let next_ifd = read_u32_endian(&next_buf, little_endian) as u64;
             if next_ifd > 0 && next_ifd < file_len {
                 pending.push(next_ifd);
@@ -466,7 +480,7 @@ fn read_raf_jpeg_range(file: &mut fs::File, file_len: u64) -> Option<(u64, usize
     Some((offset, length))
 }
 
-fn read_raw_exif_orientation(photo_path: &Path) -> Option<image::metadata::Orientation> {
+pub(crate) fn read_raw_exif_orientation(photo_path: &Path) -> Option<image::metadata::Orientation> {
     let file = fs::File::open(photo_path).ok()?;
     let exif = exif::Reader::new()
         .read_from_container(&mut BufReader::with_capacity(64 * 1024, file))
@@ -495,7 +509,9 @@ pub fn extract_embedded_jpeg_preview(
         return None;
     }
 
-    let mut candidates: Vec<(u32, Vec<u8>)> = Vec::new();
+    // Inspect only JPEG headers (dimensions) via bounded stream so we avoid reading
+    // every multi-megabyte embedded preview into RAM before picking a single candidate.
+    let mut candidates: Vec<(u32, u64, usize)> = Vec::new();
     for (offset, length) in ranges {
         if file.seek(SeekFrom::Start(offset)).is_err() {
             continue;
@@ -504,20 +520,19 @@ pub fn extract_embedded_jpeg_preview(
         if file.read_exact(&mut magic).is_err() || magic != [0xFF, 0xD8, 0xFF] {
             continue;
         }
-        let mut bytes = vec![0u8; length];
-        bytes[0..3].copy_from_slice(&magic);
-        if file.read_exact(&mut bytes[3..]).is_err() {
+        if file.seek(SeekFrom::Start(offset)).is_err() {
             continue;
         }
-        let Ok(reader) = image::ImageReader::new(Cursor::new(&bytes)).with_guessed_format() else {
-            continue;
-        };
-        let Ok((width, height)) = reader.into_dimensions() else {
+        let mut limited = BufReader::new((&mut file).take(length as u64));
+        let Ok((width, height)) =
+            image::ImageReader::with_format(&mut limited, image::ImageFormat::Jpeg)
+                .into_dimensions()
+        else {
             continue;
         };
         let longest = width.max(height);
         if longest >= min_longest_edge {
-            candidates.push((longest, bytes));
+            candidates.push((longest, offset, length));
         }
     }
 
@@ -527,19 +542,30 @@ pub fn extract_embedded_jpeg_preview(
 
     // For thumbnails, prefer the smallest embedded JPEG that still meets the target edge
     // so we decode far fewer pixels; otherwise pick the largest available preview.
-    if let Some(target) = preferred_edge {
-        if let Some((_, bytes)) = candidates
+    let chosen = if let Some(target) = preferred_edge {
+        candidates
             .iter()
-            .filter(|(longest, _)| *longest >= target)
-            .min_by_key(|(longest, _)| *longest)
-        {
-            return Some(bytes.clone());
-        }
+            .copied()
+            .filter(|(longest, _, _)| *longest >= target)
+            .min_by_key(|(longest, _, _)| *longest)
+    } else {
+        None
     }
-    candidates
-        .into_iter()
-        .max_by_key(|(longest, _)| *longest)
-        .map(|(_, bytes)| bytes)
+    .or_else(|| {
+        candidates
+            .into_iter()
+            .max_by_key(|(longest, _, _)| *longest)
+    })?;
+
+    let (_, offset, length) = chosen;
+    if file.seek(SeekFrom::Start(offset)).is_err() {
+        return None;
+    }
+    let mut bytes = vec![0u8; length];
+    if file.read_exact(&mut bytes).is_err() {
+        return None;
+    }
+    Some(bytes)
 }
 
 fn create_embedded_raw_thumbnail(
@@ -760,20 +786,33 @@ pub fn prune_thumbnail_cache(root: &Path, db: Option<&DbState>, protected: Optio
     prune_thumbnail_cache_to_limit(&cache, limit, protected);
 }
 
-pub fn prune_thumbnail_cache_to_limit(cache: &Path, limit_bytes: u64, protected: Option<&Path>) {
+pub fn prune_thumbnail_cache_to_limit(
+    cache: &Path,
+    limit_bytes: u64,
+    protected: Option<&Path>,
+) -> Vec<PathBuf> {
     let Ok(entries) = fs::read_dir(cache) else {
-        return;
+        return Vec::new();
     };
     let protected = protected.map(Path::to_path_buf);
+    let now = SystemTime::now();
     let mut files = entries
         .filter_map(Result::ok)
         .filter_map(|entry| {
             let path = entry.path();
             let file_name = path.file_name()?.to_str()?;
+            let metadata = entry.metadata().ok()?;
             if file_name.contains(".tmp.") {
+                if let Ok(modified) = metadata.modified() {
+                    if now
+                        .duration_since(modified)
+                        .is_ok_and(|age| age >= ORPHAN_TMP_MAX_AGE)
+                    {
+                        let _ = fs::remove_file(&path);
+                    }
+                }
                 return None;
             }
-            let metadata = entry.metadata().ok()?;
             (metadata.is_file()
                 && path
                     .extension()
@@ -783,9 +822,10 @@ pub fn prune_thumbnail_cache_to_limit(cache: &Path, limit_bytes: u64, protected:
         .collect::<Vec<_>>();
     let mut total = files.iter().map(|(_, size, _)| *size).sum::<u64>();
     if total <= limit_bytes {
-        return;
+        return Vec::new();
     }
     files.sort_by_key(|(_, _, modified)| *modified);
+    let mut removed = Vec::new();
     for (path, size, _) in files {
         if total <= limit_bytes {
             break;
@@ -793,9 +833,33 @@ pub fn prune_thumbnail_cache_to_limit(cache: &Path, limit_bytes: u64, protected:
         if protected.as_ref().is_some_and(|value| value == &path) {
             continue;
         }
-        if fs::remove_file(path).is_ok() {
+        if fs::remove_file(&path).is_ok() {
             total = total.saturating_sub(size);
+            removed.push(path);
         }
+    }
+    removed
+}
+
+fn spawn_background_prune_thumbnail_cache(root: &Path, db: Option<&DbState>, protected: &Path) {
+    if BACKGROUND_PRUNE_ACTIVE
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed)
+        .is_err()
+    {
+        return;
+    }
+    let root = root.to_path_buf();
+    let db = db.cloned();
+    let protected = protected.to_path_buf();
+    if thread::Builder::new()
+        .name("cadris-cache-prune".into())
+        .spawn(move || {
+            prune_thumbnail_cache(&root, db.as_ref(), Some(&protected));
+            BACKGROUND_PRUNE_ACTIVE.store(false, Ordering::Release);
+        })
+        .is_err()
+    {
+        BACKGROUND_PRUNE_ACTIVE.store(false, Ordering::Release);
     }
 }
 
@@ -889,14 +953,14 @@ pub fn build_thumbnail(
     touch_thumbnail_cache(&cached_path);
     if THUMBNAIL_PRUNE_SEQUENCE
         .fetch_add(1, Ordering::Relaxed)
-        .is_multiple_of(32)
+        .is_multiple_of(64)
     {
-        prune_thumbnail_cache(root, db, Some(&cached_path));
+        spawn_background_prune_thumbnail_cache(root, db, &cached_path);
     }
     Ok(Some(cached_path.to_string_lossy().into()))
 }
 
-pub fn cache_status_for(root: &Path, connection: &Connection) -> Result<CacheStatus, String> {
+pub fn scan_cache_directory(root: &Path) -> (u64, usize, Option<u64>) {
     let mut bytes = 0;
     let mut files = 0;
     if let Ok(entries) = fs::read_dir(cache_directory(root)) {
@@ -917,6 +981,15 @@ pub fn cache_status_for(root: &Path, connection: &Connection) -> Result<CacheSta
             }
         }
     }
+    (bytes, files, fs2::available_space(root).ok())
+}
+
+pub fn cache_status_from_disk(
+    bytes: u64,
+    files: usize,
+    available_bytes: Option<u64>,
+    connection: &Connection,
+) -> Result<CacheStatus, String> {
     let mut statement = connection
         .prepare_cached(
             "SELECT relative_path, error, updated_at FROM preview_failures ORDER BY updated_at DESC LIMIT 100",
@@ -937,7 +1010,7 @@ pub fn cache_status_for(root: &Path, connection: &Connection) -> Result<CacheSta
         bytes,
         files,
         limit_mb: configured_cache_limit_mb(connection),
-        available_bytes: fs2::available_space(root).ok(),
+        available_bytes,
         failures,
     })
 }

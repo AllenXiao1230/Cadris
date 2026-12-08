@@ -1,10 +1,15 @@
 import type { Dispatch, SetStateAction } from "react";
 import { shortcutGroups, themeLabels } from "../../lib/constants";
-import { shortcutLabel } from "../../lib/format";
+import { formatStorageBytes, shortcutLabel } from "../../lib/format";
 import type {
   AiDownloadProgress,
   AiModelStatus,
+  CacheStatus,
+  DecisionMigrationConflict,
+  NativeSyncStatus,
   PreviewProfile,
+  ReviewSession,
+  ReviewSnapshot,
   ShortcutAction,
   ShortcutMap,
   Theme,
@@ -33,11 +38,11 @@ type SettingsPageProps = {
   setPreloadCount: Dispatch<SetStateAction<number>>;
   rawCacheOnly: boolean;
   setRawCacheOnly: Dispatch<SetStateAction<boolean>>;
-  cacheStatus: { bytes: number; files: number; limitMb: number; availableBytes?: number; failures: { relativePath: string; error: string }[] } | null;
-  syncStatus: { available: boolean; pending: number; issues: { relativePath: string; attempts: number; lastError?: string }[] } | null;
-  migrationConflicts: { oldPath: string; decision: string; rating: number; candidatePaths: string[] }[];
-  reviewSession: { reviewedCount: number; totalCount: number; pausedAt?: number } | null;
-  reviewSnapshots: { id: string; label: string; createdAt: number }[];
+  cacheStatus: CacheStatus | null;
+  syncStatus: NativeSyncStatus | null;
+  migrationConflicts: DecisionMigrationConflict[];
+  reviewSession: ReviewSession | null;
+  reviewSnapshots: ReviewSnapshot[];
   onUpdateCacheLimit: (limitMb: number) => void;
   onClearDerivedCache: () => void;
   onRetrySync: (repair?: boolean) => void;
@@ -54,13 +59,7 @@ type SettingsPageProps = {
   onExport: (format: "csv" | "json" | "xmp") => void;
 };
 
-const formatBytes = (value?: number) => {
-  if (value === undefined) return "無法讀取";
-  if (value >= 1024 ** 3) return `${(value / 1024 ** 3).toFixed(1)} GB`;
-  if (value >= 1024 ** 2) return `${Math.round(value / 1024 ** 2)} MB`;
-  if (value >= 1024) return `${Math.round(value / 1024)} KB`;
-  return `${value} B`;
-};
+const formatBytes = formatStorageBytes;
 
 export function SettingsPage({ root, theme, setTheme, gridSize, setGridSize, autoAdvance, setAutoAdvance, shortcuts, editingShortcut, shortcutStatus, onClose, onStartShortcutEdit, onRestoreShortcuts, burstGapMs, setBurstGapMs, previewProfile, setPreviewProfile, preloadCount, setPreloadCount, rawCacheOnly, setRawCacheOnly, cacheStatus, syncStatus, migrationConflicts, reviewSession, reviewSnapshots, onUpdateCacheLimit, onClearDerivedCache, onRetrySync, onResolveMigration, onUpdateSession, onSnapshot, onMergeSnapshot, aiModelStatus, aiDownloadProgress, analyzingAi, onDownloadAiModels, onDeleteAiModels, onRunAssistance, onExport }: SettingsPageProps) {
   return <section className="settings-page" aria-labelledby="settings-title"><div className="settings-card">

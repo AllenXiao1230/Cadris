@@ -14,10 +14,12 @@ pub const IMAGE_EXTENSIONS: &[&str] = &[
 ];
 
 pub fn worker_count(maximum: usize) -> usize {
+    let cap = maximum.max(1);
+    let floor = cap.min(2);
     thread::available_parallelism()
         .map(|count| count.get())
-        .unwrap_or(2)
-        .clamp(2, maximum)
+        .unwrap_or(floor)
+        .clamp(floor, cap)
 }
 
 pub fn image_extension(path: &Path) -> Option<String> {
@@ -69,7 +71,15 @@ pub fn collect_photo_candidates(
         .into_iter()
         .filter_entry(allow_walk_entry)
     {
-        let entry = entry.map_err(|error| format!("無法讀取資料夾：{error}"))?;
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) => {
+                if error.depth() == 0 {
+                    return Err(format!("無法讀取資料夾：{error}"));
+                }
+                continue;
+            }
+        };
         if !entry.file_type().is_file() {
             continue;
         }
@@ -92,7 +102,10 @@ pub fn collect_photo_candidates(
     Ok(candidates)
 }
 
-pub fn library_photo_path(root: &Path, relative_path: &str) -> Result<PathBuf, String> {
+pub fn validate_relative_path(relative_path: &str) -> Result<&Path, String> {
+    if relative_path.is_empty() || relative_path.contains('\0') {
+        return Err("影像路徑必須位於目前圖庫內".into());
+    }
     let relative = Path::new(relative_path);
     if relative.is_absolute()
         || relative.components().any(|component| {
@@ -104,6 +117,15 @@ pub fn library_photo_path(root: &Path, relative_path: &str) -> Result<PathBuf, S
     {
         return Err("影像路徑必須位於目前圖庫內".into());
     }
+    Ok(relative)
+}
+
+fn library_photo_path_with_canonical_root(
+    root: &Path,
+    canonical_root: &Path,
+    relative_path: &str,
+) -> Result<PathBuf, String> {
+    let relative = validate_relative_path(relative_path)?;
     let path = root.join(relative);
     visible_library_path(root, &path).ok_or_else(|| String::from("不是可管理的圖庫影像"))?;
     let symlink_meta =
@@ -111,19 +133,24 @@ pub fn library_photo_path(root: &Path, relative_path: &str) -> Result<PathBuf, S
     if !symlink_meta.file_type().is_file() {
         return Err("不是可管理的圖庫影像".into());
     }
-    let canonical_root = fs::canonicalize(root).map_err(|_| "找不到目前圖庫資料夾".to_string())?;
     let canonical_path =
         fs::canonicalize(&path).map_err(|_| "找不到目前圖庫中的影像".to_string())?;
-    if !canonical_path.starts_with(&canonical_root) {
+    if !canonical_path.starts_with(canonical_root) {
         return Err("影像路徑必須位於目前圖庫內".into());
     }
-    Ok(path)
+    Ok(canonical_path)
+}
+
+pub fn library_photo_path(root: &Path, relative_path: &str) -> Result<PathBuf, String> {
+    let canonical_root = fs::canonicalize(root).map_err(|_| "找不到目前圖庫資料夾".to_string())?;
+    library_photo_path_with_canonical_root(root, &canonical_root, relative_path)
 }
 
 pub fn unique_library_paths(root: &Path, paths: Vec<String>) -> Result<Vec<String>, String> {
+    let canonical_root = fs::canonicalize(root).map_err(|_| "找不到目前圖庫資料夾".to_string())?;
     let mut unique = BTreeSet::new();
     for path in paths {
-        library_photo_path(root, &path)?;
+        library_photo_path_with_canonical_root(root, &canonical_root, &path)?;
         unique.insert(path);
     }
     Ok(unique.into_iter().collect())

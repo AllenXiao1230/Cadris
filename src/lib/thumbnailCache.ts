@@ -5,11 +5,24 @@ const thumbnailSourceLimits: Record<ThumbnailVariant, number> = { grid: 512, det
 const thumbnailPriority: Record<ThumbnailVariant, number> = { original: 0, detail: 1, grid: 2 };
 const MAX_CONCURRENT_THUMBNAILS = 6;
 const QUEUE_DELAY_MS = 8;
-type ThumbnailTask = { consumers: number; started: boolean; priority: number; promise: Promise<string>; resolve: (source: string) => void; load: () => Promise<string> };
+type ThumbnailTask = {
+  consumers: number;
+  started: boolean;
+  priority: number;
+  generation: number;
+  promise: Promise<string>;
+  resolve: (source: string) => void;
+  load: () => Promise<string>;
+};
 const thumbnailRequests = new Map<string, ThumbnailTask>();
 const thumbnailQueue: string[] = [];
 let activeThumbnailLoads = 0;
 let queueTimer: number | null = null;
+let cacheGeneration = 0;
+
+export function getThumbnailCacheGeneration() {
+  return cacheGeneration;
+}
 
 export function readThumbnailSource(variant: ThumbnailVariant, key: string) {
   const sources = thumbnailSources[variant];
@@ -18,8 +31,9 @@ export function readThumbnailSource(variant: ThumbnailVariant, key: string) {
   return source;
 }
 
-export function rememberThumbnailSource(variant: ThumbnailVariant, key: string, source: string) {
+export function rememberThumbnailSource(variant: ThumbnailVariant, key: string, source: string, expectedGeneration?: number) {
   if (!source) return;
+  if (expectedGeneration !== undefined && expectedGeneration !== cacheGeneration) return;
   const sources = thumbnailSources[variant];
   sources.delete(key);
   sources.set(key, source);
@@ -40,8 +54,10 @@ function runThumbnailQueue() {
     activeThumbnailLoads += 1;
     void task.load().catch(() => "").then((source) => {
       activeThumbnailLoads -= 1;
-      thumbnailRequests.delete(requestKey);
-      task.resolve(source);
+      if (thumbnailRequests.get(requestKey) === task) {
+        thumbnailRequests.delete(requestKey);
+      }
+      task.resolve(task.generation === cacheGeneration ? source : "");
       scheduleThumbnailQueue();
     });
   }
@@ -62,36 +78,50 @@ export function acquireThumbnail(requestKey: string, variant: ThumbnailVariant, 
   if (!task) {
     let resolvePromise: (source: string) => void = () => undefined;
     const promise = new Promise<string>((resolve) => { resolvePromise = resolve; });
-    task = { consumers: 0, started: false, priority: thumbnailPriority[variant], promise, resolve: resolvePromise, load };
+    task = { consumers: 0, started: false, priority: thumbnailPriority[variant], generation: cacheGeneration, promise, resolve: resolvePromise, load };
     thumbnailRequests.set(requestKey, task);
     const insertAt = thumbnailQueue.findIndex((queuedKey) => (thumbnailRequests.get(queuedKey)?.priority ?? Infinity) > task!.priority);
     thumbnailQueue.splice(insertAt < 0 ? thumbnailQueue.length : insertAt, 0, requestKey);
     scheduleThumbnailQueue();
   }
-  task.consumers += 1;
+  const boundTask = task;
+  boundTask.consumers += 1;
+  let released = false;
   return {
-    promise: task.promise,
+    generation: boundTask.generation,
+    promise: boundTask.promise,
     release: () => {
-      const current = thumbnailRequests.get(requestKey);
-      if (!current) return;
-      current.consumers -= 1;
-      if (!current.started && current.consumers <= 0) {
+      if (released) return;
+      released = true;
+      if (thumbnailRequests.get(requestKey) !== boundTask) return;
+      boundTask.consumers -= 1;
+      if (!boundTask.started && boundTask.consumers <= 0) {
         removeQueuedRequest(requestKey);
         thumbnailRequests.delete(requestKey);
-        current.resolve("");
+        boundTask.resolve("");
       }
     },
   };
 }
 
-/** Queue speculative loads with the same priority and concurrency limits as visible images. */
+/** Queue speculative loads with the same priority and concurrency limits as visible images. Returns a cancel handle. */
 export function preloadThumbnail(requestKey: string, variant: ThumbnailVariant, cacheKey: string, load: () => Promise<string>) {
-  if (readThumbnailSource(variant, cacheKey)) return;
+  if (readThumbnailSource(variant, cacheKey)) return () => undefined;
   const request = acquireThumbnail(requestKey, variant, load);
-  void request.promise.then((source) => rememberThumbnailSource(variant, cacheKey, source)).finally(request.release);
+  let cancelled = false;
+  void request.promise
+    .then((source) => {
+      if (!cancelled) rememberThumbnailSource(variant, cacheKey, source, request.generation);
+    })
+    .finally(request.release);
+  return () => {
+    cancelled = true;
+    request.release();
+  };
 }
 
 export function clearThumbnailRequests() {
+  cacheGeneration += 1;
   if (queueTimer !== null) globalThis.clearTimeout(queueTimer);
   queueTimer = null;
   thumbnailRequests.forEach((task) => {

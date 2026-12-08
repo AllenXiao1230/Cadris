@@ -7,7 +7,6 @@ import {
   type MouseEvent as ReactMouseEvent,
   type UIEvent as ReactUIEvent,
 } from "react";
-import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { AdvancedFilters } from "./components/gallery/AdvancedFilters";
@@ -23,11 +22,23 @@ import { ThumbnailWarmupBar } from "./components/layout/ThumbnailWarmupBar";
 import { CompareView } from "./components/review/CompareView";
 import { LoupeView } from "./components/review/LoupeView";
 import { SettingsPage } from "./components/settings/SettingsPage";
+import { GlassLayer } from "./components/liquid-glass/glass-layer";
+import { useAiAssistance } from "./hooks/useAiAssistance";
 import { usePhotoKeyboard } from "./hooks/usePhotoKeyboard";
 import { usePreferences } from "./hooks/usePreferences";
 import { useViewportPanZoom } from "./hooks/useViewportPanZoom";
 import { emptyAdvancedFilter, GRID_GAP, GRID_PADDING, labels, shortcutGroups } from "./lib/constants";
-import { captureTime, comparePhotoNames, comparePhotoNamesNumeric, ratingLabel } from "./lib/format";
+import {
+  captureDateKey,
+  captureTime,
+  comparePhotoNames,
+  comparePhotoNamesNumeric,
+  isMacPlatform,
+  ratingLabel,
+  shortcutLabel,
+  undoShortcutLabel,
+} from "./lib/format";
+import { GLASS_POPOVER_OPTICS } from "./lib/glassOptics";
 import {
   buildBurstGroups,
   buildLibraryItems,
@@ -36,15 +47,10 @@ import {
   thumbnailCacheKeys,
   verticalGridTarget,
 } from "./lib/library";
+import { tauriApi } from "./lib/tauriApi";
 import { clearThumbnailCache, preloadThumbnail } from "./lib/thumbnailCache";
 import type {
   AdvancedFilter,
-  AiAnalysisProgress,
-  AiDownloadProgress,
-  AiModelStatus,
-  AssistanceResult,
-  BatchDecisionSaveResult,
-  BurstBestFrame,
   BurstInfo,
   CacheStatus,
   Decision,
@@ -62,7 +68,6 @@ import type {
   ScanUpdate,
   SessionUpdateMode,
   ShortcutAction,
-  SnapshotMergeResult,
   SortOption,
   ThumbnailWarmupProgress,
   Toast,
@@ -100,6 +105,7 @@ export default function App() {
   const {
     loupeScale,
     loupePan,
+    loupeInteracting,
     loupeStageRef,
     updateLoupeScale,
     setLoupeNativeScale,
@@ -139,11 +145,6 @@ export default function App() {
   const [syncStatus, setSyncStatus] = useState<NativeSyncStatus | null>(null);
   const [migrationConflicts, setMigrationConflicts] = useState<DecisionMigrationConflict[]>([]);
   const [reviewSession, setReviewSession] = useState<ReviewSession | null>(null);
-  const [assistance, setAssistance] = useState<AssistanceResult[]>([]);
-  const [aiModelStatus, setAiModelStatus] = useState<AiModelStatus | null>(null);
-  const [aiDownloadProgress, setAiDownloadProgress] = useState<AiDownloadProgress | null>(null);
-  const [aiAnalysisProgress, setAiAnalysisProgress] = useState<AiAnalysisProgress | null>(null);
-  const [analyzingAi, setAnalyzingAi] = useState(false);
   const [burstBestFrames, setBurstBestFrames] = useState<Map<string, string>>(new Map());
   const [decisionHistory, setDecisionHistory] = useState<DecisionHistoryEntry[]>([]);
   const [reviewSnapshots, setReviewSnapshots] = useState<ReviewSnapshot[]>([]);
@@ -171,10 +172,30 @@ export default function App() {
   const scanningRootRef = useRef("");
   const scanInProgressRef = useRef<string | null>(null);
   const scanGenerationRef = useRef(0);
+  const libraryGenerationRef = useRef(0);
+  const sessionSeqRef = useRef(0);
   const preferredActivePathRef = useRef<string | null>(null);
   const followActiveRef = useRef(false);
 
+  const {
+    assistance,
+    aiModelStatus,
+    aiDownloadProgress,
+    aiAnalysisProgress,
+    analyzingAi,
+    downloadAiModels,
+    deleteAiModels,
+    runAssistance,
+    clearAssistance,
+  } = useAiAssistance({
+    root: root || null,
+    photos,
+    libraryGenerationRef,
+    setStatus,
+  });
+
   const lastAction = undoStack[undoStack.length - 1] ?? null;
+  const nativeTagSystem = isMacPlatform() ? "Finder 標籤" : "系統標籤";
 
   const stats = useMemo(() => {
     const next = { all: photos.length, unreviewed: 0, keep: 0, reject: 0 };
@@ -193,7 +214,7 @@ export default function App() {
     () => new Set(cacheStatus?.failures.map((failure) => failure.relativePath) ?? []),
     [cacheStatus?.failures],
   );
-  const assistanceByPath = useMemo(() => new Map(assistance.map((entry) => [entry.relativePath, entry])), [assistance]);
+  const assistanceByPath = useMemo(() => new Map(Object.entries(assistance)), [assistance]);
 
   const visible = useMemo(() => {
     const term = search.trim().toLocaleLowerCase();
@@ -212,7 +233,7 @@ export default function App() {
       if (isoTerm && !((photo.iso ?? photo.exposure ?? "").toLocaleLowerCase().includes(isoTerm))) return false;
       if (apertureTerm && !((photo.aperture ?? photo.exposure ?? "").toLocaleLowerCase().includes(apertureTerm))) return false;
       if (advancedFilter.dateFrom || advancedFilter.dateTo) {
-        const captured = (photo.capturedAt ?? "").replace(/^(\d{4}):(\d{2}):(\d{2}).*/, "$1-$2-$3");
+        const captured = captureDateKey(photo.capturedAt);
         if (advancedFilter.dateFrom && (!captured || captured < advancedFilter.dateFrom)) return false;
         if (advancedFilter.dateTo && (!captured || captured > advancedFilter.dateTo)) return false;
       }
@@ -268,6 +289,10 @@ export default function App() {
     [preLibraryItems, advancedFilter.burstOnly, advancedFilter.pairedOnly, preBurstPaths],
   );
   const actionablePaths = useMemo(() => new Set(libraryItems.flatMap((item) => item.photos.map((photo) => photo.relativePath))), [libraryItems]);
+  const selectedItems = useMemo(
+    () => libraryItems.filter((item) => item.photos.some((photo) => selectedPaths.has(photo.relativePath))),
+    [libraryItems, selectedPaths],
+  );
   const selectedPhotos = useMemo(() => {
     const selected = selection
       .map((relativePath) => photoByPath.get(relativePath))
@@ -301,11 +326,16 @@ export default function App() {
   const columnCount = Math.max(1, Math.floor((Math.max(gridBounds.width - GRID_PADDING * 2, gridSize) + GRID_GAP) / (gridSize + GRID_GAP)));
   const cardWidth = Math.max(gridSize, (Math.max(gridBounds.width - GRID_PADDING * 2, gridSize) - (columnCount - 1) * GRID_GAP) / columnCount);
   const cardHeight = gridMode === "square" ? Math.round(cardWidth) : Math.round(cardWidth * 0.75 + 76);
+  const rowStride = cardHeight + GRID_GAP;
   const rowCount = Math.ceil(libraryItems.length / columnCount);
-  const firstRow = Math.max(0, Math.floor(gridScrollTop / cardHeight) - 2);
-  const lastRow = Math.min(rowCount, Math.ceil((gridScrollTop + Math.max(gridBounds.height, cardHeight)) / cardHeight) + 2);
+  const firstRow = Math.max(0, Math.floor(Math.max(0, gridScrollTop - GRID_PADDING) / rowStride) - 2);
+  const lastRow = Math.min(rowCount, Math.ceil((Math.max(0, gridScrollTop - GRID_PADDING) + Math.max(gridBounds.height, rowStride)) / rowStride) + 2);
   const virtualStart = firstRow * columnCount;
-  const virtualItems = libraryItems.slice(virtualStart, lastRow * columnCount);
+  const virtualEnd = lastRow * columnCount;
+  const virtualItems = useMemo(
+    () => libraryItems.slice(virtualStart, virtualEnd),
+    [libraryItems, virtualStart, virtualEnd],
+  );
 
   const galleryRows = useMemo(() => {
     if (gridMode !== "photo" || !libraryItems.length) return [] as GalleryRow[];
@@ -338,6 +368,10 @@ export default function App() {
   const lastGalleryRow = Math.min(galleryRows.length, rowAt(galleryRows, gridScrollTop + Math.max(gridBounds.height, 300)) + 3);
   const galleryHeight = galleryRows.length ? galleryRows[galleryRows.length - 1].top + galleryRows[galleryRows.length - 1].height + GRID_PADDING : gridBounds.height;
   const activeGalleryRow = useMemo(() => galleryRows.findIndex((row) => row.items.some((item) => item.index === active)), [active, galleryRows]);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+  }, [theme]);
 
   useEffect(() => {
     if (reviewed < stats.all && reviewCompleteDismissed) setReviewCompleteDismissed(false);
@@ -378,20 +412,25 @@ export default function App() {
 
   async function choose() {
     if (scanning) return;
-    const folder = await open({ directory: true, multiple: false, title: "選擇照片資料夾" });
-    if (typeof folder === "string") await scan(folder);
+    try {
+      const folder = await open({ directory: true, multiple: false, title: "選擇照片資料夾" });
+      if (typeof folder === "string") await scan(folder);
+    } catch {
+      setStatus("無法開啟資料夾選取對話框。");
+    }
   }
 
-  async function refreshLibraryTools(folder = root) {
+  async function refreshLibraryTools(folder = root, expectedGeneration = libraryGenerationRef.current) {
     if (!folder) return null;
     const [cache, sync, session, bestFrames, snapshots, conflicts] = await Promise.all([
-      invoke<CacheStatus>("cache_status", { root: folder }).catch(() => null),
-      invoke<NativeSyncStatus>("native_sync_status", { root: folder }).catch(() => null),
-      invoke<ReviewSession | null>("resume_review_session", { root: folder }).catch(() => null),
-      invoke<BurstBestFrame[]>("burst_best_frames", { root: folder }).catch(() => []),
-      invoke<ReviewSnapshot[]>("review_snapshots", { root: folder }).catch(() => []),
-      invoke<DecisionMigrationConflict[]>("decision_migration_conflicts", { root: folder }).catch(() => []),
+      tauriApi.cacheStatus(folder).catch(() => null),
+      tauriApi.nativeSyncStatus(folder).catch(() => null),
+      tauriApi.resumeReviewSession(folder).catch(() => null),
+      tauriApi.burstBestFrames(folder).catch(() => []),
+      tauriApi.reviewSnapshots(folder).catch(() => []),
+      tauriApi.decisionMigrationConflicts(folder).catch(() => []),
     ]);
+    if (libraryGenerationRef.current !== expectedGeneration) return null;
     setCacheStatus(cache);
     setSyncStatus(sync);
     setReviewSession(session);
@@ -410,6 +449,11 @@ export default function App() {
     const previousActivePath = current?.relativePath ?? null;
     const previousView = view;
     const generation = scanGenerationRef.current + 1;
+    if (changedLibrary) {
+      libraryGenerationRef.current += 1;
+      sessionSeqRef.current += 1;
+    }
+    const libGen = libraryGenerationRef.current;
     const isCurrentScan = () => scanGenerationRef.current === generation && scanInProgressRef.current === folder;
     scanGenerationRef.current = generation;
     scanInProgressRef.current = folder;
@@ -419,9 +463,8 @@ export default function App() {
     setThumbnailProgress(null);
     if (changedLibrary) {
       clearThumbnailCache();
+      clearAssistance();
       setPhotos([]);
-      setAssistance([]);
-      setAiAnalysisProgress(null);
       setRatiosByPath({});
       setActive(0);
       setView("grid");
@@ -436,7 +479,7 @@ export default function App() {
     setRoot(folder);
     setStatus("正在建立圖庫索引…");
     try {
-      const data = await invoke<Photo[]>("scan_library", { root: folder, profile: previewProfile });
+      const data = await tauriApi.scanLibrary(folder, previewProfile);
       if (!isCurrentScan()) return;
       const availablePaths = new Set(data.map((photo) => photo.relativePath));
       setPhotos(data);
@@ -459,23 +502,24 @@ export default function App() {
       setExternalChanges(0);
       let watching = true;
       try {
-        await invoke("watch_library", { root: folder });
+        await tauriApi.watchLibrary(folder);
       } catch {
         watching = false;
       }
       if (!isCurrentScan()) return;
-      const tools = await refreshLibraryTools(folder);
+      const tools = await refreshLibraryTools(folder, libGen);
       if (!isCurrentScan()) return;
       if (!tools?.session && data.length) {
         try {
-          const session = await invoke<ReviewSession>("update_review_session", {
+          const session = await tauriApi.updateReviewSession({
             root: folder,
+            id: null,
             activePath: previousActivePath ?? data[0]?.relativePath ?? null,
             reviewedCount: data.filter((photo) => photo.decision !== "unreviewed").length,
             totalCount: data.length,
             paused: false,
           });
-          if (isCurrentScan()) setReviewSession(session);
+          if (isCurrentScan() && libraryGenerationRef.current === libGen) setReviewSession(session);
         } catch {
           /* The photo review flow stays usable even if session metadata is unavailable. */
         }
@@ -499,58 +543,6 @@ export default function App() {
     }
   }
 
-  async function refreshAiModelStatus() {
-    const modelStatus = await invoke<AiModelStatus>("ai_model_status").catch(() => null);
-    if (modelStatus) setAiModelStatus(modelStatus);
-  }
-
-  async function downloadAiModels() {
-    if (aiDownloadProgress) return;
-    setAiDownloadProgress({ modelId: "prepare", modelName: "離線 AI 模型", downloadedBytes: 0, totalBytes: 0, done: false });
-    setStatus("正在下載離線 AI 視覺模型…");
-    try {
-      const next = await invoke<AiModelStatus>("download_ai_models");
-      setAiModelStatus(next);
-      setStatus("離線 AI 模型已安裝完成，之後可完全離線執行美學與人像對焦分析。");
-      notify("AI 模型已就緒");
-    } catch {
-      setStatus("無法下載離線 AI 模型；請確認網路連線，或直接使用內建本機視覺分析。");
-    } finally {
-      setAiDownloadProgress(null);
-    }
-  }
-
-  async function deleteAiModels() {
-    try {
-      const next = await invoke<AiModelStatus>("delete_ai_models");
-      setAiModelStatus(next);
-      setStatus("已移除已下載的離線 AI 模型檔案。");
-      notify("已移除 AI 模型");
-    } catch {
-      setStatus("無法移除離線 AI 模型檔案。");
-    }
-  }
-
-  async function runAssistance() {
-    if (!root || !photos.length || analyzingAi) return;
-    setAnalyzingAi(true);
-    setAiAnalysisProgress({ root, processed: 0, total: photos.length, engine: aiModelStatus?.allInstalled ? "onnx" : "local-vision", done: false });
-    setStatus("正在以本機 AI 模型分析模糊、曝光、對焦與最佳照片…");
-    try {
-      const result = await invoke<AssistanceResult[]>("analyze_assistance", { root, relativePaths: photos.map((photo) => photo.relativePath) });
-      setAssistance(result);
-      const bestCount = result.filter((entry) => entry.recommendedBest).length;
-      const blurCount = result.filter((entry) => entry.blurHint).length;
-      setStatus(`已完成本機 AI 分析：推薦 ${bestCount} 張最佳照片、偵測 ${blurCount} 張疑似模糊；結果只供人工參考，不會自動更改旗標。`);
-      notify(`AI 分析完成 · 最佳 ${bestCount} · 模糊 ${blurCount}`);
-    } catch {
-      setStatus("無法完成本機 AI 分析；部分 RAW 可能尚未有可解碼預覽。");
-    } finally {
-      setAnalyzingAi(false);
-      setAiAnalysisProgress(null);
-    }
-  }
-
   function addAiBestToComparison() {
     const paths = aiBestPhotos
       .map((photo) => photo.relativePath)
@@ -566,9 +558,13 @@ export default function App() {
 
   async function markBurstBest() {
     if (!root || !currentBurst || !current) return;
+    const libGen = libraryGenerationRef.current;
+    const burstId = currentBurst.group.id;
+    const relativePath = current.relativePath;
     try {
-      await invoke("save_burst_best_frame", { root, burstId: currentBurst.group.id, relativePath: current.relativePath });
-      setBurstBestFrames((frames) => new Map(frames).set(currentBurst.group.id, current.relativePath));
+      await tauriApi.saveBurstBestFrame(root, burstId, relativePath);
+      if (libraryGenerationRef.current !== libGen) return;
+      setBurstBestFrames((frames) => new Map(frames).set(burstId, relativePath));
       notify("已指定為連拍最佳照片");
     } catch {
       setStatus("無法設定這張連拍最佳照片。");
@@ -576,22 +572,41 @@ export default function App() {
   }
 
   async function restoreHistory(entry: Pick<DecisionHistoryEntry, "id" | "previousDecision" | "nextDecision" | "previousRating" | "nextRating">) {
-    if (!root || !current) return;
+    if (!root || !current || saving) return;
+    const libGen = libraryGenerationRef.current;
+    const targetPaths = currentItem?.kind === "pair"
+      ? currentItem.photos.map((photo) => photo.relativePath)
+      : [current.relativePath];
+    const targetSet = new Set(targetPaths);
+    setSaving(true);
     try {
-      await invoke("restore_history_entry", { root, id: entry.id });
-      setPhotos((all) => all.map((photo) => (photo.relativePath === current.relativePath ? { ...photo, decision: entry.previousDecision, rating: entry.previousRating } : photo)));
+      await tauriApi.restoreHistoryEntry(root, entry.id);
+      if (targetPaths.length > 1) {
+        const siblingPaths = targetPaths.filter((path) => path !== current.relativePath);
+        await tauriApi.saveDecisionsBatch(root, siblingPaths, entry.previousDecision);
+        await tauriApi.saveRatingsBatch(root, siblingPaths, entry.previousRating);
+      }
+      if (libraryGenerationRef.current !== libGen) return;
+      setPhotos((all) =>
+        all.map((photo) => (targetSet.has(photo.relativePath) ? { ...photo, decision: entry.previousDecision, rating: entry.previousRating } : photo)),
+      );
       setDecisionHistory((entries) => entries.filter((item) => item.id !== entry.id));
-      setStatus("已從決策歷程還原此照片。 ");
+      setUndoStack((stack) => stack.filter((action) => !action.photos.some((photo) => targetSet.has(photo.relativePath))));
+      setStatus("已從決策歷程還原此照片。");
     } catch {
-      setStatus("無法從決策歷程還原此照片。");
+      if (libraryGenerationRef.current === libGen) setStatus("無法從決策歷程還原此照片。");
+    } finally {
+      if (libraryGenerationRef.current === libGen) setSaving(false);
     }
   }
 
   async function saveSnapshot() {
     if (!root) return;
+    const libGen = libraryGenerationRef.current;
     try {
-      await invoke("create_review_snapshot", { root, label: "手動快照" });
-      await refreshLibraryTools();
+      await tauriApi.createReviewSnapshot(root, "手動快照");
+      await refreshLibraryTools(root, libGen);
+      if (libraryGenerationRef.current !== libGen) return;
       setStatus("已建立可攜的決定快照。");
       notify("已建立快照");
     } catch {
@@ -602,7 +617,7 @@ export default function App() {
   async function mergeSnapshot(id: string) {
     if (!root) return;
     try {
-      const result = await invoke<SnapshotMergeResult>("merge_review_snapshot", { root, id });
+      const result = await tauriApi.mergeReviewSnapshot(root, id);
       await scan(root);
       setStatus(`已從快照還原 ${result.restored} 項決定${result.skippedNewer ? `；略過 ${result.skippedNewer} 項較新的決定` : ""}。`);
     } catch {
@@ -610,41 +625,51 @@ export default function App() {
     }
   }
 
-  async function updateSession(mode: SessionUpdateMode = "save") {
+  const updateSession = useCallback(async (mode: SessionUpdateMode = "save", silent = false) => {
     if (!root || !photos.length) return;
+    const libGen = libraryGenerationRef.current;
+    const seq = ++sessionSeqRef.current;
     const paused = mode === "pause" ? true : mode === "resume" ? false : Boolean(reviewSession?.pausedAt);
     try {
-      const session = await invoke<ReviewSession>("update_review_session", {
+      const session = await tauriApi.updateReviewSession({
         root,
-        id: reviewSession?.id,
-        activePath: current?.relativePath,
+        id: reviewSession?.id ?? null,
+        activePath: current?.relativePath ?? null,
         reviewedCount: reviewed,
         totalCount: stats.all,
         paused,
       });
+      if (libraryGenerationRef.current !== libGen || sessionSeqRef.current !== seq) return;
       setReviewSession(session);
-      setStatus(mode === "pause" ? "工作階段已暫停，可從相同圖庫繼續。" : mode === "resume" ? "工作階段已繼續。" : "工作階段已儲存，目前位置可繼續。 ");
+      if (!silent) {
+        setStatus(mode === "pause" ? "工作階段已暫停，可從相同圖庫繼續。" : mode === "resume" ? "工作階段已繼續。" : "工作階段已儲存，目前位置可繼續。");
+      }
     } catch {
-      setStatus("無法儲存工作階段。");
+      if (!silent && libraryGenerationRef.current === libGen) {
+        setStatus("無法儲存工作階段。");
+      }
     }
-  }
+  }, [current?.relativePath, photos.length, reviewSession?.id, reviewSession?.pausedAt, reviewed, root, stats.all]);
 
   async function retrySync(repair = false) {
     if (!root) return;
+    const libGen = libraryGenerationRef.current;
     try {
-      const next = await invoke<NativeSyncStatus>(repair ? "repair_native_sync" : "retry_native_sync", { root });
+      const next = repair ? await tauriApi.repairNativeSync(root) : await tauriApi.retryNativeSync(root);
+      if (libraryGenerationRef.current !== libGen) return;
       setSyncStatus(next);
-      setStatus(next.pending ? `仍有 ${next.pending} 項 Finder 同步等待重試。` : "Finder 同步佇列已完成。");
+      setStatus(next.pending ? `仍有 ${next.pending} 項${nativeTagSystem}同步等待重試。` : `${nativeTagSystem}同步佇列已完成。`);
     } catch {
-      setStatus("無法更新 Finder 同步佇列。");
+      setStatus(`無法更新${nativeTagSystem}同步佇列。`);
     }
   }
 
   async function updateCacheLimit(limitMb: number) {
     if (!root) return;
+    const libGen = libraryGenerationRef.current;
     try {
-      const next = await invoke<CacheStatus>("set_cache_limit", { root, limitMb });
-      setCacheStatus(next);
+      const next = await tauriApi.setCacheLimit(root, limitMb);
+      if (libraryGenerationRef.current === libGen) setCacheStatus(next);
     } catch {
       setStatus("無法更新快取上限。");
     }
@@ -652,9 +677,11 @@ export default function App() {
 
   async function clearDerivedCache() {
     if (!root) return;
+    const libGen = libraryGenerationRef.current;
     try {
       clearThumbnailCache();
-      const next = await invoke<CacheStatus>("clear_thumbnail_cache", { root });
+      const next = await tauriApi.clearThumbnailCache(root);
+      if (libraryGenerationRef.current !== libGen) return;
       setCacheStatus(next);
       setStatus("已清除縮圖快取；原始照片與篩選決定未變更。");
     } catch {
@@ -665,7 +692,7 @@ export default function App() {
   async function resolveMigration(oldPath: string, action: "keep" | "ignore" | "apply", targetPath?: string) {
     if (!root) return;
     try {
-      await invoke("resolve_decision_migration", { root, oldPath, action, targetPath });
+      await tauriApi.resolveDecisionMigration({ root, oldPath, action, targetPath: targetPath ?? null });
       await scan(root);
       setStatus(action === "apply" ? "已將既有決定套用到選取的照片。" : action === "keep" ? "已保留原本的決定記錄。" : "已捨棄不再需要的舊決定。");
     } catch {
@@ -675,19 +702,25 @@ export default function App() {
 
   async function exportLibrary(format: "csv" | "json" | "xmp") {
     if (!root) return;
-    const destination = format === "xmp"
-      ? await open({ directory: true, multiple: false, title: "選擇新的 XMP 輸出資料夾" })
-      : await save({
-          title: "選擇匯出檔案位置",
-          defaultPath: `cadris-decisions.${format}`,
-          filters: [{ name: format.toUpperCase(), extensions: [format] }],
-        });
+    let destination: string | string[] | null = null;
+    try {
+      destination = format === "xmp"
+        ? await open({ directory: true, multiple: false, title: "選擇新的 XMP 輸出資料夾" })
+        : await save({
+            title: "選擇匯出檔案位置",
+            defaultPath: `cadris-decisions.${format}`,
+            filters: [{ name: format.toUpperCase(), extensions: [format] }],
+          });
+    } catch {
+      setStatus("無法開啟匯出位置對話框。");
+      return;
+    }
     if (typeof destination !== "string") return;
     try {
-      await invoke("export_decisions", { root, request: { format, destination } });
+      await tauriApi.exportDecisions(root, format, destination);
       setStatus(format === "xmp" ? "已輸出 Lightroom 可讀的 XMP sidecar；原始照片未變更。" : "已輸出非破壞式決定清單。");
     } catch {
-      setStatus("無法匯出決定清單。XMP 需要選擇一個尚不存在的新資料夾。 ");
+      setStatus("無法匯出決定清單。XMP 需要選擇一個尚不存在的新資料夾。");
     }
   }
 
@@ -703,7 +736,7 @@ export default function App() {
     }).then((stop) => {
       if (disposed) stop();
       else unlisten = stop;
-    });
+    }).catch(() => undefined);
     return () => {
       disposed = true;
       unlisten?.();
@@ -719,7 +752,7 @@ export default function App() {
     let cancelled = false;
     setSearchResults(null);
     const timer = window.setTimeout(() => {
-      void invoke<string[]>("search_library", { root, query })
+      void tauriApi.searchLibrary(root, query)
         .then((paths) => { if (!cancelled) setSearchResults(paths); })
         .catch(() => { if (!cancelled) setSearchResults(null); });
     }, 180);
@@ -740,7 +773,7 @@ export default function App() {
     }).then((stop) => {
       if (disposed) stop();
       else unlisten = stop;
-    });
+    }).catch(() => undefined);
     return () => {
       disposed = true;
       unlisten?.();
@@ -760,7 +793,7 @@ export default function App() {
       if (update.done) {
         setThumbnailProgress(null);
         if (update.newlyGenerated > 0) {
-          void invoke<CacheStatus>("cache_status", { root }).then((next) => {
+          void tauriApi.cacheStatus(root).then((next) => {
             if (!disposed) setCacheStatus(next);
           }).catch(() => undefined);
         }
@@ -770,41 +803,10 @@ export default function App() {
     }).then((stop) => {
       if (disposed) stop();
       else unlisten = stop;
-    });
+    }).catch(() => undefined);
     return () => {
       disposed = true;
       unlisten?.();
-    };
-  }, [root]);
-
-  useEffect(() => {
-    void refreshAiModelStatus();
-  }, []);
-
-  useEffect(() => {
-    let disposed = false;
-    let unlistenDownload: (() => void) | undefined;
-    let unlistenAnalysis: (() => void) | undefined;
-    void listen<AiDownloadProgress>("cadris://ai-download-progress", (event) => {
-      if (disposed) return;
-      if (event.payload.done) setAiDownloadProgress(null);
-      else setAiDownloadProgress(event.payload);
-    }).then((stop) => {
-      if (disposed) stop();
-      else unlistenDownload = stop;
-    });
-    void listen<AiAnalysisProgress>("cadris://ai-analysis-progress", (event) => {
-      if (disposed || event.payload.root !== root) return;
-      if (event.payload.done) setAiAnalysisProgress(null);
-      else setAiAnalysisProgress(event.payload);
-    }).then((stop) => {
-      if (disposed) stop();
-      else unlistenAnalysis = stop;
-    });
-    return () => {
-      disposed = true;
-      unlistenDownload?.();
-      unlistenAnalysis?.();
     };
   }, [root]);
 
@@ -814,7 +816,7 @@ export default function App() {
       return;
     }
     let cancelled = false;
-    void invoke<DecisionHistoryEntry[]>("decision_history", { root, relativePath: current.relativePath })
+    void tauriApi.decisionHistory(root, current.relativePath)
       .then((entries) => { if (!cancelled) setDecisionHistory(entries); })
       .catch(() => { if (!cancelled) setDecisionHistory([]); });
     return () => { cancelled = true; };
@@ -823,13 +825,15 @@ export default function App() {
   async function decision(value: Decision, fromShortcut = false) {
     const targets = selectedPhotos.length ? selectedPhotos : currentItem?.kind === "pair" ? currentItem.photos : current ? [current] : [];
     if (!root || !targets.length || saving || targets.every((photo) => photo.decision === value)) return;
+    const libGen = libraryGenerationRef.current;
     setSaving(true);
     try {
-      const result = await invoke<BatchDecisionSaveResult>("save_decisions_batch", {
+      const result = await tauriApi.saveDecisionsBatch(
         root,
-        relativePaths: targets.map((photo) => photo.relativePath),
-        decision: value,
-      });
+        targets.map((photo) => photo.relativePath),
+        value,
+      );
+      if (libraryGenerationRef.current !== libGen) return;
       const targetPaths = new Set(targets.map((photo) => photo.relativePath));
       setPhotos((all) => all.map((item) => (targetPaths.has(item.relativePath) ? { ...item, decision: value } : item)));
       const action: LastAction = {
@@ -841,27 +845,31 @@ export default function App() {
       const subject = targets.length > 1 ? `${targets.length} 張照片` : targets[0].name;
       setStatus(
         result.pendingNativeSync
-          ? `${subject} 已設為${labels[value]}，Finder 標籤會自動重試同步。`
+          ? `${subject} 已設為${labels[value]}，${nativeTagSystem}會自動重試同步。`
           : result.nativeSynced
-            ? `${subject} 已設為${labels[value]}，Finder 標籤已同步。`
+            ? `${subject} 已設為${labels[value]}，${nativeTagSystem}已同步。`
             : `${subject} 已設為${labels[value]}。`,
       );
       notify(`已${labels[value]} ${targets.length} 張`, true);
       if (showReviewHint) dismissReviewHint();
       if (fromShortcut && autoAdvance && (filter === "all" || filter === value)) move(1);
     } catch {
-      setStatus("旗標尚未保存。請確認圖庫與照片可寫入，然後再試一次。");
+      if (libraryGenerationRef.current === libGen) {
+        setStatus("旗標尚未保存。請確認圖庫與照片可寫入，然後再試一次。");
+      }
     } finally {
-      setSaving(false);
+      if (libraryGenerationRef.current === libGen) setSaving(false);
     }
   }
 
   async function rating(value: number, fromShortcut = false) {
     const targets = selectedPhotos.length ? selectedPhotos : currentItem?.kind === "pair" ? currentItem.photos : current ? [current] : [];
     if (!root || !targets.length || saving || targets.every((photo) => photo.rating === value)) return;
+    const libGen = libraryGenerationRef.current;
     setSaving(true);
     try {
-      await invoke("save_ratings_batch", { root, relativePaths: targets.map((photo) => photo.relativePath), rating: value });
+      await tauriApi.saveRatingsBatch(root, targets.map((photo) => photo.relativePath), value);
+      if (libraryGenerationRef.current !== libGen) return;
       const targetPaths = new Set(targets.map((photo) => photo.relativePath));
       setPhotos((all) => all.map((item) => (targetPaths.has(item.relativePath) ? { ...item, rating: value } : item)));
       const action: LastAction = {
@@ -874,16 +882,20 @@ export default function App() {
       setStatus(`${subject} 已設為 ${ratingLabel(value)}。`);
       if (fromShortcut) notify(`${value}　${ratingLabel(value)}`);
     } catch {
-      setStatus("星等尚未保存。請確認圖庫與照片可寫入，然後再試一次。");
+      if (libraryGenerationRef.current === libGen) {
+        setStatus("星等尚未保存。請確認圖庫與照片可寫入，然後再試一次。");
+      }
     } finally {
-      setSaving(false);
+      if (libraryGenerationRef.current === libGen) setSaving(false);
     }
   }
 
   async function undo() {
     if (!root || !lastAction || saving) return;
+    const libGen = libraryGenerationRef.current;
     setSaving(true);
     try {
+      const subject = lastAction.photos.length > 1 ? `${lastAction.photos.length} 張照片` : lastAction.photos[0].name;
       if (lastAction.field === "decision") {
         const groups = new Map<Decision, string[]>();
         for (const photo of lastAction.photos) {
@@ -892,11 +904,11 @@ export default function App() {
           if (list) list.push(photo.relativePath);
           else groups.set(prev, [photo.relativePath]);
         }
-        const results = await Promise.all([...groups].map(([prev, relativePaths]) => invoke<BatchDecisionSaveResult>("save_decisions_batch", { root, relativePaths, decision: prev })));
+        const results = await Promise.all([...groups].map(([prev, relativePaths]) => tauriApi.saveDecisionsBatch(root, relativePaths, prev)));
+        if (libraryGenerationRef.current !== libGen) return;
         const before = new Map(lastAction.photos.map((photo) => [photo.relativePath, photo.before as Decision]));
         setPhotos((all) => all.map((item) => (before.has(item.relativePath) ? { ...item, decision: before.get(item.relativePath)! } : item)));
-        const subject = lastAction.photos.length > 1 ? `${lastAction.photos[0].name} 與 ${lastAction.photos.length - 1} 個配對檔` : lastAction.photos[0].name;
-        setStatus(results.some((result) => result.pendingNativeSync) ? `已復原 ${subject} 的旗標；Finder 標籤會自動重試同步。` : `已復原 ${subject} 的旗標。`);
+        setStatus(results.some((result) => result.pendingNativeSync) ? `已復原 ${subject} 的旗標；${nativeTagSystem}會自動重試同步。` : `已復原 ${subject} 的旗標。`);
       } else {
         const groups = new Map<number, string[]>();
         for (const photo of lastAction.photos) {
@@ -905,18 +917,20 @@ export default function App() {
           if (list) list.push(photo.relativePath);
           else groups.set(prev, [photo.relativePath]);
         }
-        await Promise.all([...groups].map(([prev, relativePaths]) => invoke("save_ratings_batch", { root, relativePaths, rating: prev })));
+        await Promise.all([...groups].map(([prev, relativePaths]) => tauriApi.saveRatingsBatch(root, relativePaths, prev)));
+        if (libraryGenerationRef.current !== libGen) return;
         const before = new Map(lastAction.photos.map((photo) => [photo.relativePath, photo.before as number]));
         setPhotos((all) => all.map((item) => (before.has(item.relativePath) ? { ...item, rating: before.get(item.relativePath)! } : item)));
-        const subject = lastAction.photos.length > 1 ? `${lastAction.photos[0].name} 與 ${lastAction.photos.length - 1} 個配對檔` : lastAction.photos[0].name;
         setStatus(`已復原 ${subject} 的星等。`);
       }
       setUndoStack((stack) => stack.slice(0, -1));
       notify("已復原上一個動作");
     } catch {
-      setStatus("無法復原上一個動作。請確認圖庫與照片可寫入後再試一次。");
+      if (libraryGenerationRef.current === libGen) {
+        setStatus("無法復原上一個動作。請確認圖庫與照片可寫入後再試一次。");
+      }
     } finally {
-      setSaving(false);
+      if (libraryGenerationRef.current === libGen) setSaving(false);
     }
   }
 
@@ -954,7 +968,10 @@ export default function App() {
   }
 
   function addSelectionToComparison() {
-    const paths = selection.filter((path) => !comparison.includes(path)).slice(0, Math.max(0, 8 - comparison.length));
+    const paths = selectedItems
+      .map((item) => item.primary.relativePath)
+      .filter((path) => !comparison.includes(path))
+      .slice(0, Math.max(0, 8 - comparison.length));
     if (!paths.length) {
       notify("無法加入選取照片：比較清單已滿，或選取照片都已加入。");
       return;
@@ -972,14 +989,26 @@ export default function App() {
     setView("compare");
   }
 
+  const selectionStateRef = useRef({ libraryItems, selection, selectionAnchor });
+  selectionStateRef.current = { libraryItems, selection, selectionAnchor };
+
   const selectPhoto = useCallback((index: number, event?: ReactMouseEvent<HTMLButtonElement>) => {
-    const next = selectionForItem(libraryItems, index, selection, selectionAnchor, event ?? {});
+    const { libraryItems: items, selection: currentSelection, selectionAnchor: anchor } = selectionStateRef.current;
+    const next = selectionForItem(items, index, currentSelection, anchor, event ?? {});
     setSelection(next.selection);
     setSelectionAnchor(next.anchor);
     followActiveRef.current = false;
     setActive(index);
     resetLoupe();
-  }, [libraryItems, selection, selectionAnchor, resetLoupe]);
+  }, [resetLoupe]);
+
+  const selectAllVisible = useCallback(() => {
+    const { libraryItems: items } = selectionStateRef.current;
+    if (!items.length) return;
+    setSelection(items.flatMap((item) => item.photos.map((photo) => photo.relativePath)));
+    setSelectionAnchor(0);
+    notify(`已全選 ${items.length} 個項目`);
+  }, []);
 
   const focusPhoto = useCallback((index: number) => {
     followActiveRef.current = false;
@@ -998,7 +1027,7 @@ export default function App() {
         if (gridMode === "photo") {
           return rowAt(galleryRows, Math.max(0, currentTop - GRID_PADDING)) === rowAt(galleryRows, Math.max(0, next - GRID_PADDING)) ? currentTop : next;
         }
-        return Math.floor(currentTop / cardHeight) === Math.floor(next / cardHeight) ? currentTop : next;
+        return Math.floor(Math.max(0, currentTop - GRID_PADDING) / rowStride) === Math.floor(Math.max(0, next - GRID_PADDING) / rowStride) ? currentTop : next;
       });
     });
   }
@@ -1061,25 +1090,31 @@ export default function App() {
 
   useEffect(() => {
     if (!root || !photos.length || !reviewSession || reviewSession.pausedAt) return;
-    const timer = window.setTimeout(() => void updateSession("save"), 1200);
+    const timer = window.setTimeout(() => void updateSession("save", true), 1200);
     return () => window.clearTimeout(timer);
-  }, [root, photos.length, current?.relativePath, reviewed, reviewSession?.pausedAt]);
+  }, [root, photos.length, current?.relativePath, reviewed, reviewSession?.id, reviewSession?.pausedAt, updateSession]);
 
   useEffect(() => {
     if (!root || !preloadCount || !libraryItems.length) return;
     const targets = libraryItems.slice(active + 1, active + 1 + preloadCount).map((item) => item.primary);
+    const cancels: (() => void)[] = [];
     const timer = window.setTimeout(() => {
       for (const photo of targets) {
         const { profile, cacheOnly, cacheKey, requestKey } = thumbnailCacheKeys(root, photo, "grid", previewProfile, rawCacheOnly);
-        preloadThumbnail(
-          requestKey,
-          "grid",
-          cacheKey,
-          () => invoke<string | null>("thumbnail_for", { root, relativePath: photo.relativePath, variant: "grid", profile, cacheOnly }).then((source) => source ?? ""),
+        cancels.push(
+          preloadThumbnail(
+            requestKey,
+            "grid",
+            cacheKey,
+            () => tauriApi.thumbnailFor({ root, relativePath: photo.relativePath, variant: "grid", profile, cacheOnly }).then((source) => source ?? ""),
+          ),
         );
       }
     }, 120);
-    return () => window.clearTimeout(timer);
+    return () => {
+      window.clearTimeout(timer);
+      cancels.forEach((cancel) => cancel());
+    };
   }, [root, libraryItems, active, preloadCount, previewProfile, rawCacheOnly]);
 
   useEffect(() => {
@@ -1089,18 +1124,24 @@ export default function App() {
     );
     const targets = neighborIndexes.map((index) => libraryItems[index].primary);
     if (!targets.length) return;
+    const cancels: (() => void)[] = [];
     const timer = window.setTimeout(() => {
       for (const photo of targets) {
         const { profile, cacheOnly, cacheKey, requestKey } = thumbnailCacheKeys(root, photo, "original", previewProfile, rawCacheOnly);
-        preloadThumbnail(
-          requestKey,
-          "original",
-          cacheKey,
-          () => invoke<string | null>("thumbnail_for", { root, relativePath: photo.relativePath, variant: "original", profile, cacheOnly }).then((source) => source ?? ""),
+        cancels.push(
+          preloadThumbnail(
+            requestKey,
+            "original",
+            cacheKey,
+            () => tauriApi.thumbnailFor({ root, relativePath: photo.relativePath, variant: "original", profile, cacheOnly }).then((source) => source ?? ""),
+          ),
         );
       }
     }, 120);
-    return () => window.clearTimeout(timer);
+    return () => {
+      window.clearTimeout(timer);
+      cancels.forEach((cancel) => cancel());
+    };
   }, [root, view, libraryItems, active, previewProfile, rawCacheOnly]);
 
   useEffect(() => { setActive(0); setSelection([]); setSelectionAnchor(null); }, [filter, search, sortBy, advancedFilter]);
@@ -1135,7 +1176,7 @@ export default function App() {
     if (!viewport) return;
     viewport.scrollTop = 0;
     setGridScrollTop(0);
-  }, [filter, search, gridSize, gridMode]);
+  }, [filter, search, sortBy, advancedFilter, gridSize, gridMode]);
   useEffect(() => {
     const viewport = gridViewportRef.current;
     if (!viewport || view !== "grid") return;
@@ -1157,7 +1198,7 @@ export default function App() {
       settingsScrollTopRef.current = null;
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [settings, view, gridBounds.height, galleryHeight, rowCount, cardHeight]);
+  }, [settings, view, gridBounds.height, galleryHeight, rowCount, rowStride]);
   useEffect(() => {
     const viewport = gridViewportRef.current;
     if (!followActiveRef.current || !viewport || view !== "grid" || !libraryItems.length) return;
@@ -1171,12 +1212,12 @@ export default function App() {
       return;
     }
     const row = Math.floor(active / columnCount);
-    const top = row * cardHeight;
+    const top = row * rowStride + GRID_PADDING;
     const bottom = top + cardHeight;
-    if (top < viewport.scrollTop) viewport.scrollTop = Math.max(0, top - cardHeight);
-    if (bottom > viewport.scrollTop + viewport.clientHeight) viewport.scrollTop = bottom - viewport.clientHeight + cardHeight;
+    if (top < viewport.scrollTop) viewport.scrollTop = Math.max(0, top - GRID_PADDING);
+    if (bottom > viewport.scrollTop + viewport.clientHeight) viewport.scrollTop = bottom - viewport.clientHeight + GRID_PADDING;
     followActiveRef.current = false;
-  }, [active, activeGalleryRow, cardHeight, columnCount, galleryRows, gridMode, libraryItems.length, view]);
+  }, [active, activeGalleryRow, cardHeight, columnCount, galleryRows, gridMode, libraryItems.length, rowStride, view]);
 
   usePhotoKeyboard({
     editingShortcut,
@@ -1185,15 +1226,16 @@ export default function App() {
     setShortcuts,
     setShortcutStatus,
     settings,
+    onCloseSettings: closeSettings,
     selection,
     setSelection,
     setSelectionAnchor,
+    selectAll: selectAllVisible,
     view,
     setView,
     hasCurrent: Boolean(current),
     resetLoupe,
     toggleLoupeDetail,
-    updateLoupeScale,
     setCompareZoom,
     setComparePan,
     move,
@@ -1209,6 +1251,7 @@ export default function App() {
 
   return (
     <main className="app" data-theme={theme} data-view={view} data-advanced-filters-open={showAdvancedFilters || undefined} aria-busy={scanning || undefined}>
+      <div className="ambient-backdrop" aria-hidden="true" />
       <AppHeader
         root={root}
         scanning={scanning}
@@ -1317,7 +1360,7 @@ export default function App() {
           onExport={(format) => void exportLibrary(format)}
         />
       ) : !photos.length ? (
-        <EmptyLibraryState root={root} scanning={scanning} onChooseFolder={() => void choose()} />
+        <EmptyLibraryState root={root} scanning={scanning} shortcuts={shortcuts} onChooseFolder={() => void choose()} />
       ) : (
         <>
           {view === "grid" ? (
@@ -1362,8 +1405,10 @@ export default function App() {
               isBurstBest={Boolean(currentBurst && burstBestFrames.get(currentBurst.group.id) === current.relativePath)}
               assistance={assistanceByPath.get(current.relativePath)}
               history={decisionHistory}
+              shortcuts={shortcuts}
               scale={loupeScale}
               pan={loupePan}
+              interacting={loupeInteracting}
               stageRef={loupeStageRef}
               onStartPan={startLoupePan}
               onMovePan={moveLoupePan}
@@ -1402,7 +1447,7 @@ export default function App() {
           ) : (
             <section className="empty">
               <h1>{view === "compare" ? "至少加入兩張照片才能比較" : "沒有符合篩選的照片"}</h1>
-              <p>{view === "compare" ? "回到圖庫，以 C 將照片放入比較清單。" : "調整篩選條件或搜尋文字，繼續檢視圖庫。"}</p>
+              <p>{view === "compare" ? `回到圖庫，以 ${shortcutLabel(shortcuts["compare-toggle"])} 將照片放入比較清單。` : "調整篩選條件或搜尋文字，繼續檢視圖庫。"}</p>
             </section>
           )}
 
@@ -1410,7 +1455,7 @@ export default function App() {
             <section className="workflow-hint" aria-label="第一輪篩選提示">
               <span>
                 <strong>第一輪篩選</strong>
-                <kbd>Z</kbd> 保留　<kbd>X</kbd> 淘汰　<kbd>U</kbd> 清除　<kbd>Space</kbd> 單張　<kbd>C</kbd> 加入比較
+                <kbd>{shortcutLabel(shortcuts.keep)}</kbd> 保留　<kbd>{shortcutLabel(shortcuts.reject)}</kbd> 淘汰　<kbd>{shortcutLabel(shortcuts.unreviewed)}</kbd> 清除　<kbd>{shortcutLabel(shortcuts["toggle-view"])}</kbd> 單張　<kbd>{shortcutLabel(shortcuts["compare-toggle"])}</kbd> 加入比較
               </span>
               <button type="button" onClick={dismissReviewHint}>知道了</button>
             </section>
@@ -1421,10 +1466,11 @@ export default function App() {
             gridMode={gridMode}
             gridSize={gridSize}
             current={current}
-            selectedCount={selectedPhotos.length}
-            selectionLength={selection.length}
+            selectedCount={selectedItems.length}
+            selectionLength={selectedItems.length}
             comparison={comparison}
             saving={saving}
+            shortcuts={shortcuts}
             onSetView={setView}
             onSetGridMode={setGridMode}
             onSetGridSize={setGridSize}
@@ -1438,11 +1484,12 @@ export default function App() {
       )}
 
       {toast && (
-        <div className="shortcut-toast">
-          <span role="status" aria-live="polite">{toast.message}</span>
+        <div data-glass-host="" className="shortcut-toast">
+          <GlassLayer material="clear" blur={3} tint={0.64} swell={false} pull={false} optics={GLASS_POPOVER_OPTICS} />
+          <span role="status">{toast.message}</span>
           {toast.undo && (
             <button type="button" onClick={() => void undo()} disabled={!lastAction || saving}>
-              復原 <kbd>⌘Z / Ctrl+Z</kbd>
+              復原 <kbd>{undoShortcutLabel()}</kbd>
             </button>
           )}
         </div>

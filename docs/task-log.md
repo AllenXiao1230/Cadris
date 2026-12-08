@@ -1,0 +1,60 @@
+# Cadris 任務完成紀錄
+
+本文件記錄每次完成的功能開發、介面改造、效能優化、問題修復與建置交付，方便追蹤專案演進與驗證結果。
+
+---
+
+## 2026-12-09
+
+### 任務 7：Release 0（`v0.3.5` 基線收斂、推送與 macOS 重新封裝）
+- **狀態**：已完成
+- **主要變更**：
+  - 將 `package.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock` 與 `src-tauri/tauri.conf.json` 版本號統一升級至 `0.3.5`。
+  - 整合 Liquid Glass 液態玻璃介面改造與 Phase 1–4 全專案修復提交並推送至 GitHub `origin/master`。
+  - 清理舊版 `0.3.4` 封裝並建置全新 macOS `Cadris.app` 與 `Cadris_0.3.5_aarch64.dmg`。
+- **驗證結果**：`cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、Rust `28/28`、主題對比 56 組、Vitest `17/17`、`tsc`、`vite build` 與 Playwright E2E `25/25` 全數通過。
+
+### 任務 6：全專案深度稽核與 Phase 1–4 完整修復優化
+- **狀態**：已完成（收斂至 `v0.3.5`）
+- **主要變更**：
+  - **Phase 1（P0 嚴重缺陷與安全修復）**：修正 `LoupeView` / `CompareView` 未縮放方向鍵被吞掉問題、方形格點虛擬化補齊 `GRID_GAP`（14px）、縮圖請求佇列加入 `cacheGeneration` 世代與身分防護、XMP 匯出路徑穿越防護、CSV 公式注入中和、ONNX 模型 URL 釘選不可變 commit SHA 與 BLAKE3 完整性校驗、`outputs.len()` 與 `NaN` 防護、二次掃描保留未解決改名衝突、Finder 同步佇列防隊頭阻塞、`watcher` canonical 路徑修正、自訂協定 404 改為 `Cache-Control: no-store` 與 16,384 token 上限。
+  - **Phase 2（效能與資源優化）**：`LoupeView` 液態玻璃僅在平移／縮放互動期間啟用 `live` 並限定 `backdrop=".stage"`；`BottomDock` 容器補齊 `swell={false} pull={false}` 並關閉一般工具列全域 `cursorLight`；照片模式改用穩定 row `key` 與 ref 穩定 `selectPhoto`；將 `xattr`、匯出寫檔、快取掃描與快照寫檔移出 `DbState` 全域鎖；改用背景非同步快取修剪、TIFF 串流讀標頭擷取單一內嵌預覽、`thread_local!` 重用 `fir::Resizer` 與獨立 `AI_POOL`。
+  - **Phase 3（格式相容與 AI 準確度）**：修正 RAW+JPEG 單組配對選取、日期區間支援 EXIF 與 ISO 格式、中文路徑 `optionId` 防碰撞、鍵盤設定頁隔離／`Esc` 返回／IME 保護／`Cmd/Ctrl+A`／`+` 放大；補上 Panasonic RW2 魔術字 `0x0055`、TIFF `SubIFDs` 型別 `13` 與大 IFD 偏移；UltraFace / NIMA 改用保持長寬比 letterbox 前處理、直幅 RAW EXIF 旋轉與標準 9×8 dHash；修正暫停工作階段排序與 `build.rs` 多路徑搜尋目錄。
+  - **Phase 4（架構、無障礙、測試與 CI）**：抽出強型別 `src/lib/tauriApi.ts`、`src/hooks/useAiAssistance.ts` 與 `ErrorBoundary`；`index.html` 改為 `lang="zh-Hant"` 並補齊 `aria-activedescendant` 與動態快捷鍵提示；強化主題對比腳本（56 組對比 + `rgb`/`hsl`/`oklch` 偵測）與 `.github/workflows/quality.yml`（雙平台 `clippy`、`rust-cache`、`rustsec/audit-check`）。
+- **驗證結果**：`cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、Rust `28/28`（含 CoreML ONNX BLAKE3 實機驗證）、主題對比 56 組、Vitest `17/17`、`tsc`、`vite build`、`impeccable detect`（0 缺陷）、Playwright Chrome E2E `25/25` 全數通過。
+
+---
+
+## 2026-12-08
+
+### 任務 5：編譯 macOS 正式版執行檔與安裝檔（v0.3.4）
+- **狀態**：已完成
+- **產物**：
+  - `src-tauri/target/release/bundle/macos/Cadris.app`（28 MB）
+  - `src-tauri/target/release/bundle/dmg/Cadris_0.3.4_aarch64.dmg`（12 MB）
+
+### 任務 4：導入 Liquid Glass 液態玻璃介面（參考 `bilalgursen/liquid-glass`）
+- **狀態**：已完成（收斂至 `v0.3.5`）
+- **主要變更**：
+  - 原樣導入零外部相依 WebGL2 液態玻璃引擎至 `src/components/liquid-glass/`（`engine.ts`、`dom-snapshot.ts`、`glass-layer.tsx`、`glass-lens.tsx`），並建立暗色光學預設 `src/lib/glassOptics.ts`。
+  - 升級 `AppHeader`、`LibraryToolbar`（`<GlassLens>` 滑動折射透鏡）、`BottomDock`（浮動玻璃膠囊與星等選單）、`EmptyLibraryState`、`ScanProgressDialog`、`LoupeView`、`CompareView` 與 `.shortcut-toast`。
+  - 新增真實 DOM `.ambient-backdrop` 供 WebGL2 折射，同步 `document.documentElement.dataset.theme` 支援 7 套主題自動重繪，更新 Tauri CSP `img-src`。
+  - 完成桌面（`1440×900`）與手機（`390×844`）實機截圖目視檢查並修正星等換行、孤字與手機版工具列排版。
+- **驗證結果**：7 套主題對比、Vitest、`tsc`、`vite build`、`impeccable detect` 與 Playwright E2E `25/25` 全數通過。
+
+### 任務 3：整合本機離線 ONNX AI 審片引擎與首次開啟速度優化
+- **狀態**：已完成並推送至 `origin/master`（Commit `108073d`）
+- **主要變更**：
+  - 加入首次開啟非阻塞掃描進度、背景縮圖預熱進度列（`ThumbnailWarmupBar`）與漸進式單張預覽。
+  - 實作 Fujifilm `.RAF` 與 TIFF RAW 內嵌 JPEG 預覽擷取、前景優先預熱禮讓、in-flight 去重與鄰張預載加速。
+  - 整合 `ort`（CoreML / DirectML / CPU）本機離線 AI 引擎，支援一鍵下載 NIMA 美學模型與 UltraFace 人像對焦模型，提供模糊偵測與非破壞式最佳照片推薦。
+
+### 任務 2：清理舊編譯產物並建置 macOS v0.3.4 封裝
+- **狀態**：已完成
+- **主要變更**：清除舊目標檔並重新建置 `Cadris.app` 與 `Cadris_0.3.4_aarch64.dmg`。
+
+### 任務 1：重整資料夾架構與更新專案文檔
+- **狀態**：已完成並推送至 `origin/master`（Commit `37d76b4`）
+- **主要變更**：
+  - 將 `src/` 重構為 `styles/`、`types/`、`lib/`、`hooks/`、`components/{common,layout,gallery,review,settings}/`；`src-tauri/src/` 拆分為 `core/`、`commands/`、`models.rs`、`tests.rs`。
+  - 整理圖示草稿至 `docs/assets/icon-concepts/`，移除未使用的行動端圖示目錄與空資料夾，並更新 `README.md`、`PRODUCT.md`、`docs/release-smoke-test.md` 與新增 `docs/architecture.md`。

@@ -1,12 +1,25 @@
+import { defaultShortcuts } from "../../lib/constants";
+import { shortcutLabel } from "../../lib/format";
+import type { ShortcutMap } from "../../types/photo";
 import { Icon } from "../common/Icon";
+import { GlassLayer } from "../liquid-glass/glass-layer";
 
 type EmptyLibraryStateProps = {
   root: string;
   scanning: boolean;
+  shortcuts?: ShortcutMap;
   onChooseFolder: () => void;
 };
 
-export function EmptyLibraryState({ root, scanning, onChooseFolder }: EmptyLibraryStateProps) {
+export function EmptyLibraryState({
+  root,
+  scanning,
+  shortcuts = defaultShortcuts,
+  onChooseFolder,
+}: EmptyLibraryStateProps) {
+  const keepKey = shortcutLabel(shortcuts.keep);
+  const rejectKey = shortcutLabel(shortcuts.reject);
+  const clearKey = shortcutLabel(shortcuts.unreviewed);
   return (
     <section className="empty empty-guide" aria-labelledby="empty-guide-title">
       <div className="empty-guide-mark" aria-hidden="true">
@@ -20,23 +33,25 @@ export function EmptyLibraryState({ root, scanning, onChooseFolder }: EmptyLibra
       </p>
       <button
         type="button"
+        data-glass-host=""
         className="primary open-library-button"
         onClick={onChooseFolder}
         disabled={scanning}
         aria-label={root ? "選擇另一個照片資料夾" : "開啟照片資料夾"}
       >
+        <GlassLayer material="tinted" pull />
         <Icon name="folder" />
         <span>{root ? "選擇另一個資料夾" : "開啟照片資料夾"}</span>
       </button>
       {root ? (
-        <p className="empty-help">照片載入後即可使用 Z、X、U 和 0–5 快速篩選。</p>
+        <p className="empty-help">照片載入後即可使用 {keepKey}、{rejectKey}、{clearKey} 和 0–5 快速篩選。</p>
       ) : (
         <>
           <p className="empty-help">開始後可用鍵盤快速決定：</p>
           <p className="empty-shortcuts" aria-label="快速鍵說明">
-            <span><kbd>Z</kbd> 保留</span>
-            <span><kbd>X</kbd> 淘汰</span>
-            <span><kbd>U</kbd> 清除</span>
+            <span><kbd>{keepKey}</kbd> 保留</span>
+            <span><kbd>{rejectKey}</kbd> 淘汰</span>
+            <span><kbd>{clearKey}</kbd> 清除</span>
             <span><kbd>0–5</kbd> 星等</span>
           </p>
         </>

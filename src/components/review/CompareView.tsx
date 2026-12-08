@@ -1,8 +1,10 @@
-import type { PointerEvent } from "react";
+import { useState, type PointerEvent } from "react";
 import { labels } from "../../lib/constants";
 import { ratingLabel } from "../../lib/format";
+import { GLASS_CONTROL_GROUP_OPTICS } from "../../lib/glassOptics";
 import type { CompareRegion, Photo, PreviewProfile } from "../../types/photo";
 import { CachedPhotoImage } from "../common/CachedPhotoImage";
+import { GlassLayer } from "../liquid-glass/glass-layer";
 
 type CompareViewProps = {
   root: string;
@@ -39,6 +41,8 @@ export function CompareView({
   onEndPan,
   onNudgePan,
 }: CompareViewProps) {
+  const [region, setRegion] = useState<CompareRegion>("center");
+
   const nudgeForKey = (key: string) => {
     if (key === "ArrowLeft") return { x: 48, y: 0 };
     if (key === "ArrowRight") return { x: -48, y: 0 };
@@ -49,7 +53,8 @@ export function CompareView({
 
   return (
     <section className="compare" aria-label={`${photos.length} 張照片的比較檢視`}>
-      <div className="compare-toolbar">
+      <div data-glass-host="" className="compare-toolbar">
+        <GlassLayer material="clear" blur={3} tint={0.56} swell={false} pull={false} optics={GLASS_CONTROL_GROUP_OPTICS} />
         <div>
           <strong>比較 {photos.length} 張</strong>
           <span>同步 100% 細節 · 拖曳或方向鍵同步平移</span>
@@ -60,8 +65,12 @@ export function CompareView({
           </button>
           <select
             aria-label="同步檢查區域"
-            defaultValue="center"
-            onChange={(event) => onSetRegion(event.target.value as CompareRegion)}
+            value={region}
+            onChange={(event) => {
+              const next = event.target.value as CompareRegion;
+              setRegion(next);
+              onSetRegion(next);
+            }}
           >
             <option value="center">中央</option>
             <option value="top-left">左上</option>
@@ -69,7 +78,15 @@ export function CompareView({
             <option value="bottom-left">左下</option>
             <option value="bottom-right">右下</option>
           </select>
-          <button type="button" onClick={onResetPan}>置中</button>
+          <button
+            type="button"
+            onClick={() => {
+              setRegion("center");
+              onResetPan();
+            }}
+          >
+            置中
+          </button>
           <button type="button" onClick={onReturnToGrid}>回到圖庫</button>
         </div>
       </div>
@@ -86,6 +103,7 @@ export function CompareView({
               aria-label={zoom && index === 0 ? "同步比較照片；使用方向鍵平移" : undefined}
               aria-keyshortcuts={zoom && index === 0 ? "ArrowLeft ArrowRight ArrowUp ArrowDown" : undefined}
               onKeyDown={(event) => {
+                if (!zoom) return;
                 const offset = nudgeForKey(event.key);
                 if (!offset) return;
                 event.preventDefault();

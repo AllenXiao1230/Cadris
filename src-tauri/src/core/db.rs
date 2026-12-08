@@ -5,7 +5,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicU64, AtomicUsize, Ordering},
         Arc, Mutex,
     },
     time::{SystemTime, UNIX_EPOCH},
@@ -23,6 +23,7 @@ struct CachedManifest {
 #[derive(Clone, Default)]
 pub struct DbState {
     inner: Arc<Mutex<Option<CachedManifest>>>,
+    failed_preview_count: Arc<AtomicUsize>,
 }
 
 impl DbState {
@@ -39,6 +40,8 @@ impl DbState {
         if needs_open {
             let connection = open_manifest(root)?;
             let failed_previews = read_preview_failure_paths(&connection);
+            self.failed_preview_count
+                .store(failed_previews.len(), Ordering::Relaxed);
             *guard = Some(CachedManifest {
                 root: root.to_path_buf(),
                 connection,
@@ -48,30 +51,45 @@ impl DbState {
         let cached = guard
             .as_mut()
             .ok_or_else(|| "無法初始化圖庫資料庫".to_string())?;
-        operation(&mut cached.connection, &mut cached.failed_previews)
+        let result = operation(&mut cached.connection, &mut cached.failed_previews);
+        self.failed_preview_count
+            .store(cached.failed_previews.len(), Ordering::Relaxed);
+        result
     }
 
     pub fn record_preview_failure(&self, root: &Path, relative_path: &str, error: &str) {
         let _ = self.with_manifest(root, |connection, failed_previews| {
-            let _ = connection.execute(
-                "INSERT INTO preview_failures(relative_path, error, updated_at) VALUES (?1, ?2, unixepoch())
-                 ON CONFLICT(relative_path) DO UPDATE SET error = excluded.error, updated_at = excluded.updated_at",
-                params![relative_path, error],
-            );
-            failed_previews.insert(relative_path.to_string());
+            if connection
+                .execute(
+                    "INSERT INTO preview_failures(relative_path, error, updated_at) VALUES (?1, ?2, unixepoch())
+                     ON CONFLICT(relative_path) DO UPDATE SET error = excluded.error, updated_at = excluded.updated_at",
+                    params![relative_path, error],
+                )
+                .is_ok()
+            {
+                failed_previews.insert(relative_path.to_string());
+            }
             Ok(())
         });
     }
 
     pub fn clear_preview_failure(&self, root: &Path, relative_path: &str) {
+        if self.failed_preview_count.load(Ordering::Relaxed) == 0 {
+            return;
+        }
         let _ = self.with_manifest(root, |connection, failed_previews| {
-            if !failed_previews.remove(relative_path) {
+            if !failed_previews.contains(relative_path) {
                 return Ok(());
             }
-            let _ = connection.execute(
-                "DELETE FROM preview_failures WHERE relative_path = ?1",
-                [relative_path],
-            );
+            if connection
+                .execute(
+                    "DELETE FROM preview_failures WHERE relative_path = ?1",
+                    [relative_path],
+                )
+                .is_ok()
+            {
+                failed_previews.remove(relative_path);
+            }
             Ok(())
         });
     }
@@ -380,6 +398,13 @@ pub fn index_photos(
             )
             .map_err(|error| format!("無法準備搜尋索引寫入：{error}"))?;
 
+        let mut delete_sync = transaction
+            .prepare_cached(
+                "DELETE FROM native_sync_queue
+                 WHERE relative_path = ?1
+                   AND NOT EXISTS (SELECT 1 FROM decision_migration_conflicts WHERE old_path = ?1)",
+            )
+            .map_err(|error| format!("無法準備同步佇列清理：{error}"))?;
         for removed_path in existing
             .keys()
             .filter(|relative_path| !current_paths.contains(relative_path.as_str()))
@@ -390,6 +415,9 @@ pub fn index_photos(
             delete_photo
                 .execute([removed_path])
                 .map_err(|error| format!("無法移除過期圖庫索引：{error}"))?;
+            delete_sync
+                .execute([removed_path])
+                .map_err(|error| format!("無法移除過期同步佇列：{error}"))?;
         }
         for photo in photos {
             let fingerprint = fingerprints
@@ -441,7 +469,8 @@ pub fn index_photos(
 }
 
 fn fts_query(value: &str) -> Option<String> {
-    let terms = value
+    let sanitized = value.replace('\0', " ");
+    let terms = sanitized
         .split_whitespace()
         .map(|term| term.trim_matches('"'))
         .filter(|term| !term.is_empty())

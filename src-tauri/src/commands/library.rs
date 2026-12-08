@@ -4,7 +4,7 @@ use crate::{
         ai::AiState,
         assistance::analyze_library_assistance,
         db::{search_index, DbState},
-        protocol::{register_preview_source, PreviewState},
+        protocol::{evict_preview_outside_root, register_preview_source, PreviewState},
         scan::scan_library_worker,
         thumbnails::{
             build_thumbnail, original_image_source, ForegroundThumbnailGuard, THUMBNAIL_POOL,
@@ -81,17 +81,23 @@ pub async fn thumbnail_for(
 #[tauri::command]
 pub async fn scan_library(
     app: tauri::AppHandle,
+    preview_state: State<'_, PreviewState>,
     db: State<'_, DbState>,
     root: String,
     profile: Option<String>,
 ) -> Result<Vec<Photo>, String> {
+    let preview_state = preview_state.inner().clone();
     let db = db.inner().clone();
     let profile = match profile.as_deref() {
         Some("speed") => "speed",
         Some("quality") => "quality",
         _ => "balanced",
     };
-    run_blocking(move || scan_library_worker(app, db, root, profile)).await
+    run_blocking(move || {
+        evict_preview_outside_root(&preview_state, Path::new(&root));
+        scan_library_worker(app, db, root, profile)
+    })
+    .await
 }
 
 #[tauri::command]
