@@ -50,7 +50,17 @@ const ULTRAFACE_SPEC: ModelSpec = ModelSpec {
     blake3_hex: "4c2ef850b89fa92539cf4e4dd32f5ba6dbd3fec2a26c56245c80eabfcdebc2d6",
 };
 
-const MODEL_SPECS: [ModelSpec; 2] = [NIMA_SPEC, ULTRAFACE_SPEC];
+const OCEC_BLINK_SPEC: ModelSpec = ModelSpec {
+    id: "ocec-blink",
+    file_name: "ocec_m.onnx",
+    name: "OCEC 閉眼偵測模型",
+    description: "評估人像雙眼開合機率，協助快速篩出閉眼或眨眼瞬間",
+    url: "https://github.com/PINTO0309/OCEC/releases/download/onnx/ocec_m.onnx",
+    size_bytes: 1_693_332,
+    blake3_hex: "5c56c4a533b78e6639f2f36379f6aec283315fb32db52687295839d6a9a9602b",
+};
+
+const MODEL_SPECS: [ModelSpec; 3] = [NIMA_SPEC, ULTRAFACE_SPEC, OCEC_BLINK_SPEC];
 
 pub(crate) fn file_blake3_hex(path: &Path) -> Result<String, String> {
     let mut file = fs::File::open(path).map_err(|error| format!("無法讀取模型檔：{error}"))?;
@@ -87,6 +97,8 @@ pub struct FaceBox {
 pub struct LoadedOnnxModels {
     pub nima: Option<Mutex<Session>>,
     pub ultraface: Option<Mutex<Session>>,
+    pub eye_blink: Option<Mutex<Session>>,
+    pub eye_blink_hw: (u32, u32),
     pub engine_id: String,
 }
 
@@ -328,9 +340,11 @@ impl AiState {
 
         let nima_path = self.model_path(NIMA_SPEC);
         let ultraface_path = self.model_path(ULTRAFACE_SPEC);
+        let blink_path = self.model_path(OCEC_BLINK_SPEC);
         let has_nima = self.verify_installed(NIMA_SPEC);
         let has_ultraface = self.verify_installed(ULTRAFACE_SPEC);
-        if !has_nima && !has_ultraface {
+        let has_blink = self.verify_installed(OCEC_BLINK_SPEC);
+        if !has_nima && !has_ultraface && !has_blink {
             return None;
         }
 
@@ -357,13 +371,30 @@ impl AiState {
             None
         };
 
-        if nima.is_none() && ultraface.is_none() {
+        let mut eye_blink_hw = (24_u32, 40_u32);
+        let eye_blink = if has_blink {
+            build_session(env, &blink_path)
+                .ok()
+                .map(|(session, accel)| {
+                    used_accelerator |= accel;
+                    if let Some((h, w)) = inspect_nchw_input_hw(&session) {
+                        eye_blink_hw = (h, w);
+                    }
+                    Mutex::new(session)
+                })
+        } else {
+            None
+        };
+
+        if nima.is_none() && ultraface.is_none() && eye_blink.is_none() {
             return None;
         }
 
         let loaded = Arc::new(LoadedOnnxModels {
             nima,
             ultraface,
+            eye_blink,
+            eye_blink_hw,
             engine_id: Self::engine_id_for_accelerator(used_accelerator).into(),
         });
         if let Ok(mut guard) = self.loaded.lock() {
@@ -601,6 +632,95 @@ impl LoadedOnnxModels {
             });
         }
         nms_faces(candidates, 0.35, 8)
+    }
+
+    /// Runs OCEC (`[1, 3, H, W]` RGB `[0..1]`) on a cropped eye patch and returns `prob_open` in `0.0..=1.0`.
+    pub fn predict_eye_patch_open_prob(&self, eye_rgb: &image::RgbImage) -> Option<f32> {
+        let session_mutex = self.eye_blink.as_ref()?;
+        let (dst_h, dst_w) = self.eye_blink_hw;
+        let (src_w, src_h) = eye_rgb.dimensions();
+        if src_w < 4 || src_h < 4 || dst_w == 0 || dst_h == 0 {
+            return None;
+        }
+        let source =
+            fir::images::ImageRef::new(src_w, src_h, eye_rgb.as_raw(), fir::PixelType::U8x3)
+                .ok()?;
+        let mut target = fir::images::Image::new(dst_w, dst_h, fir::PixelType::U8x3);
+        let options = fir::ResizeOptions::new()
+            .resize_alg(fir::ResizeAlg::Convolution(fir::FilterType::Bilinear));
+        AI_RESIZER
+            .with(|resizer| resizer.borrow_mut().resize(&source, &mut target, &options))
+            .ok()?;
+        let resized = target.into_vec();
+        let plane = (dst_w as usize) * (dst_h as usize);
+        let mut input_data = vec![0.0_f32; 3 * plane];
+        for (pixel_index, chunk) in resized.as_chunks::<3>().0.iter().enumerate() {
+            input_data[pixel_index] = chunk[0] as f32 / 255.0;
+            input_data[plane + pixel_index] = chunk[1] as f32 / 255.0;
+            input_data[2 * plane + pixel_index] = chunk[2] as f32 / 255.0;
+        }
+        let tensor =
+            Tensor::from_array(([1_usize, 3, dst_h as usize, dst_w as usize], input_data)).ok()?;
+        let mut session = session_mutex.lock().ok()?;
+        let outputs = session.run(ort::inputs![tensor]).ok()?;
+        if outputs.len() == 0 {
+            return None;
+        }
+        let (_, values) = outputs[0].try_extract_tensor::<f32>().ok()?;
+        let raw = *values.first()?;
+        if !raw.is_finite() {
+            return None;
+        }
+        Some(raw.clamp(0.0, 1.0))
+    }
+
+    /// Estimates eye-open probability for a detected face by scoring left & right anatomical eye bands.
+    pub fn predict_face_eye_open_prob(&self, rgb: &image::RgbImage, face: FaceBox) -> Option<f32> {
+        self.eye_blink.as_ref()?;
+        let (img_w, img_h) = rgb.dimensions();
+        let fx0 = face.x1 * img_w as f32;
+        let fy0 = face.y1 * img_h as f32;
+        let fw = (face.x2 - face.x1) * img_w as f32;
+        let fh = (face.y2 - face.y1) * img_h as f32;
+        if fw < 24.0 || fh < 24.0 {
+            return None;
+        }
+        let regions = [
+            (fx0 + fw * 0.12, fy0 + fh * 0.22, fw * 0.36, fh * 0.26),
+            (fx0 + fw * 0.52, fy0 + fh * 0.22, fw * 0.36, fh * 0.26),
+        ];
+        let mut probs = Vec::with_capacity(2);
+        for (rx, ry, rw, rh) in regions {
+            let x0 = (rx.floor() as i64).clamp(0, img_w.saturating_sub(1) as i64) as u32;
+            let y0 = (ry.floor() as i64).clamp(0, img_h.saturating_sub(1) as i64) as u32;
+            let w = (rw.ceil() as u32).min(img_w.saturating_sub(x0));
+            let h = (rh.ceil() as u32).min(img_h.saturating_sub(y0));
+            if w < 6 || h < 4 {
+                continue;
+            }
+            let crop = image::imageops::crop_imm(rgb, x0, y0, w, h).to_image();
+            if let Some(prob) = self.predict_eye_patch_open_prob(&crop) {
+                probs.push(prob);
+            }
+        }
+        if probs.is_empty() {
+            return None;
+        }
+        // Use max(left, right) blended with mean so a slight side profile doesn't false-positive as blink,
+        // while both eyes closed stays clearly low.
+        let mean = probs.iter().sum::<f32>() / probs.len() as f32;
+        let max_p = probs.iter().copied().fold(0.0_f32, f32::max);
+        Some((0.55 * mean + 0.45 * max_p).clamp(0.0, 1.0))
+    }
+}
+
+fn inspect_nchw_input_hw(session: &Session) -> Option<(u32, u32)> {
+    let input = session.inputs().first()?;
+    let shape = input.dtype().tensor_shape()?;
+    if shape.len() >= 4 && shape[2] > 0 && shape[3] > 0 {
+        Some((shape[2] as u32, shape[3] as u32))
+    } else {
+        None
     }
 }
 

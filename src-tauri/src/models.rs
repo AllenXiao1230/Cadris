@@ -204,9 +204,22 @@ pub struct DecisionMigrationConflict {
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct FaceFocusMetric {
+    pub x1: f32,
+    pub y1: f32,
+    pub x2: f32,
+    pub y2: f32,
+    pub sharpness_score: u8,
+    pub eyes_closed: bool,
+    pub eye_open_prob: Option<f32>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AssistanceResult {
     pub relative_path: String,
     pub blur_hint: bool,
+    pub blink_hint: bool,
     pub exposure_hint: Option<String>,
     pub similar_group: Option<String>,
     pub eye_hint: Option<String>,
@@ -214,6 +227,7 @@ pub struct AssistanceResult {
     pub aesthetic_score: Option<u8>,
     pub quality_score: u8,
     pub face_count: u8,
+    pub faces: Vec<FaceFocusMetric>,
     pub recommended_best: bool,
     pub summary: Option<String>,
     pub engine: String,

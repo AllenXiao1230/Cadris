@@ -138,6 +138,11 @@ const Card = memo(function Card({
           模糊
         </span>
       )}
+      {!assistance?.blurHint && assistance?.blinkHint && (
+        <span className="ai-blur-badge" title={assistance.eyeHint ?? "疑似閉眼"}>
+          閉眼
+        </span>
+      )}
       {square ? (
         <div className="square-info">
           <small>{item.kind === "pair" ? item.photos.map((member) => member.extension).join(" + ") : photo.extension}</small>

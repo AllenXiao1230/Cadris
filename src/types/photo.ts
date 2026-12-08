@@ -17,6 +17,9 @@ export type ShortcutAction =
   | "next"
   | "toggle-view"
   | "toggle-filmstrip"
+  | "toggle-clipping"
+  | "toggle-focus-peaking"
+  | "cycle-face-focus"
   | "grid"
   | "compare-toggle"
   | "zoom-out"
@@ -60,7 +63,7 @@ export type AdvancedFilter = {
   burstOnly: boolean;
   pairedOnly: boolean;
   preview: "all" | "ready" | "failed";
-  assistance: "all" | "best" | "blur" | "exposure" | "similar";
+  assistance: "all" | "best" | "blur" | "blink" | "exposure" | "similar";
 };
 
 export type BatchDecisionSaveResult = { nativeSynced: number; pendingNativeSync: number };
@@ -99,9 +102,20 @@ export type ThumbnailWarmupProgress = {
   newlyGenerated: number;
   done: boolean;
 };
+export type FaceFocusMetric = {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  sharpnessScore: number;
+  eyesClosed: boolean;
+  eyeOpenProb?: number;
+};
+
 export type AssistanceResult = {
   relativePath: string;
   blurHint: boolean;
+  blinkHint?: boolean;
   exposureHint?: string;
   similarGroup?: string;
   eyeHint?: string;
@@ -109,6 +123,7 @@ export type AssistanceResult = {
   aestheticScore?: number;
   qualityScore: number;
   faceCount: number;
+  faces?: FaceFocusMetric[];
   recommendedBest: boolean;
   summary?: string;
   engine: string;

@@ -6,6 +6,14 @@
 
 ## 2026-12-09
 
+### 任務 9：Milestone 2（`v0.4.0-M2` — 專業攝影診斷與 AI 人像進階選片）
+- **狀態**：已完成
+- **主要變更**：
+  - **即時 RGB／亮度直方圖 ＋ 曝光溢位（`J`）＋ 對焦峰值（`P`）**：新增 `src/lib/imageDiagnostics.ts` 與 `LoupeHistogram.tsx`；在 `LoupeView` 側邊欄繪製即時 RGB + Luma 直方圖與暗部／亮部溢位比例，並於主舞台疊加同步變換的過曝／死黑警示與非綠色高對比對焦峰值（支援 `J` / `P` 可自訂快捷鍵）。
+  - **人臉 1:1 自動巡檢（`E` 鍵）＋ 側邊欄人臉放大條**：於 `AssistanceResult` 新增 `FaceFocusMetric[]` 回傳各張人臉正規化座標、個別銳利度與閉眼判定；`useViewportPanZoom` 新增 `focusLoupePoint` 精準 1:1 聚焦人臉，`LoupeView` 側邊欄呈現免重解碼的人臉局部裁切預覽列。
+  - **離線閉眼偵測 ONNX 模型（OCEC-M）＋ AI 建議安全批次套用預覽**：於 `src-tauri/src/core/ai.rs` 釘選 `PINTO0309/OCEC` `ocec_m.onnx`（1.69 MB，含不可變 URL、位元組數與 BLAKE3 校驗）併入核心一鍵下載（合計 ~15.8 MB），於 `assistance.rs` 整合閉眼標記與選片扣分；新增 Liquid Glass 預覽彈窗 `AiBatchApplyDialog.tsx`（獨立勾選保留最佳／淘汰模糊閉眼、清晰度門檻、預設僅套用未審、單步 `⌘Z` 完整復原）並於 `AdvancedFilters` 補齊「疑似閉眼」篩選。
+- **驗證結果**：`cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、Rust `29/29`（含 NIMA + UltraFace + OCEC-M CoreML 實機推論）、主題對比 56 組、Vitest `26/26`、`tsc`、`vite build`、`impeccable detect`（0 缺陷）、Playwright Chrome E2E `31/31` 全數通過。
+
 ### 任務 8：Milestone 1（`v0.4.0-M1` — 審片流暢度與操作手感大升級）
 - **狀態**：已完成（所有驗證通過，待提交或續做 Milestone 2）
 - **主要變更**：

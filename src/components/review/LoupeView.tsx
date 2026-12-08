@@ -2,10 +2,12 @@ import { useCallback, useEffect, useRef, useState, type PointerEvent, type RefOb
 import { defaultShortcuts, labels, LOUPE_MAX_SCALE, LOUPE_MIN_SCALE } from "../../lib/constants";
 import { bytes, ratingLabel, shortcutLabel } from "../../lib/format";
 import { GLASS_LIVE_OVERLAY_OPTICS } from "../../lib/glassOptics";
+import { buildClippingOverlay, buildFocusPeakingOverlay } from "../../lib/imageDiagnostics";
 import type {
   AssistanceResult,
   BurstInfo,
   DecisionHistoryEntry,
+  FaceFocusMetric,
   LibraryItem,
   Photo,
   PreviewProfile,
@@ -13,6 +15,58 @@ import type {
 } from "../../types/photo";
 import { CachedPhotoImage } from "../common/CachedPhotoImage";
 import { GlassLayer } from "../liquid-glass/glass-layer";
+import { LoupeHistogram } from "./LoupeHistogram";
+
+function FaceCropTile({
+  image,
+  face,
+  index,
+  active,
+  onSelect,
+}: {
+  image: HTMLImageElement | null;
+  face: FaceFocusMetric;
+  index: number;
+  active: boolean;
+  onSelect: () => void;
+}) {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || !image || !image.complete || image.naturalWidth < 2 || image.naturalHeight < 2) return;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    const padX = (face.x2 - face.x1) * 0.25;
+    const padY = (face.y2 - face.y1) * 0.25;
+    const sx = Math.max(0, Math.floor((face.x1 - padX) * image.naturalWidth));
+    const sy = Math.max(0, Math.floor((face.y1 - padY) * image.naturalHeight));
+    const ex = Math.min(image.naturalWidth, Math.ceil((face.x2 + padX) * image.naturalWidth));
+    const ey = Math.min(image.naturalHeight, Math.ceil((face.y2 + padY) * image.naturalHeight));
+    const sw = Math.max(1, ex - sx);
+    const sh = Math.max(1, ey - sy);
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    try {
+      ctx.drawImage(image, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
+    } catch {
+      // Ignore cross-origin draw failures in restricted environments.
+    }
+  }, [face, image]);
+
+  return (
+    <button
+      type="button"
+      className={active ? "face-crop-tile active" : "face-crop-tile"}
+      onClick={onSelect}
+      aria-label={`跳至第 ${index + 1} 張人臉，清晰度 ${face.sharpnessScore}${face.eyesClosed ? "，疑似閉眼" : ""}`}
+      title={`點擊 1:1 聚焦人臉 #${index + 1}`}
+    >
+      <canvas ref={canvasRef} width={64} height={64} aria-hidden="true" />
+      <span className="face-crop-score">{face.sharpnessScore}</span>
+      {face.eyesClosed && <span className="face-crop-blink">閉眼</span>}
+    </button>
+  );
+}
 
 type LoupeViewProps = {
   root: string;
@@ -29,6 +83,9 @@ type LoupeViewProps = {
   pan: { x: number; y: number };
   interacting?: boolean;
   filmstripOpen?: boolean;
+  showClipping?: boolean;
+  showFocusPeaking?: boolean;
+  activeFaceIndex?: number;
   stageRef: RefObject<HTMLDivElement | null>;
   onStartPan: (event: PointerEvent<HTMLDivElement>) => void;
   onMovePan: (event: PointerEvent<HTMLDivElement>) => void;
@@ -38,6 +95,9 @@ type LoupeViewProps = {
   onSetNativeScale: (scale: number) => void;
   onReset: () => void;
   onToggleFilmstrip?: () => void;
+  onToggleClipping?: () => void;
+  onToggleFocusPeaking?: () => void;
+  onFocusFace?: (index: number, face: FaceFocusMetric) => void;
   onRememberRatio: (relativePath: string, image: HTMLImageElement) => void;
   onAddBurstToComparison: () => void;
   onMarkBurstBest: () => void;
@@ -59,6 +119,9 @@ export function LoupeView({
   pan,
   interacting = false,
   filmstripOpen = false,
+  showClipping = false,
+  showFocusPeaking = false,
+  activeFaceIndex = -1,
   stageRef,
   onStartPan,
   onMovePan,
@@ -68,6 +131,9 @@ export function LoupeView({
   onSetNativeScale,
   onReset,
   onToggleFilmstrip,
+  onToggleClipping,
+  onToggleFocusPeaking,
+  onFocusFace,
   onRememberRatio,
   onAddBurstToComparison,
   onMarkBurstBest,
@@ -75,6 +141,7 @@ export function LoupeView({
 }: LoupeViewProps) {
   const [fitScale, setFitScale] = useState(1);
   const [loadedImage, setLoadedImage] = useState<HTMLImageElement | null>(null);
+  const overlayCanvasRef = useRef<HTMLCanvasElement>(null);
   const scaleRef = useRef(scale);
   scaleRef.current = scale;
   const onScaleRef = useRef(onScale);
@@ -143,6 +210,47 @@ export function LoupeView({
     return null;
   };
 
+  useEffect(() => {
+    const canvas = overlayCanvasRef.current;
+    if (!canvas) return;
+    if ((!showClipping && !showFocusPeaking) || !loadedImage || !loadedImage.complete || loadedImage.naturalWidth < 2) {
+      const ctx = canvas.getContext("2d");
+      ctx?.clearRect(0, 0, canvas.width, canvas.height);
+      return;
+    }
+    const maxEdge = 960;
+    const ratio = Math.min(1, maxEdge / Math.max(loadedImage.naturalWidth, loadedImage.naturalHeight));
+    const w = Math.max(2, Math.round(loadedImage.naturalWidth * ratio));
+    const h = Math.max(2, Math.round(loadedImage.naturalHeight * ratio));
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    if (!ctx) return;
+    try {
+      ctx.drawImage(loadedImage, 0, 0, w, h);
+      const source = ctx.getImageData(0, 0, w, h).data;
+      const combined = new Uint8ClampedArray(source.length);
+      if (showFocusPeaking) {
+        const peaking = buildFocusPeakingOverlay(source, w, h);
+        combined.set(peaking);
+      }
+      if (showClipping) {
+        const clipping = buildClippingOverlay(source);
+        for (let i = 0; i < clipping.length; i += 4) {
+          if (clipping[i + 3] > 0) {
+            combined[i] = clipping[i];
+            combined[i + 1] = clipping[i + 1];
+            combined[i + 2] = clipping[i + 2];
+            combined[i + 3] = clipping[i + 3];
+          }
+        }
+      }
+      ctx.putImageData(new ImageData(combined, w, h), 0, 0);
+    } catch {
+      ctx.clearRect(0, 0, w, h);
+    }
+  }, [loadedImage, current.relativePath, showClipping, showFocusPeaking]);
+
   const actualScale = fitScale * scale;
   const nativeScale = Math.min(LOUPE_MAX_SCALE, Math.max(LOUPE_MIN_SCALE, 1 / fitScale));
   const isAtNativeScale = Math.abs(actualScale - 1) < 0.02;
@@ -186,6 +294,18 @@ export function LoupeView({
           onLoad={(event) => handleImageLoad(event.currentTarget)}
           style={{ transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${scale})` }}
         />
+        {(showClipping || showFocusPeaking) && (
+          <canvas
+            ref={overlayCanvasRef}
+            className="loupe-diagnostic-overlay"
+            aria-hidden="true"
+            style={{
+              width: loadedImage?.clientWidth || undefined,
+              height: loadedImage?.clientHeight || undefined,
+              transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${scale})`,
+            }}
+          />
+        )}
         <div data-glass-host="" className="loupe-controls" role="group" aria-label="照片縮放控制" onPointerDown={(event) => event.stopPropagation()}>
           <GlassLayer
             material="clear"
@@ -215,6 +335,26 @@ export function LoupeView({
             {isAtNativeScale ? "適合" : "1:1"}
           </button>
           <button type="button" onClick={() => onScale(scale + 0.2)}>放大</button>
+          {onToggleClipping && (
+            <button
+              type="button"
+              aria-pressed={showClipping}
+              onClick={onToggleClipping}
+              title={`過曝／死黑警示 (${shortcutLabel(shortcuts["toggle-clipping"])})`}
+            >
+              溢位
+            </button>
+          )}
+          {onToggleFocusPeaking && (
+            <button
+              type="button"
+              aria-pressed={showFocusPeaking}
+              onClick={onToggleFocusPeaking}
+              title={`對焦峰值 (${shortcutLabel(shortcuts["toggle-focus-peaking"])})`}
+            >
+              峰值
+            </button>
+          )}
           {onToggleFilmstrip && (
             <button
               type="button"
@@ -231,6 +371,24 @@ export function LoupeView({
         <span className={`loupe-decision-pill ${current.decision}`}>{labels[current.decision]}</span>
         <h2>{current.name}</h2>
         <p>{current.relativePath}</p>
+        <LoupeHistogram imageElement={loadedImage} imageKey={current.relativePath} />
+        {assistance?.faces && assistance.faces.length > 0 && onFocusFace && (
+          <section className="face-focus-strip" aria-label="人臉對焦檢視">
+            <b>人臉對焦（按 {shortcutLabel(shortcuts["cycle-face-focus"])} 巡檢）</b>
+            <div className="face-focus-grid">
+              {assistance.faces.map((face, index) => (
+                <FaceCropTile
+                  key={`${current.relativePath}-face-${index}`}
+                  image={loadedImage}
+                  face={face}
+                  index={index}
+                  active={activeFaceIndex === index}
+                  onSelect={() => onFocusFace(index, face)}
+                />
+              ))}
+            </div>
+          </section>
+        )}
         {currentItem?.kind === "pair" && (
           <section className="pair-summary">
             <b>RAW + JPEG 配對 · {currentItem.photos.length} 個檔案</b>

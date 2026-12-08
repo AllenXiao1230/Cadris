@@ -74,6 +74,24 @@ export function useViewportPanZoom() {
     else setLoupeNativeScale(nativeScale);
   }, [loupeScale, resetLoupe, setLoupeNativeScale, updateLoupeScale]);
 
+  const focusLoupePoint = useCallback((normX: number, normY: number) => {
+    const stage = loupeStageRef.current;
+    const image = stage?.querySelector<HTMLImageElement>("img.loupe-image");
+    if (!stage || !image?.naturalWidth || !image.naturalHeight || !image.clientWidth || !image.clientHeight) {
+      updateLoupeScale(2.5);
+      return;
+    }
+    const fitScale = Math.min(image.clientWidth / image.naturalWidth, image.clientHeight / image.naturalHeight, 1);
+    const nativeScale = Math.max(2.2, Math.min(LOUPE_MAX_SCALE, 1 / fitScale));
+    const clampedX = Math.max(0, Math.min(1, normX));
+    const clampedY = Math.max(0, Math.min(1, normY));
+    const offsetX = (0.5 - clampedX) * image.clientWidth * nativeScale;
+    const offsetY = (0.5 - clampedY) * image.clientHeight * nativeScale;
+    setLoupeScale(nativeScale);
+    setLoupePan(clampLoupePan({ x: offsetX, y: offsetY }, nativeScale));
+    pulseLoupeInteraction();
+  }, [clampLoupePan, pulseLoupeInteraction, updateLoupeScale]);
+
   const startLoupePan = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
     if (loupeScale <= LOUPE_MIN_SCALE) return;
     try {
@@ -158,6 +176,7 @@ export function useViewportPanZoom() {
     updateLoupeScale,
     setLoupeNativeScale,
     toggleLoupeDetail,
+    focusLoupePoint,
     resetLoupe,
     startLoupePan,
     moveLoupePan,

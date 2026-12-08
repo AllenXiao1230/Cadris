@@ -761,7 +761,7 @@ fn ai_assistance_distinguishes_sharp_and_blurry_frames_and_picks_best() {
     let _ = fs::remove_dir_all(&empty_models);
     let ai_state = AiState::new(empty_models.clone());
     assert!(!ai_state.status().all_installed);
-    assert_eq!(ai_state.status().models.len(), 2);
+    assert_eq!(ai_state.status().models.len(), 3);
 
     let results = analyze_library_assistance(
         &directory,
@@ -812,8 +812,18 @@ fn onnx_models_run_end_to_end_when_present() {
     }
     sample.save(directory.join("sample.jpg")).unwrap();
 
-    let ai_state = AiState::new(PathBuf::from(models_dir));
+    let ai_state = AiState::new(PathBuf::from(&models_dir));
     assert!(ai_state.status().all_installed);
+    let loaded = ai_state.load_models().expect("models should load");
+    assert!(
+        loaded.eye_blink.is_some(),
+        "expected OCEC blink model to load"
+    );
+    let eye_prob = loaded.predict_eye_patch_open_prob(&image::RgbImage::new(40, 24));
+    assert!(
+        eye_prob.is_some_and(|prob| (0.0..=1.0).contains(&prob)),
+        "expected OCEC blink probability in 0..=1, got {eye_prob:?}"
+    );
     let results =
         analyze_library_assistance(&directory, vec!["sample.jpg".into()], Some(&ai_state), None)
             .unwrap();

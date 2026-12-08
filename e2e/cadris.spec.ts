@@ -477,3 +477,38 @@ test("offers a non-blocking resume banner while starting at the first photo", as
   await page.keyboard.press("Space");
   await expect(page.getByRole("heading", { name: "three.JPG" })).toBeVisible();
 });
+
+test("toggles exposure clipping and focus peaking overlays in loupe view", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "開啟照片資料夾" }).click();
+  await page.getByRole("option", { name: /one\.JPG/ }).dblclick();
+  const clipButton = page.getByRole("button", { name: "溢位" });
+  const peakButton = page.getByRole("button", { name: "峰值" });
+  await expect(clipButton).toHaveAttribute("aria-pressed", "false");
+  await page.locator(".stage").focus();
+  await page.keyboard.press("j");
+  await expect(clipButton).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator(".loupe-diagnostic-overlay")).toBeVisible();
+  await page.keyboard.press("p");
+  await expect(peakButton).toHaveAttribute("aria-pressed", "true");
+  await page.keyboard.press("j");
+  await page.keyboard.press("p");
+  await expect(page.locator(".loupe-diagnostic-overlay")).toHaveCount(0);
+});
+
+test("previews and applies AI batch suggestions with single-step undo", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "開啟照片資料夾" }).click();
+  await page.getByRole("button", { name: "進階篩選" }).click();
+  await page.getByRole("button", { name: "AI 分析照片" }).click();
+  await page.getByRole("button", { name: "依 AI 建議套用…" }).click();
+  const dialog = page.getByRole("dialog", { name: /依 AI 建議套用旗標/ });
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("button", { name: "套用至 2 張照片" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByRole("radio", { name: "保留 1" })).toBeVisible();
+  await expect(page.getByRole("radio", { name: "淘汰 1" })).toBeVisible();
+  await page.getByRole("button", { name: /復原/ }).click();
+  await expect(page.getByRole("radio", { name: "保留 0" })).toBeVisible();
+  await expect(page.getByRole("radio", { name: "淘汰 0" })).toBeVisible();
+});

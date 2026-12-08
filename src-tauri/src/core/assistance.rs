@@ -7,7 +7,7 @@ use crate::{
             valid_thumbnail_cache,
         },
     },
-    models::{AiAnalysisProgress, AssistanceResult, ThumbnailVariant},
+    models::{AiAnalysisProgress, AssistanceResult, FaceFocusMetric, ThumbnailVariant},
 };
 use fast_image_resize as fir;
 use image::ImageDecoder;
@@ -257,21 +257,16 @@ fn subject_sharpness_score(luma: &[f32], width: usize, height: usize) -> (f32, f
     (subject_sharpness.clamp(0.0, 100.0), subject_focus_ratio)
 }
 
-fn face_sharpness_score(
+fn single_face_sharpness_score(
     luma: &[f32],
     width: usize,
     height: usize,
-    faces: &[FaceBox],
+    face: FaceBox,
 ) -> Option<f32> {
-    let primary = faces.iter().max_by(|a, b| {
-        let area_a = (a.x2 - a.x1) * (a.y2 - a.y1) * a.score;
-        let area_b = (b.x2 - b.x1) * (b.y2 - b.y1) * b.score;
-        area_a.total_cmp(&area_b)
-    })?;
-    let x0 = (primary.x1 * width as f32).floor() as usize;
-    let y0 = (primary.y1 * height as f32).floor() as usize;
-    let x1 = (primary.x2 * width as f32).ceil() as usize;
-    let y1 = (primary.y2 * height as f32).ceil() as usize;
+    let x0 = (face.x1 * width as f32).floor() as usize;
+    let y0 = (face.y1 * height as f32).floor() as usize;
+    let x1 = (face.x2 * width as f32).ceil() as usize;
+    let y1 = (face.y2 * height as f32).ceil() as usize;
     if x1.saturating_sub(x0) < 10 || y1.saturating_sub(y0) < 10 {
         return None;
     }
@@ -282,6 +277,51 @@ fn face_sharpness_score(
     let face_score = sharpness_to_score(face_lap, face_grad);
     let eye_score = sharpness_to_score(eye_lap, eye_grad);
     Some((0.45 * face_score + 0.55 * eye_score).clamp(0.0, 100.0))
+}
+
+fn evaluate_faces(
+    rgb: &image::RgbImage,
+    luma: &[f32],
+    width: usize,
+    height: usize,
+    faces: &[FaceBox],
+    models: Option<&LoadedOnnxModels>,
+) -> (Vec<FaceFocusMetric>, Option<f32>, bool) {
+    if faces.is_empty() {
+        return (Vec::new(), None, false);
+    }
+    let mut ordered = faces.to_vec();
+    ordered.sort_by(|a, b| {
+        let weight_a = (a.x2 - a.x1) * (a.y2 - a.y1) * a.score;
+        let weight_b = (b.x2 - b.x1) * (b.y2 - b.y1) * b.score;
+        weight_b.total_cmp(&weight_a)
+    });
+
+    let mut metrics = Vec::with_capacity(ordered.len());
+    let mut primary_sharpness = None;
+    let mut any_blink = false;
+
+    for (index, face) in ordered.into_iter().enumerate() {
+        let sharpness = single_face_sharpness_score(luma, width, height, face);
+        if index == 0 {
+            primary_sharpness = sharpness;
+        }
+        let eye_open_prob = models.and_then(|loaded| loaded.predict_face_eye_open_prob(rgb, face));
+        let eyes_closed = eye_open_prob.is_some_and(|prob| prob < 0.38);
+        if eyes_closed && index < 3 {
+            any_blink = true;
+        }
+        metrics.push(FaceFocusMetric {
+            x1: face.x1,
+            y1: face.y1,
+            x2: face.x2,
+            y2: face.y2,
+            sharpness_score: sharpness.unwrap_or(0.0).round().clamp(0.0, 100.0) as u8,
+            eyes_closed,
+            eye_open_prob,
+        });
+    }
+    (metrics, primary_sharpness, any_blink)
 }
 
 fn evaluate_exposure_and_color(rgb: &image::RgbImage, luma: &[f32]) -> (f32, Option<String>, f32) {
@@ -344,12 +384,14 @@ struct AnalyzedFrame {
     relative_path: String,
     hash: u64,
     blur_hint: bool,
+    blink_hint: bool,
     exposure_hint: Option<String>,
     eye_hint: Option<String>,
     sharpness_score: u8,
     aesthetic_score: Option<u8>,
     quality_score: u8,
     face_count: u8,
+    faces: Vec<FaceFocusMetric>,
     focus_note: Option<String>,
     engine: String,
 }
@@ -372,11 +414,18 @@ fn analyze_single_frame(
     let composition_score =
         (0.55 * color_score + 0.45 * (focus_ratio * 100.0).clamp(20.0, 95.0)).clamp(0.0, 100.0);
 
-    let faces = models
+    let detected_faces = models
         .map(|loaded| loaded.detect_faces(&rgb))
         .unwrap_or_default();
+    let (faces, face_sharpness, blink_hint) = evaluate_faces(
+        &rgb,
+        &luma,
+        width as usize,
+        height as usize,
+        &detected_faces,
+        models,
+    );
     let face_count = faces.len().min(u8::MAX as usize) as u8;
-    let face_sharpness = face_sharpness_score(&luma, width as usize, height as usize, &faces);
 
     let aesthetic_score = models.and_then(|loaded| loaded.predict_aesthetic_score(&rgb));
 
@@ -399,21 +448,37 @@ fn analyze_single_frame(
     if blur_hint {
         composite = (composite * 0.68).min(48.0);
     }
-    if face_sharpness.is_some_and(|score| score >= 58.0) && !blur_hint {
-        composite = (composite + 5.0).min(100.0);
+    if blink_hint {
+        composite = (composite * 0.72).min(54.0);
+    }
+    let eyes_confirmed_open =
+        !faces.is_empty() && !blink_hint && faces.iter().any(|face| face.eye_open_prob.is_some());
+    if face_sharpness.is_some_and(|score| score >= 58.0) && !blur_hint && !blink_hint {
+        composite = (composite + if eyes_confirmed_open { 7.0 } else { 5.0 }).min(100.0);
     }
 
-    let focus_note = if face_blurry {
+    let focus_note = if blink_hint {
+        Some("疑似閉眼".into())
+    } else if face_blurry {
         Some("人像主體失焦".into())
     } else if face_sharpness.is_some_and(|score| score >= 58.0) {
-        Some("人像對焦清晰".into())
+        Some(
+            if eyes_confirmed_open {
+                "人像清晰 · 睜眼"
+            } else {
+                "人像對焦清晰"
+            }
+            .into(),
+        )
     } else if blur_hint {
         Some("疑似失焦或手震".into())
     } else {
         None
     };
 
-    let eye_hint = if face_blurry {
+    let eye_hint = if blink_hint {
+        Some("疑似閉眼".into())
+    } else if face_blurry {
         Some("臉部區域偏模糊".into())
     } else {
         None
@@ -427,12 +492,14 @@ fn analyze_single_frame(
         relative_path,
         hash,
         blur_hint,
+        blink_hint,
         exposure_hint,
         eye_hint,
         sharpness_score: effective_sharpness.round().clamp(0.0, 100.0) as u8,
         aesthetic_score,
         quality_score: composite.round().clamp(0.0, 100.0) as u8,
         face_count,
+        faces,
         focus_note,
         engine,
     })
@@ -657,8 +724,16 @@ pub fn analyze_library_assistance(
         if members.len() >= 2 {
             if let Some(&winner) = members
                 .iter()
-                .filter(|&&idx| !frames[idx].blur_hint)
+                .filter(|&&idx| !frames[idx].blur_hint && !frames[idx].blink_hint)
                 .max_by_key(|&&idx| (frames[idx].quality_score, frames[idx].sharpness_score))
+                .or_else(|| {
+                    members
+                        .iter()
+                        .filter(|&&idx| !frames[idx].blur_hint)
+                        .max_by_key(|&&idx| {
+                            (frames[idx].quality_score, frames[idx].sharpness_score)
+                        })
+                })
             {
                 best_indices.insert(winner);
             }
@@ -667,10 +742,12 @@ pub fn analyze_library_assistance(
         }
     }
 
-    // Recommend standout standalone shots (non-blurry, high quality, top 20% of standalone frames).
+    // Recommend standout standalone shots (non-blurry, non-blink, high quality, top 20% of standalone frames).
     let mut standalone_ranked = standalone_indices
         .into_iter()
-        .filter(|&idx| !frames[idx].blur_hint && frames[idx].quality_score >= 74)
+        .filter(|&idx| {
+            !frames[idx].blur_hint && !frames[idx].blink_hint && frames[idx].quality_score >= 74
+        })
         .collect::<Vec<_>>();
     standalone_ranked.sort_by(|&a, &b| {
         (frames[b].quality_score, frames[b].sharpness_score)
@@ -703,6 +780,7 @@ pub fn analyze_library_assistance(
         result.push(AssistanceResult {
             relative_path: frame.relative_path,
             blur_hint: frame.blur_hint,
+            blink_hint: frame.blink_hint,
             exposure_hint: frame.exposure_hint,
             similar_group,
             eye_hint: frame.eye_hint,
@@ -710,6 +788,7 @@ pub fn analyze_library_assistance(
             aesthetic_score: frame.aesthetic_score,
             quality_score: frame.quality_score,
             face_count: frame.face_count,
+            faces: frame.faces,
             recommended_best,
             summary,
             engine: frame.engine,

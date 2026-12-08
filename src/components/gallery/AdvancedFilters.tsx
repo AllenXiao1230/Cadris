@@ -6,11 +6,13 @@ type Props = {
   value: AdvancedFilter;
   photos: Photo[];
   analyzingAi: boolean;
+  aiAnalyzedCount: number;
   aiBestCount: number;
   onChange: (value: AdvancedFilter) => void;
   onReset: () => void;
   onSmartCollection: (value: string) => void;
   onRunAiAnalysis: () => void;
+  onOpenAiBatchApply: () => void;
   onAddAiBestToComparison: () => void;
 };
 
@@ -32,11 +34,11 @@ const activeFilterChips = (value: AdvancedFilter) => [
   value.preview !== "all" && { key: "preview", label: `預覽：${value.preview === "ready" ? "可用" : "失敗"}` },
   value.assistance !== "all" && {
     key: "assistance",
-    label: `AI：${value.assistance === "best" ? "推薦最佳" : value.assistance === "blur" ? "模糊" : value.assistance === "exposure" ? "曝光異常" : "相似畫面"}`,
+    label: `AI：${value.assistance === "best" ? "推薦最佳" : value.assistance === "blur" ? "模糊" : value.assistance === "blink" ? "疑似閉眼" : value.assistance === "exposure" ? "曝光異常" : "相似畫面"}`,
   },
 ].filter((chip): chip is { key: keyof AdvancedFilter; label: string } => Boolean(chip));
 
-export function AdvancedFilters({ value, photos, analyzingAi, aiBestCount, onChange, onReset, onSmartCollection, onRunAiAnalysis, onAddAiBestToComparison }: Props) {
+export function AdvancedFilters({ value, photos, analyzingAi, aiAnalyzedCount, aiBestCount, onChange, onReset, onSmartCollection, onRunAiAnalysis, onOpenAiBatchApply, onAddAiBestToComparison }: Props) {
   const update = <K extends keyof AdvancedFilter>(key: K, next: AdvancedFilter[K]) => onChange({ ...value, [key]: next });
   const activeChips = activeFilterChips(value);
   const clear = (key: keyof AdvancedFilter) => update(key, emptyAdvancedFilter[key]);
@@ -47,6 +49,7 @@ export function AdvancedFilters({ value, photos, analyzingAi, aiBestCount, onCha
       <div><strong>篩選條件</strong><span>先縮小範圍，再展開需要的細節。</span></div>
       <div className="advanced-filter-actions">
         <button type="button" disabled={analyzingAi || !photos.length} onClick={onRunAiAnalysis}>{analyzingAi ? "AI 分析中…" : "AI 分析照片"}</button>
+        {aiAnalyzedCount > 0 && <button type="button" onClick={onOpenAiBatchApply}>依 AI 建議套用…</button>}
         {aiBestCount > 0 && <button type="button" onClick={onAddAiBestToComparison}>AI 最佳加入比較 ({aiBestCount})</button>}
         {activeChips.length > 0 && <button type="button" onClick={onReset}>清除全部</button>}
       </div>
@@ -55,7 +58,7 @@ export function AdvancedFilters({ value, photos, analyzingAi, aiBestCount, onCha
     <fieldset className="advanced-filter-group">
       <legend>檢視</legend>
       <div className="advanced-filter-row">
-        <label>智慧集合<select defaultValue="" onChange={(event) => { onSmartCollection(event.target.value); event.currentTarget.value = ""; }}><option value="">套用…</option><option value="unreviewed">待審照片</option><option value="keep">保留照片</option><option value="reject">淘汰照片</option><option value="burst">連拍</option><option value="pair">RAW 配對</option><option value="rated">已評等</option><option value="ai-best">AI 推薦最佳</option><option value="assistance">AI 疑似模糊</option></select></label>
+        <label>智慧集合<select defaultValue="" onChange={(event) => { onSmartCollection(event.target.value); event.currentTarget.value = ""; }}><option value="">套用…</option><option value="unreviewed">待審照片</option><option value="keep">保留照片</option><option value="reject">淘汰照片</option><option value="burst">連拍</option><option value="pair">RAW 配對</option><option value="rated">已評等</option><option value="ai-best">AI 推薦最佳</option><option value="assistance">AI 疑似模糊</option><option value="ai-blink">AI 疑似閉眼</option></select></label>
         <label>最低星等<select value={value.minRating} onChange={(event) => update("minRating", event.target.value)}><option value="">不限</option>{[1, 2, 3, 4, 5].map((rating) => <option key={rating} value={rating}>{rating}★</option>)}</select></label>
         <label className="compact-toggle"><input type="checkbox" checked={value.burstOnly} onChange={(event) => update("burstOnly", event.target.checked)} />連拍</label>
         <label className="compact-toggle"><input type="checkbox" checked={value.pairedOnly} onChange={(event) => update("pairedOnly", event.target.checked)} />RAW 配對</label>
@@ -77,7 +80,7 @@ export function AdvancedFilters({ value, photos, analyzingAi, aiBestCount, onCha
         <label>ISO<input value={value.iso} onChange={(event) => update("iso", event.target.value)} placeholder="例如 800" /></label>
         <div className="filter-range" role="group" aria-label="檔案大小範圍"><label>大小 MB<input inputMode="decimal" value={value.minSize} onChange={(event) => update("minSize", event.target.value)} placeholder="最小" /></label><span>至</span><input inputMode="decimal" value={value.maxSize} onChange={(event) => update("maxSize", event.target.value)} placeholder="最大" aria-label="最大大小 MB" /></div>
         <label>預覽<select value={value.preview} onChange={(event) => update("preview", event.target.value as AdvancedFilter["preview"])}><option value="all">全部</option><option value="ready">可用</option><option value="failed">失敗</option></select></label>
-        <label>AI 評估<select value={value.assistance} onChange={(event) => update("assistance", event.target.value as AdvancedFilter["assistance"])}><option value="all">全部</option><option value="best">推薦最佳</option><option value="blur">模糊</option><option value="exposure">曝光異常</option><option value="similar">相似畫面</option></select></label>
+        <label>AI 評估<select value={value.assistance} onChange={(event) => update("assistance", event.target.value as AdvancedFilter["assistance"])}><option value="all">全部</option><option value="best">推薦最佳</option><option value="blur">模糊</option><option value="blink">疑似閉眼</option><option value="exposure">曝光異常</option><option value="similar">相似畫面</option></select></label>
       </div>
     </details>
   </section>;

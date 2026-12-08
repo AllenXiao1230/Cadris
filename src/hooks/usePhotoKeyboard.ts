@@ -14,6 +14,9 @@ type UsePhotoKeyboardOptions = {
   commandPaletteOpen: boolean;
   onToggleCommandPalette: () => void;
   onToggleFilmstrip: () => void;
+  onToggleClipping: () => void;
+  onToggleFocusPeaking: () => void;
+  onCycleFaceFocus: () => void;
   onExpandActiveBurst: () => boolean;
   selection: string[];
   setSelection: Dispatch<SetStateAction<string[]>>;
@@ -126,6 +129,21 @@ export function usePhotoKeyboard(initialOptions: UsePhotoKeyboardOptions) {
       if (pressed === options.shortcuts["toggle-filmstrip"] && options.view === "loupe") {
         event.preventDefault();
         options.onToggleFilmstrip();
+        return;
+      }
+      if (pressed === options.shortcuts["toggle-clipping"] && options.view === "loupe") {
+        event.preventDefault();
+        options.onToggleClipping();
+        return;
+      }
+      if (pressed === options.shortcuts["toggle-focus-peaking"] && options.view === "loupe") {
+        event.preventDefault();
+        options.onToggleFocusPeaking();
+        return;
+      }
+      if (pressed === options.shortcuts["cycle-face-focus"] && options.view === "loupe") {
+        event.preventDefault();
+        options.onCycleFaceFocus();
         return;
       }
       if (pressed === options.shortcuts["toggle-view"]) {

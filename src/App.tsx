@@ -11,6 +11,7 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { AdvancedFilters } from "./components/gallery/AdvancedFilters";
+import { AiBatchApplyDialog, type AiBatchPlan } from "./components/gallery/AiBatchApplyDialog";
 import { GalleryView } from "./components/gallery/GalleryView";
 import { AiAnalysisBar } from "./components/layout/AiAnalysisBar";
 import { AppHeader } from "./components/layout/AppHeader";
@@ -61,6 +62,7 @@ import type {
   Decision,
   DecisionHistoryEntry,
   DecisionMigrationConflict,
+  FaceFocusMetric,
   GalleryItem,
   GalleryRow,
   LastAction,
@@ -121,6 +123,7 @@ export default function App() {
     updateLoupeScale,
     setLoupeNativeScale,
     toggleLoupeDetail,
+    focusLoupePoint,
     resetLoupe,
     startLoupePan,
     moveLoupePan,
@@ -176,6 +179,10 @@ export default function App() {
   const [expandedBursts, setExpandedBursts] = useState<Set<string>>(() => new Set());
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [dragOverLibrary, setDragOverLibrary] = useState(false);
+  const [showClipping, setShowClipping] = useState(false);
+  const [showFocusPeaking, setShowFocusPeaking] = useState(false);
+  const [activeFaceIndex, setActiveFaceIndex] = useState(-1);
+  const [aiBatchDialogOpen, setAiBatchDialogOpen] = useState(false);
   const [resumeOffer, setResumeOffer] = useState<{
     photoName: string;
     relativePath: string;
@@ -266,6 +273,7 @@ export default function App() {
         const assist = assistanceByPath.get(photo.relativePath);
         if (advancedFilter.assistance === "best" && !assist?.recommendedBest) return false;
         if (advancedFilter.assistance === "blur" && !assist?.blurHint) return false;
+        if (advancedFilter.assistance === "blink" && !assist?.blinkHint) return false;
         if (advancedFilter.assistance === "exposure" && !assist?.exposureHint) return false;
         if (advancedFilter.assistance === "similar" && !assist?.similarGroup) return false;
       }
@@ -1150,6 +1158,77 @@ export default function App() {
     });
   }, []);
 
+  const focusFace = useCallback((index: number, face: FaceFocusMetric) => {
+    setActiveFaceIndex(index);
+    focusLoupePoint((face.x1 + face.x2) / 2, (face.y1 + face.y2) / 2);
+    notify(`人臉 #${index + 1} · 清晰度 ${face.sharpnessScore}${face.eyesClosed ? " · 疑似閉眼" : ""}`);
+  }, [focusLoupePoint]);
+
+  const cycleFaceFocus = useCallback(() => {
+    const faces = current ? assistanceByPath.get(current.relativePath)?.faces ?? [] : [];
+    if (!faces.length) {
+      notify("此照片尚未偵測到人臉（可先執行 AI 分析）");
+      return;
+    }
+    const nextIndex = activeFaceIndex + 1;
+    if (nextIndex >= faces.length) {
+      setActiveFaceIndex(-1);
+      resetLoupe();
+      notify("已恢復全圖顯示");
+      return;
+    }
+    focusFace(nextIndex, faces[nextIndex]);
+  }, [activeFaceIndex, assistanceByPath, current, focusFace, resetLoupe]);
+
+  async function applyAiBatchPlan(plan: AiBatchPlan) {
+    if (!root || saving) return;
+    const total = plan.keepTargets.length + plan.rejectTargets.length;
+    if (!total) {
+      setAiBatchDialogOpen(false);
+      return;
+    }
+    const libGen = libraryGenerationRef.current;
+    setSaving(true);
+    try {
+      const tasks: Promise<unknown>[] = [];
+      if (plan.keepTargets.length) {
+        tasks.push(tauriApi.saveDecisionsBatch(root, plan.keepTargets.map((photo) => photo.relativePath), "keep"));
+      }
+      if (plan.rejectTargets.length) {
+        tasks.push(tauriApi.saveDecisionsBatch(root, plan.rejectTargets.map((photo) => photo.relativePath), "reject"));
+      }
+      await Promise.all(tasks);
+      if (libraryGenerationRef.current !== libGen) return;
+      const keepPaths = new Set(plan.keepTargets.map((photo) => photo.relativePath));
+      const rejectPaths = new Set(plan.rejectTargets.map((photo) => photo.relativePath));
+      setPhotos((all) =>
+        all.map((photo) => {
+          if (keepPaths.has(photo.relativePath)) return { ...photo, decision: "keep" };
+          if (rejectPaths.has(photo.relativePath)) return { ...photo, decision: "reject" };
+          return photo;
+        }),
+      );
+      const action: LastAction = {
+        photos: [
+          ...plan.keepTargets.map((photo) => ({ relativePath: photo.relativePath, name: photo.name, before: photo.decision })),
+          ...plan.rejectTargets.map((photo) => ({ relativePath: photo.relativePath, name: photo.name, before: photo.decision })),
+        ],
+        field: "decision",
+        after: "keep",
+      };
+      setUndoStack((stack) => [...stack.slice(-(MAX_UNDO_HISTORY - 1)), action]);
+      setAiBatchDialogOpen(false);
+      setStatus(`已依 AI 建議保留 ${plan.keepTargets.length} 張、淘汰 ${plan.rejectTargets.length} 張。`);
+      notify(`已套用 AI 建議（保留 ${plan.keepTargets.length} · 淘汰 ${plan.rejectTargets.length}）`, true);
+    } catch {
+      if (libraryGenerationRef.current === libGen) {
+        setStatus("無法套用 AI 建議，請確認圖庫可寫入後再試一次。");
+      }
+    } finally {
+      if (libraryGenerationRef.current === libGen) setSaving(false);
+    }
+  }
+
   const selectionStateRef = useRef({ libraryItems, selection, selectionAnchor });
   selectionStateRef.current = { libraryItems, selection, selectionAnchor };
 
@@ -1222,7 +1301,7 @@ export default function App() {
       burstOnly: value === "burst",
       pairedOnly: value === "pair",
       minRating: value === "rated" ? "1" : "",
-      assistance: value === "ai-best" ? "best" : value === "assistance" ? "blur" : "all",
+      assistance: value === "ai-best" ? "best" : value === "ai-blink" ? "blink" : value === "assistance" ? "blur" : "all",
     });
   }
 
@@ -1364,7 +1443,7 @@ export default function App() {
     preferredActivePathRef.current = null;
   }, [libraryItems]);
   useEffect(() => { setActive((index) => Math.max(0, Math.min(index, Math.max(libraryItems.length - 1, 0)))); }, [libraryItems.length]);
-  useEffect(() => { resetLoupe(); }, [current?.relativePath, resetLoupe]);
+  useEffect(() => { resetLoupe(); setActiveFaceIndex(-1); }, [current?.relativePath, resetLoupe]);
   useEffect(() => {
     if (view !== "loupe") return;
     const frame = window.requestAnimationFrame(() => loupeStageRef.current?.focus());
@@ -1494,6 +1573,32 @@ export default function App() {
         onSelect: () => { void runAssistance(); },
       },
       {
+        id: "action:ai-batch-apply",
+        group: "操作",
+        label: "依 AI 建議套用旗標（預覽）",
+        keywords: "ai batch apply keep reject 批次 套用",
+        disabled: !root || assistanceByPath.size === 0,
+        onSelect: () => { setSettings(false); setAiBatchDialogOpen(true); },
+      },
+      {
+        id: "action:toggle-clipping",
+        group: "操作",
+        label: showClipping ? "關閉過曝／死黑警示" : "開啟過曝／死黑警示",
+        shortcut: shortcutLabel(shortcuts["toggle-clipping"]),
+        keywords: "clipping highlight shadow exposure 過曝 死黑 溢位",
+        disabled: !current,
+        onSelect: () => { setSettings(false); setView("loupe"); setShowClipping((v) => !v); },
+      },
+      {
+        id: "action:toggle-focus-peaking",
+        group: "操作",
+        label: showFocusPeaking ? "關閉對焦峰值" : "開啟對焦峰值",
+        shortcut: shortcutLabel(shortcuts["toggle-focus-peaking"]),
+        keywords: "focus peaking sharpness 對焦 峰值",
+        disabled: !current,
+        onSelect: () => { setSettings(false); setView("loupe"); setShowFocusPeaking((v) => !v); },
+      },
+      {
         id: "action:snapshot",
         group: "操作",
         label: "建立可攜決定快照",
@@ -1566,6 +1671,7 @@ export default function App() {
     return [...actions, ...filters, ...themeCommands, ...recentCommands];
   }, [
     analyzingAi,
+    assistanceByPath.size,
     burstGroups.length,
     collapseBursts,
     comparisonPhotos.length,
@@ -1577,6 +1683,8 @@ export default function App() {
     scanning,
     settings,
     shortcuts,
+    showClipping,
+    showFocusPeaking,
     stats.all,
     stats.keep,
     stats.reject,
@@ -1594,9 +1702,18 @@ export default function App() {
     setShortcutStatus,
     settings,
     onCloseSettings: closeSettings,
-    commandPaletteOpen,
+    commandPaletteOpen: commandPaletteOpen || aiBatchDialogOpen,
     onToggleCommandPalette: () => setCommandPaletteOpen((openState) => !openState),
     onToggleFilmstrip: toggleFilmstrip,
+    onToggleClipping: () => setShowClipping((on) => {
+      notify(on ? "已關閉過曝／死黑警示" : "已開啟過曝／死黑警示");
+      return !on;
+    }),
+    onToggleFocusPeaking: () => setShowFocusPeaking((on) => {
+      notify(on ? "已關閉對焦峰值" : "已開啟對焦峰值");
+      return !on;
+    }),
+    onCycleFaceFocus: cycleFaceFocus,
     onExpandActiveBurst: expandActiveBurst,
     selection,
     setSelection,
@@ -1658,11 +1775,13 @@ export default function App() {
               value={advancedFilter}
               photos={photos}
               analyzingAi={analyzingAi}
+              aiAnalyzedCount={assistanceByPath.size}
               aiBestCount={aiBestPhotos.length}
               onChange={setAdvancedFilter}
               onReset={() => setAdvancedFilter(emptyAdvancedFilter)}
               onSmartCollection={applySmartCollection}
               onRunAiAnalysis={() => void runAssistance()}
+              onOpenAiBatchApply={() => setAiBatchDialogOpen(true)}
               onAddAiBestToComparison={addAiBestToComparison}
             />
           )}
@@ -1806,6 +1925,9 @@ export default function App() {
                 pan={loupePan}
                 interacting={loupeInteracting}
                 filmstripOpen={filmstripOpen}
+                showClipping={showClipping}
+                showFocusPeaking={showFocusPeaking}
+                activeFaceIndex={activeFaceIndex}
                 stageRef={loupeStageRef}
                 onStartPan={startLoupePan}
                 onMovePan={moveLoupePan}
@@ -1813,8 +1935,11 @@ export default function App() {
                 onNudgePan={nudgeLoupePan}
                 onScale={updateLoupeScale}
                 onSetNativeScale={setLoupeNativeScale}
-                onReset={resetLoupe}
+                onReset={() => { resetLoupe(); setActiveFaceIndex(-1); }}
                 onToggleFilmstrip={toggleFilmstrip}
+                onToggleClipping={() => setShowClipping((on) => !on)}
+                onToggleFocusPeaking={() => setShowFocusPeaking((on) => !on)}
+                onFocusFace={focusFace}
                 onRememberRatio={rememberRatio}
                 onAddBurstToComparison={addBurstToComparison}
                 onMarkBurstBest={() => void markBurstBest()}
@@ -1898,6 +2023,15 @@ export default function App() {
         open={commandPaletteOpen}
         commands={commandPaletteItems}
         onClose={() => setCommandPaletteOpen(false)}
+      />
+
+      <AiBatchApplyDialog
+        open={aiBatchDialogOpen}
+        photos={photos}
+        assistanceByPath={assistanceByPath}
+        saving={saving}
+        onApply={(plan) => void applyAiBatchPlan(plan)}
+        onClose={() => setAiBatchDialogOpen(false)}
       />
 
       {dragOverLibrary && (
