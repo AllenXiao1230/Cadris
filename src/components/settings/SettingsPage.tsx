@@ -1,7 +1,14 @@
 import type { Dispatch, SetStateAction } from "react";
 import { shortcutGroups, themeLabels } from "../../lib/constants";
 import { shortcutLabel } from "../../lib/format";
-import type { PreviewProfile, ShortcutAction, ShortcutMap, Theme } from "../../types/photo";
+import type {
+  AiDownloadProgress,
+  AiModelStatus,
+  PreviewProfile,
+  ShortcutAction,
+  ShortcutMap,
+  Theme,
+} from "../../types/photo";
 import { Icon } from "../common/Icon";
 
 type SettingsPageProps = {
@@ -38,6 +45,11 @@ type SettingsPageProps = {
   onUpdateSession: (mode: "save" | "pause" | "resume") => void;
   onSnapshot: () => void;
   onMergeSnapshot: (id: string) => void;
+  aiModelStatus: AiModelStatus | null;
+  aiDownloadProgress: AiDownloadProgress | null;
+  analyzingAi: boolean;
+  onDownloadAiModels: () => void;
+  onDeleteAiModels: () => void;
   onRunAssistance: () => void;
   onExport: (format: "csv" | "json" | "xmp") => void;
 };
@@ -50,15 +62,60 @@ const formatBytes = (value?: number) => {
   return `${value} B`;
 };
 
-export function SettingsPage({ root, theme, setTheme, gridSize, setGridSize, autoAdvance, setAutoAdvance, shortcuts, editingShortcut, shortcutStatus, onClose, onStartShortcutEdit, onRestoreShortcuts, burstGapMs, setBurstGapMs, previewProfile, setPreviewProfile, preloadCount, setPreloadCount, rawCacheOnly, setRawCacheOnly, cacheStatus, syncStatus, migrationConflicts, reviewSession, reviewSnapshots, onUpdateCacheLimit, onClearDerivedCache, onRetrySync, onResolveMigration, onUpdateSession, onSnapshot, onMergeSnapshot, onRunAssistance, onExport }: SettingsPageProps) {
+export function SettingsPage({ root, theme, setTheme, gridSize, setGridSize, autoAdvance, setAutoAdvance, shortcuts, editingShortcut, shortcutStatus, onClose, onStartShortcutEdit, onRestoreShortcuts, burstGapMs, setBurstGapMs, previewProfile, setPreviewProfile, preloadCount, setPreloadCount, rawCacheOnly, setRawCacheOnly, cacheStatus, syncStatus, migrationConflicts, reviewSession, reviewSnapshots, onUpdateCacheLimit, onClearDerivedCache, onRetrySync, onResolveMigration, onUpdateSession, onSnapshot, onMergeSnapshot, aiModelStatus, aiDownloadProgress, analyzingAi, onDownloadAiModels, onDeleteAiModels, onRunAssistance, onExport }: SettingsPageProps) {
   return <section className="settings-page" aria-labelledby="settings-title"><div className="settings-card">
     <div><h1 id="settings-title">設定</h1><button type="button" className="icon-button" onClick={onClose} aria-label="返回圖庫" title="返回圖庫"><Icon name="close" /></button></div>
     <section><h2>外觀</h2><label>主題<select value={theme} onChange={(event) => setTheme(event.target.value as Theme)}>{(Object.keys(themeLabels) as Theme[]).map((value) => <option key={value} value={value}>{themeLabels[value]}</option>)}</select></label><label>縮圖 <output>{gridSize}px</output><input type="range" min="120" max="340" step="10" value={gridSize} onChange={(event) => setGridSize(Number(event.target.value))} /></label></section>
     <section><label className="toggle"><input type="checkbox" checked={autoAdvance} onChange={(event) => setAutoAdvance(event.target.checked)} /><span />旗標後自動下一張</label></section>
+    <section>
+      <div className="settings-section-heading">
+        <h2>本機 AI 模型與品質分析</h2>
+        <div>
+          {!aiModelStatus?.allInstalled ? (
+            <button type="button" disabled={Boolean(aiDownloadProgress)} onClick={onDownloadAiModels}>
+              {aiDownloadProgress ? "下載模型中…" : "下載離線 AI 模型"}
+            </button>
+          ) : (
+            <button type="button" disabled={Boolean(aiDownloadProgress) || analyzingAi} onClick={onDeleteAiModels}>
+              移除模型
+            </button>
+          )}
+          {root && (
+            <button type="button" disabled={analyzingAi} onClick={onRunAssistance}>
+              {analyzingAi ? "分析中…" : "AI 分析照片"}
+            </button>
+          )}
+        </div>
+      </div>
+      <p className="settings-note">
+        完全在本機離線推論（ONNX Runtime · {aiModelStatus?.accelerator ?? "CPU"}），無需 API 金鑰或上傳照片；僅提供清晰度、美學評分與最佳照片推薦，不會自動更改旗標。
+      </p>
+      {aiDownloadProgress && !aiDownloadProgress.done && (
+        <div className="ai-download-progress" role="status" aria-live="polite">
+          <span>正在下載 {aiDownloadProgress.modelName}…</span>
+          <progress
+            max={aiDownloadProgress.totalBytes || undefined}
+            value={aiDownloadProgress.totalBytes ? aiDownloadProgress.downloadedBytes : undefined}
+          />
+          <output>
+            {formatBytes(aiDownloadProgress.downloadedBytes)}
+            {aiDownloadProgress.totalBytes ? ` / ${formatBytes(aiDownloadProgress.totalBytes)}` : ""}
+          </output>
+        </div>
+      )}
+      {aiModelStatus && (
+        <div className="ai-model-list">
+          {aiModelStatus.models.map((model) => (
+            <p className="issue" key={model.id}>
+              <strong>{model.name}</strong>（{formatBytes(model.sizeBytes)}）· {model.installed ? "已安裝" : "尚未下載"} — {model.description}
+            </p>
+          ))}
+        </div>
+      )}
+    </section>
     {root && <>
       <section><div className="settings-section-heading"><h2>工作階段</h2><div><button type="button" onClick={() => onUpdateSession("save")}>儲存進度</button><button type="button" onClick={() => onUpdateSession(reviewSession?.pausedAt ? "resume" : "pause")}>{reviewSession?.pausedAt ? "繼續" : "暫停"}</button></div></div><p className="settings-note">{reviewSession ? `${reviewSession.reviewedCount} / ${reviewSession.totalCount} 已審${reviewSession.pausedAt ? " · 已暫停" : ""}` : "尚未建立工作階段"}</p><button type="button" onClick={onSnapshot}>建立目前決定快照</button><p className="settings-note">合併快照只補回較舊的決定，不會覆寫後來的變更。</p>{reviewSnapshots.slice(0, 3).map((snapshot) => <p className="issue" key={snapshot.id}>{snapshot.label} · {new Date(snapshot.createdAt * 1000).toLocaleString()} <button type="button" onClick={() => onMergeSnapshot(snapshot.id)}>合併快照</button></p>)}</section>
       <section><h2>連拍與預覽</h2><label>連拍間隔 <output>{(burstGapMs / 1000).toFixed(1)} 秒</output><input type="range" min="500" max="5000" step="250" value={burstGapMs} onChange={(event) => setBurstGapMs(Number(event.target.value))} /></label><label>預覽模式<select value={previewProfile} onChange={(event) => setPreviewProfile(event.target.value as "speed" | "balanced" | "quality")}><option value="speed">速度優先</option><option value="balanced">平衡</option><option value="quality">品質優先</option></select></label><label>預先載入照片數<select value={preloadCount} onChange={(event) => setPreloadCount(Number(event.target.value))}>{[0, 6, 12, 24, 48].map((value) => <option key={value} value={value}>{value} 張</option>)}</select></label><label className="toggle"><input type="checkbox" checked={rawCacheOnly} onChange={(event) => setRawCacheOnly(event.target.checked)} /><span />RAW 僅使用已建立的預覽</label></section>
-      <section><div className="settings-section-heading"><h2>本機技術提示</h2><button type="button" onClick={onRunAssistance}>分析照片</button></div><p className="settings-note">模糊、曝光與相似畫面只供人工判斷；完全離線，不會自動淘汰。人臉／閉眼辨識未啟用。</p></section>
       <section><div className="settings-section-heading"><h2>同步</h2><div>{syncStatus?.available ? <><button type="button" onClick={() => onRetrySync(false)}>重試等待中的同步</button><button type="button" onClick={() => onRetrySync(true)}>重新同步所有照片</button></> : <span className="settings-note">此平台未啟用原生標籤</span>}</div></div><p className="settings-note">{syncStatus?.available ? syncStatus.pending ? `${syncStatus.pending} 項等待 Finder 同步` : "沒有等待中的 Finder 同步" : "Windows 原生中繼資料保持停用，直到完成驗證。"}</p>{syncStatus?.issues.slice(0, 3).map((issue) => <p className="issue" key={issue.relativePath}>{issue.relativePath} · {issue.lastError ?? `已重試 ${issue.attempts} 次`}</p>)}</section>
       {migrationConflicts.length > 0 && <section><h2>路徑變更</h2><p className="settings-note">這些已決定的照片在外部重新命名或移動後，出現多個相同候選。Cadris 不會自動覆寫，請選擇處理方式。</p>{migrationConflicts.map((conflict) => <div className="migration-conflict" key={conflict.oldPath}><div className="migration-conflict-paths"><span>原始：{conflict.oldPath}</span><span>既有決定：{conflict.decision === "keep" ? "保留" : conflict.decision === "reject" ? "淘汰" : "未審"}{conflict.rating ? ` · ${conflict.rating} 星` : ""}</span></div><div className="migration-conflict-actions">{conflict.candidatePaths.map((path) => <button type="button" key={path} onClick={() => onResolveMigration(conflict.oldPath, "apply", path)}>套用至 {path}</button>)}</div><div className="migration-conflict-actions"><button type="button" onClick={() => onResolveMigration(conflict.oldPath, "keep")}>保留舊記錄</button><button type="button" onClick={() => onResolveMigration(conflict.oldPath, "ignore")}>捨棄舊決定</button></div></div>)}</section>}
       <section><div className="settings-section-heading"><h2>縮圖快取</h2><button type="button" disabled={!cacheStatus || cacheStatus.bytes === 0} onClick={onClearDerivedCache}>清除縮圖快取</button></div>{cacheStatus ? <><dl className="cache-metrics"><div><dt>縮圖快取佔用</dt><dd>{formatBytes(cacheStatus.bytes)}</dd><small>{cacheStatus.files} 個預覽</small></div><div><dt>可用空間</dt><dd>{formatBytes(cacheStatus.availableBytes)}</dd><small>目前圖庫所在磁碟</small></div></dl><p className="settings-note">清除只會移除可重新建立的縮圖快取，不會變更原始照片。</p></> : <p className="settings-note">讀取快取狀態中…</p>}<label>縮圖快取上限<select value={cacheStatus?.limitMb ?? 2048} onChange={(event) => onUpdateCacheLimit(Number(event.target.value))}>{[512, 1024, 2048, 4096, 8192].map((value) => <option key={value} value={value}>{value >= 1024 ? `${value / 1024} GB` : `${value} MB`}</option>)}</select></label>{cacheStatus?.failures.slice(0, 3).map((failure) => <p className="issue" key={failure.relativePath}>{failure.relativePath} · {failure.error}</p>)}</section>

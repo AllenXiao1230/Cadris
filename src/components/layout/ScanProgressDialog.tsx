@@ -7,6 +7,12 @@ type ScanProgressDialogProps = {
 
 export function ScanProgressDialog({ progress }: ScanProgressDialogProps) {
   const clamped = progress.total ? Math.min(progress.processed, progress.total) : 0;
+  const percent = progress.total ? Math.round((clamped / progress.total) * 100) : null;
+  const countText = progress.total
+    ? `${clamped} / ${progress.total}`
+    : progress.processed > 0
+      ? `已找到 ${progress.processed} 張照片`
+      : "準備中";
 
   return (
     <div className="scan-progress-backdrop">
@@ -16,7 +22,7 @@ export function ScanProgressDialog({ progress }: ScanProgressDialogProps) {
             <Icon name="folder" />
           </span>
           <div>
-            <h2 id="scan-progress-title">正在載入圖庫</h2>
+            <h2 id="scan-progress-title">{progress.isFirstOpen ? "首次開啟圖庫" : "正在載入圖庫"}</h2>
             <p id="scan-progress-status" role="status" aria-live="polite" aria-label={`${progress.phase} ${progress.processed} / ${progress.total}`}>
               {progress.phase}
             </p>
@@ -24,9 +30,12 @@ export function ScanProgressDialog({ progress }: ScanProgressDialogProps) {
         </div>
         <progress aria-label="圖庫載入進度" max={progress.total || undefined} value={progress.total ? clamped : undefined} />
         <div className="scan-progress-meta">
-          <output>{progress.total ? `${clamped} / ${progress.total}` : "準備中"}</output>
-          <span>{progress.total ? `${Math.round((clamped / progress.total) * 100)}%` : "請稍候"}</span>
+          <output>{countText}</output>
+          <span>{percent !== null ? `${percent}%` : "請稍候"}</span>
         </div>
+        {progress.isFirstOpen && (
+          <p className="scan-progress-hint">首次開啟會建立本機索引與縮圖快取，之後重新開啟將大幅加速。</p>
+        )}
       </section>
     </div>
   );

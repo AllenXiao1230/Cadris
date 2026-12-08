@@ -5,6 +5,7 @@ mod models;
 mod tests;
 
 use core::{
+    ai::AiState,
     db::DbState,
     protocol::{preview_source_for_token, read_preview_response, PreviewState, PROTOCOL_POOL},
     watcher::LibraryWatchState,
@@ -15,6 +16,15 @@ use tauri::Manager;
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .setup(|app| {
+            let models_dir = app
+                .path()
+                .app_data_dir()
+                .unwrap_or_else(|_| std::env::temp_dir().join("cadris"))
+                .join("models");
+            app.manage(AiState::new(models_dir));
+            Ok(())
+        })
         .manage(DbState::default())
         .manage(LibraryWatchState::default())
         .manage(PreviewState::default())
@@ -34,6 +44,9 @@ pub fn run() {
             commands::library::thumbnail_for,
             commands::library::watch_library,
             commands::library::analyze_assistance,
+            commands::library::ai_model_status,
+            commands::library::download_ai_models,
+            commands::library::delete_ai_models,
             commands::decisions::save_decisions_batch,
             commands::decisions::save_ratings_batch,
             commands::decisions::decision_history,

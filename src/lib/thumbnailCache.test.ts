@@ -27,16 +27,16 @@ describe("thumbnail request queue", () => {
     expect(calls).toEqual(["original", "grid"]);
   });
 
-  it("limits thumbnail work to four concurrent loads", async () => {
+  it("limits thumbnail work to six concurrent loads", async () => {
     vi.useFakeTimers();
     const complete: (() => void)[] = [];
-    const requests = Array.from({ length: 5 }, (_, index) => acquireThumbnail(`grid-${index}`, "grid", () => new Promise<string>((resolve) => { complete.push(() => resolve("thumbnail")); })));
-    await vi.advanceTimersByTimeAsync(32);
-    expect(complete).toHaveLength(4);
+    const requests = Array.from({ length: 7 }, (_, index) => acquireThumbnail(`grid-${index}`, "grid", () => new Promise<string>((resolve) => { complete.push(() => resolve("thumbnail")); })));
+    await vi.advanceTimersByTimeAsync(16);
+    expect(complete).toHaveLength(6);
     complete[0]();
     await Promise.resolve();
-    await vi.advanceTimersByTimeAsync(32);
-    expect(complete).toHaveLength(5);
+    await vi.advanceTimersByTimeAsync(16);
+    expect(complete).toHaveLength(7);
     complete.slice(1).forEach((finish) => finish());
     await Promise.all(requests.map((request) => request.promise));
     clearThumbnailRequests();

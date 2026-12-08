@@ -2,7 +2,7 @@ export type Decision = "unreviewed" | "keep" | "reject";
 export type View = "grid" | "loupe" | "compare";
 export type GridMode = "square" | "photo";
 export type PreviewProfile = "speed" | "balanced" | "quality";
-export type SortOption = "name-asc" | "name-desc" | "captured-newest" | "captured-oldest" | "rating-desc";
+export type SortOption = "name-asc" | "name-desc" | "captured-newest" | "captured-oldest" | "rating-desc" | "quality-desc";
 export type ShortcutAction =
   | "keep"
   | "reject"
@@ -59,7 +59,7 @@ export type AdvancedFilter = {
   burstOnly: boolean;
   pairedOnly: boolean;
   preview: "all" | "ready" | "failed";
-  assistance: "all" | "blur" | "exposure" | "similar";
+  assistance: "all" | "best" | "blur" | "exposure" | "similar";
 };
 
 export type BatchDecisionSaveResult = { nativeSynced: number; pendingNativeSync: number };
@@ -75,8 +75,55 @@ export type GalleryRow = { items: GalleryItem[]; height: number; top: number };
 export type BurstGroup = { id: string; photos: Photo[] };
 export type BurstInfo = { position: number; total: number; group: BurstGroup };
 export type LibraryChange = { root: string; paths: string[] };
-export type ScanUpdate = { root: string; phase: string; processed: number; total: number };
-export type AssistanceResult = { relativePath: string; blurHint: boolean; exposureHint?: string; similarGroup?: string; eyeHint?: string };
+export type ScanUpdate = { root: string; phase: string; processed: number; total: number; isFirstOpen?: boolean };
+export type ThumbnailWarmupProgress = {
+  root: string;
+  processed: number;
+  total: number;
+  newlyGenerated: number;
+  done: boolean;
+};
+export type AssistanceResult = {
+  relativePath: string;
+  blurHint: boolean;
+  exposureHint?: string;
+  similarGroup?: string;
+  eyeHint?: string;
+  sharpnessScore: number;
+  aestheticScore?: number;
+  qualityScore: number;
+  faceCount: number;
+  recommendedBest: boolean;
+  summary?: string;
+  engine: string;
+};
+export type AiModelInfo = {
+  id: string;
+  name: string;
+  description: string;
+  sizeBytes: number;
+  installed: boolean;
+};
+export type AiModelStatus = {
+  accelerator: string;
+  modelsDir: string;
+  allInstalled: boolean;
+  models: AiModelInfo[];
+};
+export type AiDownloadProgress = {
+  modelId: string;
+  modelName: string;
+  downloadedBytes: number;
+  totalBytes: number;
+  done: boolean;
+};
+export type AiAnalysisProgress = {
+  root: string;
+  processed: number;
+  total: number;
+  engine: string;
+  done: boolean;
+};
 export type CacheStatus = {
   bytes: number;
   files: number;
@@ -115,7 +162,7 @@ export type DecisionHistoryEntry = {
 export type ReviewSnapshot = { id: string; label: string; createdAt: number };
 export type SnapshotMergeResult = { restored: number; skippedNewer: number };
 export type SessionUpdateMode = "save" | "pause" | "resume";
-export type ScanProgress = { phase: string; processed: number; total: number };
+export type ScanProgress = { phase: string; processed: number; total: number; isFirstOpen?: boolean };
 export type Toast = { message: string; undo?: boolean };
 export type ThumbnailVariant = "grid" | "detail" | "original";
 export type Theme = "midnight" | "graphite" | "warm" | "ocean" | "plum" | "amber" | "slate";

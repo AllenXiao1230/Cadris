@@ -32,6 +32,7 @@ rayon = "1.11"
 walkdir = "2.5"
 blake3 = "1.8"
 fs2 = "0.4"
+ureq = { version = "3.6", default-features = false, features = ["native-tls"] }
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
@@ -44,3 +45,10 @@ strip = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 xattr = "1.6.1"
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "download-binaries", "tls-native", "copy-dylibs", "coreml"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "download-binaries", "tls-native", "copy-dylibs", "directml"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "download-binaries", "tls-native", "copy-dylibs"] }

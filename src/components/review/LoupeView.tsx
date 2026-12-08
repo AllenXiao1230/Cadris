@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type PointerEvent, type RefOb
 import { labels, LOUPE_MAX_SCALE, LOUPE_MIN_SCALE } from "../../lib/constants";
 import { bytes, ratingLabel } from "../../lib/format";
 import type {
+  AssistanceResult,
   BurstInfo,
   Decision,
   LibraryItem,
@@ -17,6 +18,7 @@ type LoupeViewProps = {
   currentItem?: LibraryItem;
   currentBurst?: BurstInfo;
   isBurstBest: boolean;
+  assistance?: AssistanceResult;
   history: { id: number; previousDecision: Decision; nextDecision: Decision; previousRating: number; nextRating: number }[];
   scale: number;
   pan: { x: number; y: number };
@@ -42,6 +44,7 @@ export function LoupeView({
   currentItem,
   currentBurst,
   isBurstBest,
+  assistance,
   history,
   scale,
   pan,
@@ -207,6 +210,29 @@ export function LoupeView({
               <button type="button" onClick={onAddBurstToComparison}>加入比較</button>
               <button type="button" onClick={onMarkBurstBest}>{isBurstBest ? "目前最佳" : "指定最佳"}</button>
             </div>
+          </section>
+        )}
+        {assistance && (
+          <section className="ai-summary" aria-label="AI 影像評估">
+            <b>
+              AI 影像評估 · 綜合 {assistance.qualityScore} 分
+              {assistance.recommendedBest ? " · AI 推薦最佳" : ""}
+            </b>
+            <div className="ai-metrics">
+              <span>清晰 {assistance.sharpnessScore}</span>
+              {assistance.aestheticScore !== undefined && <span>美學 {assistance.aestheticScore}</span>}
+              {assistance.faceCount > 0 && <span>人臉 {assistance.faceCount}</span>}
+            </div>
+            {(assistance.summary || assistance.blurHint || assistance.exposureHint || assistance.similarGroup) && (
+              <p>
+                {[
+                  assistance.summary,
+                  assistance.blurHint ? "疑似模糊或失焦" : null,
+                  assistance.exposureHint ? `曝光${assistance.exposureHint}` : null,
+                  assistance.similarGroup ?? null,
+                ].filter(Boolean).join(" · ")}
+              </p>
+            )}
           </section>
         )}
         <dl>

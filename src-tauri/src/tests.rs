@@ -4,7 +4,8 @@ use crate::{
         sessions::{merge_review_snapshot_impl, resolve_decision_migration_impl},
     },
     core::{
-        assistance::SimilarityIndex,
+        ai::AiState,
+        assistance::{analyze_library_assistance, SimilarityIndex},
         db::{
             index_photos, open_manifest, read_decisions, read_indexed_photos, search_index, DbState,
         },
@@ -14,8 +15,8 @@ use crate::{
         scan::migrate_renamed_decisions,
         sync::read_native_sync_status,
         thumbnails::{
-            build_thumbnail, original_image_source, prune_thumbnail_cache_to_limit, thumbnail_path,
-            touch_thumbnail_cache,
+            build_thumbnail, extract_embedded_jpeg_preview, original_image_source,
+            prune_thumbnail_cache_to_limit, thumbnail_path, touch_thumbnail_cache,
         },
         watcher::watchable_change,
     },
@@ -27,7 +28,7 @@ use std::{
     collections::{HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
-    time::UNIX_EPOCH,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 fn test_directory(label: &str) -> PathBuf {
@@ -79,6 +80,7 @@ fn manifest_uses_wal_and_indexes_photo_search() {
         search_index(&connection, "Fujifilm 23mm").unwrap(),
         ["RAF0001.raf"]
     );
+    drop(connection);
     fs::remove_dir_all(&directory).unwrap();
 }
 
@@ -275,6 +277,7 @@ fn index_updates_only_changed_paths_and_removes_absent_photos() {
         Vec::<String>::new()
     );
     assert_eq!(search_index(&connection, "first").unwrap(), ["first.jpg"]);
+    drop(connection);
     fs::remove_dir_all(&directory).unwrap();
 }
 
@@ -309,6 +312,7 @@ fn renamed_photo_moves_its_saved_decision_when_identity_is_unambiguous() {
         read_decisions(&connection).unwrap().get("after.jpg"),
         Some(&("keep".into(), 4))
     );
+    drop(connection);
     fs::remove_dir_all(&directory).unwrap();
 }
 
@@ -341,9 +345,23 @@ fn thumbnail_cache_keeps_the_most_recently_used_preview() {
     let stale = cache.join("stale.jpg");
     fs::write(&recently_used, vec![0; 32]).unwrap();
     fs::write(&stale, vec![1; 32]).unwrap();
-    fs::File::open(&recently_used)
+    let stale_time = SystemTime::now()
+        .checked_sub(Duration::from_secs(60))
+        .unwrap_or(UNIX_EPOCH);
+    let very_old_time = SystemTime::now()
+        .checked_sub(Duration::from_secs(120))
+        .unwrap_or(UNIX_EPOCH);
+    fs::File::options()
+        .write(true)
+        .open(&stale)
         .unwrap()
-        .set_modified(UNIX_EPOCH)
+        .set_modified(stale_time)
+        .unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&recently_used)
+        .unwrap()
+        .set_modified(very_old_time)
         .unwrap();
     touch_thumbnail_cache(&recently_used);
     prune_thumbnail_cache_to_limit(&cache, 32, None);
@@ -397,6 +415,7 @@ fn ambiguous_renamed_photo_requires_an_explicit_resolution() {
         read_decisions(&connection).unwrap().get("before.jpg"),
         Some(&("keep".into(), 4))
     );
+    drop(connection);
     fs::remove_dir_all(&directory).unwrap();
 }
 
@@ -445,6 +464,8 @@ fn explicit_migration_moves_a_decision_only_to_the_selected_candidate() {
             .unwrap()
             == 0
     );
+    drop(connection);
+    drop(db);
     fs::remove_dir_all(&directory).unwrap();
 }
 
@@ -467,6 +488,8 @@ fn batch_rating_update_commits_all_selected_photos_together() {
     let ratings = read_decisions(&connection).unwrap();
     assert_eq!(ratings.get("first.jpg"), Some(&("unreviewed".into(), 5)));
     assert_eq!(ratings.get("second.jpg"), Some(&("unreviewed".into(), 5)));
+    drop(connection);
+    drop(db);
     fs::remove_dir_all(&directory).unwrap();
 }
 
@@ -500,6 +523,8 @@ fn snapshot_merge_never_overwrites_a_newer_decision() {
         read_decisions(&connection).unwrap().get("photo.jpg"),
         Some(&("reject".into(), 2))
     );
+    drop(connection);
+    drop(db);
     fs::remove_dir_all(&directory).unwrap();
 }
 
@@ -536,6 +561,7 @@ fn xmp_export_uses_standard_xmp_label_and_deduplicates_pairs() {
     let content = fs::read_to_string(output.join("Cadris XMP").join("frame.xmp")).unwrap();
     assert!(content.contains("xmp:Rating=\"4\""));
     assert!(content.contains("xmp:Label=\"Cadris Keep\""));
+    drop(connection);
     fs::remove_dir_all(&directory).unwrap();
     fs::remove_dir_all(&output).unwrap();
 }
@@ -557,6 +583,7 @@ fn native_sync_status_reports_true_pending_count_beyond_100() {
     let status = read_native_sync_status(&connection).unwrap();
     assert_eq!(status.pending, 125);
     assert_eq!(status.issues.len(), 100);
+    drop(connection);
     fs::remove_dir_all(&directory).unwrap();
 }
 
@@ -602,6 +629,206 @@ fn similarity_index_matches_exhaustive_hamming_matching() {
             assert!((*hash ^ other_hash).count_ones() <= 7);
         }
     }
+}
+
+#[test]
+fn embedded_raf_jpeg_preview_accelerates_raw_grid_thumbnails() {
+    let directory = test_directory("raf-embedded-preview-test");
+    let _ = fs::remove_dir_all(&directory);
+    fs::create_dir_all(&directory).unwrap();
+
+    let mut embedded_jpeg = Vec::new();
+    let sample = image::RgbImage::from_pixel(1_200, 800, image::Rgb([30, 90, 160]));
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut embedded_jpeg, 80)
+        .encode_image(&sample)
+        .unwrap();
+
+    let jpeg_offset = 128_u32;
+    let jpeg_length = embedded_jpeg.len() as u32;
+    let mut raf = vec![0u8; jpeg_offset as usize];
+    raf[0..16].copy_from_slice(b"FUJIFILMCCD-RAW ");
+    raf[84..88].copy_from_slice(&jpeg_offset.to_be_bytes());
+    raf[88..92].copy_from_slice(&jpeg_length.to_be_bytes());
+    raf.extend_from_slice(&embedded_jpeg);
+
+    let raf_path = directory.join("sample.RAF");
+    fs::write(&raf_path, &raf).unwrap();
+
+    let extracted = extract_embedded_jpeg_preview(&raf_path, 320, Some(560)).unwrap();
+    assert_eq!(extracted, embedded_jpeg);
+
+    let thumbnail = build_thumbnail(
+        &directory,
+        "sample.RAF",
+        ThumbnailVariant::Grid,
+        "balanced",
+        false,
+        None,
+    )
+    .unwrap()
+    .unwrap();
+    let grid = image::open(&thumbnail).unwrap();
+    assert_eq!((grid.width(), grid.height()), (560, 373));
+    fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
+fn embedded_tiff_raw_jpeg_preview_prefers_smallest_sufficient_preview() {
+    let directory = test_directory("tiff-embedded-preview-test");
+    let _ = fs::remove_dir_all(&directory);
+    fs::create_dir_all(&directory).unwrap();
+
+    let encode_jpeg = |width: u32, height: u32| {
+        let mut bytes = Vec::new();
+        let img = image::RgbImage::from_pixel(width, height, image::Rgb([120, 80, 60]));
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 80)
+            .encode_image(&img)
+            .unwrap();
+        bytes
+    };
+    let medium_jpeg = encode_jpeg(800, 600);
+    let large_jpeg = encode_jpeg(2_400, 1_600);
+
+    // Build minimal little-endian TIFF with IFD0 (large JPEG) -> IFD1 (medium JPEG).
+    let ifd0_offset = 8_u32;
+    let ifd1_offset = ifd0_offset + 2 + 2 * 12 + 4;
+    let large_offset = ifd1_offset + 2 + 2 * 12 + 4;
+    let medium_offset = large_offset + large_jpeg.len() as u32;
+
+    let mut tiff = Vec::new();
+    tiff.extend_from_slice(b"II");
+    tiff.extend_from_slice(&42_u16.to_le_bytes());
+    tiff.extend_from_slice(&ifd0_offset.to_le_bytes());
+    // IFD0: 2 entries (0x0201 offset, 0x0202 length) + next IFD1
+    tiff.extend_from_slice(&2_u16.to_le_bytes());
+    tiff.extend_from_slice(&0x0201_u16.to_le_bytes());
+    tiff.extend_from_slice(&4_u16.to_le_bytes());
+    tiff.extend_from_slice(&1_u32.to_le_bytes());
+    tiff.extend_from_slice(&large_offset.to_le_bytes());
+    tiff.extend_from_slice(&0x0202_u16.to_le_bytes());
+    tiff.extend_from_slice(&4_u16.to_le_bytes());
+    tiff.extend_from_slice(&1_u32.to_le_bytes());
+    tiff.extend_from_slice(&(large_jpeg.len() as u32).to_le_bytes());
+    tiff.extend_from_slice(&ifd1_offset.to_le_bytes());
+    // IFD1: 2 entries (0x0201 offset, 0x0202 length) + next 0
+    tiff.extend_from_slice(&2_u16.to_le_bytes());
+    tiff.extend_from_slice(&0x0201_u16.to_le_bytes());
+    tiff.extend_from_slice(&4_u16.to_le_bytes());
+    tiff.extend_from_slice(&1_u32.to_le_bytes());
+    tiff.extend_from_slice(&medium_offset.to_le_bytes());
+    tiff.extend_from_slice(&0x0202_u16.to_le_bytes());
+    tiff.extend_from_slice(&4_u16.to_le_bytes());
+    tiff.extend_from_slice(&1_u32.to_le_bytes());
+    tiff.extend_from_slice(&(medium_jpeg.len() as u32).to_le_bytes());
+    tiff.extend_from_slice(&0_u32.to_le_bytes());
+    tiff.extend_from_slice(&large_jpeg);
+    tiff.extend_from_slice(&medium_jpeg);
+
+    let dng_path = directory.join("sample.ARW");
+    fs::write(&dng_path, &tiff).unwrap();
+
+    // Grid target (560px) should pick the 800x600 preview instead of decoding the 2400x1600 one.
+    let grid_extracted = extract_embedded_jpeg_preview(&dng_path, 320, Some(560)).unwrap();
+    assert_eq!(grid_extracted, medium_jpeg);
+
+    // Detail target (1600px) should pick the 2400x1600 preview.
+    let detail_extracted = extract_embedded_jpeg_preview(&dng_path, 900, Some(1600)).unwrap();
+    assert_eq!(detail_extracted, large_jpeg);
+
+    fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
+fn ai_assistance_distinguishes_sharp_and_blurry_frames_and_picks_best() {
+    let directory = test_directory("ai-assistance-blur-best-test");
+    let _ = fs::remove_dir_all(&directory);
+    fs::create_dir_all(&directory).unwrap();
+
+    // Generate a crisp structured scene and a heavily blurred copy of the same scene.
+    let mut sharp = image::RgbImage::new(320, 240);
+    for (x, y, pixel) in sharp.enumerate_pixels_mut() {
+        let grid = ((x / 8) + (y / 8)) % 2 == 0;
+        let tone = if grid { 210 } else { 45 };
+        let accent = ((x * 255) / 320) as u8;
+        *pixel = image::Rgb([tone, accent, 255 - accent / 2]);
+    }
+    let blurry = image::imageops::blur(&sharp, 10.0);
+
+    sharp.save(directory.join("frame-sharp.jpg")).unwrap();
+    blurry.save(directory.join("frame-blurry.jpg")).unwrap();
+
+    let empty_models = test_directory("ai-empty-models");
+    let _ = fs::remove_dir_all(&empty_models);
+    let ai_state = AiState::new(empty_models.clone());
+    assert!(!ai_state.status().all_installed);
+    assert_eq!(ai_state.status().models.len(), 2);
+
+    let results = analyze_library_assistance(
+        &directory,
+        vec!["frame-sharp.jpg".into(), "frame-blurry.jpg".into()],
+        Some(&ai_state),
+        None,
+    )
+    .unwrap();
+    assert_eq!(results.len(), 2);
+    let sharp_res = results
+        .iter()
+        .find(|entry| entry.relative_path == "frame-sharp.jpg")
+        .unwrap();
+    let blurry_res = results
+        .iter()
+        .find(|entry| entry.relative_path == "frame-blurry.jpg")
+        .unwrap();
+
+    assert!(
+        sharp_res.sharpness_score > blurry_res.sharpness_score + 25,
+        "sharp={} blurry={}",
+        sharp_res.sharpness_score,
+        blurry_res.sharpness_score
+    );
+    assert!(!sharp_res.blur_hint);
+    assert!(blurry_res.blur_hint);
+    assert!(sharp_res.quality_score > blurry_res.quality_score);
+    assert!(sharp_res.recommended_best);
+    assert!(!blurry_res.recommended_best);
+
+    fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
+fn onnx_models_run_end_to_end_when_present() {
+    let Ok(models_dir) = std::env::var("CADRIS_TEST_ONNX_MODELS_DIR") else {
+        return;
+    };
+    let directory = test_directory("ai-onnx-live-test");
+    let _ = fs::remove_dir_all(&directory);
+    fs::create_dir_all(&directory).unwrap();
+
+    let mut sample = image::RgbImage::new(320, 240);
+    for (x, y, pixel) in sample.enumerate_pixels_mut() {
+        let grid = ((x / 8) + (y / 8)) % 2 == 0;
+        let tone = if grid { 215 } else { 40 };
+        *pixel = image::Rgb([tone, ((x * 255) / 320) as u8, ((y * 255) / 240) as u8]);
+    }
+    sample.save(directory.join("sample.jpg")).unwrap();
+
+    let ai_state = AiState::new(PathBuf::from(models_dir));
+    assert!(ai_state.status().all_installed);
+    let results =
+        analyze_library_assistance(&directory, vec!["sample.jpg".into()], Some(&ai_state), None)
+            .unwrap();
+    assert_eq!(results.len(), 1);
+    let entry = &results[0];
+    assert!(
+        entry.engine.starts_with("onnx-"),
+        "expected onnx engine, got {}",
+        entry.engine
+    );
+    assert!(
+        entry.aesthetic_score.is_some(),
+        "expected NIMA aesthetic score from ONNX model"
+    );
+    fs::remove_dir_all(&directory).unwrap();
 }
 
 #[cfg(target_os = "macos")]

@@ -209,6 +209,52 @@ pub struct AssistanceResult {
     pub exposure_hint: Option<String>,
     pub similar_group: Option<String>,
     pub eye_hint: Option<String>,
+    pub sharpness_score: u8,
+    pub aesthetic_score: Option<u8>,
+    pub quality_score: u8,
+    pub face_count: u8,
+    pub recommended_best: bool,
+    pub summary: Option<String>,
+    pub engine: String,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiModelInfo {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub size_bytes: u64,
+    pub installed: bool,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiModelStatus {
+    pub accelerator: String,
+    pub models_dir: String,
+    pub all_installed: bool,
+    pub models: Vec<AiModelInfo>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiDownloadProgress {
+    pub model_id: String,
+    pub model_name: String,
+    pub downloaded_bytes: u64,
+    pub total_bytes: u64,
+    pub done: bool,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiAnalysisProgress {
+    pub root: String,
+    pub processed: usize,
+    pub total: usize,
+    pub engine: String,
+    pub done: bool,
 }
 
 #[derive(Clone, Serialize)]
@@ -239,6 +285,17 @@ pub struct ScanUpdate {
     pub phase: String,
     pub processed: usize,
     pub total: usize,
+    pub is_first_open: bool,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThumbnailWarmupUpdate {
+    pub root: String,
+    pub processed: usize,
+    pub total: usize,
+    pub newly_generated: usize,
+    pub done: bool,
 }
 
 #[derive(Clone)]

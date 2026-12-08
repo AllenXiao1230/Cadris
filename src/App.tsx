@@ -12,12 +12,14 @@ import { listen } from "@tauri-apps/api/event";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { AdvancedFilters } from "./components/gallery/AdvancedFilters";
 import { GalleryView } from "./components/gallery/GalleryView";
+import { AiAnalysisBar } from "./components/layout/AiAnalysisBar";
 import { AppHeader } from "./components/layout/AppHeader";
 import { BottomDock } from "./components/layout/BottomDock";
 import { EmptyLibraryState } from "./components/layout/EmptyLibraryState";
 import { LibraryToolbar } from "./components/layout/LibraryToolbar";
 import { ReviewCompleteBanner } from "./components/layout/ReviewCompleteBanner";
 import { ScanProgressDialog } from "./components/layout/ScanProgressDialog";
+import { ThumbnailWarmupBar } from "./components/layout/ThumbnailWarmupBar";
 import { CompareView } from "./components/review/CompareView";
 import { LoupeView } from "./components/review/LoupeView";
 import { SettingsPage } from "./components/settings/SettingsPage";
@@ -37,6 +39,9 @@ import {
 import { clearThumbnailCache, preloadThumbnail } from "./lib/thumbnailCache";
 import type {
   AdvancedFilter,
+  AiAnalysisProgress,
+  AiDownloadProgress,
+  AiModelStatus,
   AssistanceResult,
   BatchDecisionSaveResult,
   BurstBestFrame,
@@ -59,6 +64,7 @@ import type {
   ShortcutAction,
   SnapshotMergeResult,
   SortOption,
+  ThumbnailWarmupProgress,
   Toast,
   View,
 } from "./types/photo";
@@ -134,6 +140,10 @@ export default function App() {
   const [migrationConflicts, setMigrationConflicts] = useState<DecisionMigrationConflict[]>([]);
   const [reviewSession, setReviewSession] = useState<ReviewSession | null>(null);
   const [assistance, setAssistance] = useState<AssistanceResult[]>([]);
+  const [aiModelStatus, setAiModelStatus] = useState<AiModelStatus | null>(null);
+  const [aiDownloadProgress, setAiDownloadProgress] = useState<AiDownloadProgress | null>(null);
+  const [aiAnalysisProgress, setAiAnalysisProgress] = useState<AiAnalysisProgress | null>(null);
+  const [analyzingAi, setAnalyzingAi] = useState(false);
   const [burstBestFrames, setBurstBestFrames] = useState<Map<string, string>>(new Map());
   const [decisionHistory, setDecisionHistory] = useState<DecisionHistoryEntry[]>([]);
   const [reviewSnapshots, setReviewSnapshots] = useState<ReviewSnapshot[]>([]);
@@ -144,6 +154,7 @@ export default function App() {
   const [saving, setSaving] = useState(false);
   const [scanning, setScanning] = useState(false);
   const [scanProgress, setScanProgress] = useState<ScanProgress | null>(null);
+  const [thumbnailProgress, setThumbnailProgress] = useState<ThumbnailWarmupProgress | null>(null);
   const [comparison, setComparison] = useState<string[]>([]);
   const [selection, setSelection] = useState<string[]>([]);
   const [selectionAnchor, setSelectionAnchor] = useState<number | null>(null);
@@ -210,6 +221,7 @@ export default function App() {
       if (maxSizeBytes && photo.size > maxSizeBytes) return false;
       if (advancedFilter.assistance !== "all") {
         const assist = assistanceByPath.get(photo.relativePath);
+        if (advancedFilter.assistance === "best" && !assist?.recommendedBest) return false;
         if (advancedFilter.assistance === "blur" && !assist?.blurHint) return false;
         if (advancedFilter.assistance === "exposure" && !assist?.exposureHint) return false;
         if (advancedFilter.assistance === "similar" && !assist?.similarGroup) return false;
@@ -233,6 +245,11 @@ export default function App() {
           || comparePhotoNames(left.name, right.name);
       }
       if (sortBy === "rating-desc") return right.rating - left.rating || comparePhotoNames(left.name, right.name);
+      if (sortBy === "quality-desc") {
+        const rightScore = assistanceByPath.get(right.relativePath)?.qualityScore ?? -1;
+        const leftScore = assistanceByPath.get(left.relativePath)?.qualityScore ?? -1;
+        return rightScore - leftScore || comparePhotoNames(left.name, right.name);
+      }
       return comparePhotoNamesNumeric(left.name, right.name);
     });
   }, [photos, filter, search, searchPaths, searchResults, sortBy, advancedFilter, assistanceByPath, failedPreviewPaths, capturedAtMsByPath]);
@@ -273,6 +290,12 @@ export default function App() {
     [comparison, photoByPath],
   );
   const currentBurst = current ? burstByPhoto.get(current.relativePath) : undefined;
+  const aiBestPhotos = useMemo(
+    () => photos
+      .filter((photo) => assistanceByPath.get(photo.relativePath)?.recommendedBest)
+      .sort((left, right) => (assistanceByPath.get(right.relativePath)?.qualityScore ?? 0) - (assistanceByPath.get(left.relativePath)?.qualityScore ?? 0)),
+    [photos, assistanceByPath],
+  );
   const reviewed = stats.all - stats.unreviewed;
 
   const columnCount = Math.max(1, Math.floor((Math.max(gridBounds.width - GRID_PADDING * 2, gridSize) + GRID_GAP) / (gridSize + GRID_GAP)));
@@ -393,9 +416,12 @@ export default function App() {
     scanningRootRef.current = folder;
     setScanning(true);
     setScanProgress({ phase: "讀取圖庫索引", processed: 0, total: 0 });
+    setThumbnailProgress(null);
     if (changedLibrary) {
       clearThumbnailCache();
       setPhotos([]);
+      setAssistance([]);
+      setAiAnalysisProgress(null);
       setRatiosByPath({});
       setActive(0);
       setView("grid");
@@ -473,17 +499,69 @@ export default function App() {
     }
   }
 
+  async function refreshAiModelStatus() {
+    const modelStatus = await invoke<AiModelStatus>("ai_model_status").catch(() => null);
+    if (modelStatus) setAiModelStatus(modelStatus);
+  }
+
+  async function downloadAiModels() {
+    if (aiDownloadProgress) return;
+    setAiDownloadProgress({ modelId: "prepare", modelName: "離線 AI 模型", downloadedBytes: 0, totalBytes: 0, done: false });
+    setStatus("正在下載離線 AI 視覺模型…");
+    try {
+      const next = await invoke<AiModelStatus>("download_ai_models");
+      setAiModelStatus(next);
+      setStatus("離線 AI 模型已安裝完成，之後可完全離線執行美學與人像對焦分析。");
+      notify("AI 模型已就緒");
+    } catch {
+      setStatus("無法下載離線 AI 模型；請確認網路連線，或直接使用內建本機視覺分析。");
+    } finally {
+      setAiDownloadProgress(null);
+    }
+  }
+
+  async function deleteAiModels() {
+    try {
+      const next = await invoke<AiModelStatus>("delete_ai_models");
+      setAiModelStatus(next);
+      setStatus("已移除已下載的離線 AI 模型檔案。");
+      notify("已移除 AI 模型");
+    } catch {
+      setStatus("無法移除離線 AI 模型檔案。");
+    }
+  }
+
   async function runAssistance() {
-    if (!root || !photos.length) return;
-    setStatus("正在分析可解碼的預覽，建立本機技術提示…");
+    if (!root || !photos.length || analyzingAi) return;
+    setAnalyzingAi(true);
+    setAiAnalysisProgress({ root, processed: 0, total: photos.length, engine: aiModelStatus?.allInstalled ? "onnx" : "local-vision", done: false });
+    setStatus("正在以本機 AI 模型分析模糊、曝光、對焦與最佳照片…");
     try {
       const result = await invoke<AssistanceResult[]>("analyze_assistance", { root, relativePaths: photos.map((photo) => photo.relativePath) });
       setAssistance(result);
-      setStatus("已完成本機技術提示；結果只供人工參考，不會自動淘汰照片。");
-      notify("本機提示已更新");
+      const bestCount = result.filter((entry) => entry.recommendedBest).length;
+      const blurCount = result.filter((entry) => entry.blurHint).length;
+      setStatus(`已完成本機 AI 分析：推薦 ${bestCount} 張最佳照片、偵測 ${blurCount} 張疑似模糊；結果只供人工參考，不會自動更改旗標。`);
+      notify(`AI 分析完成 · 最佳 ${bestCount} · 模糊 ${blurCount}`);
     } catch {
-      setStatus("無法完成本機技術提示；部分 RAW 可能尚未有可解碼預覽。");
+      setStatus("無法完成本機 AI 分析；部分 RAW 可能尚未有可解碼預覽。");
+    } finally {
+      setAnalyzingAi(false);
+      setAiAnalysisProgress(null);
     }
+  }
+
+  function addAiBestToComparison() {
+    const paths = aiBestPhotos
+      .map((photo) => photo.relativePath)
+      .filter((path) => !comparison.includes(path))
+      .slice(0, Math.max(0, 8 - comparison.length));
+    if (!paths.length) {
+      notify("無法加入 AI 最佳照片：比較清單已滿，或都已加入。");
+      return;
+    }
+    setComparison((items) => [...items, ...paths]);
+    notify(`已加入 ${paths.length} 張 AI 推薦最佳照片比較`);
   }
 
   async function markBurstBest() {
@@ -619,8 +697,8 @@ export default function App() {
     void listen<ScanUpdate>("cadris://scan-progress", (event) => {
       const update = event.payload;
       if (disposed || update.root !== scanningRootRef.current || scanInProgressRef.current !== update.root) return;
-      setScanProgress({ phase: update.phase, processed: update.processed, total: update.total });
-      const progress = update.total ? ` ${Math.min(update.processed, update.total)} / ${update.total}` : "";
+      setScanProgress({ phase: update.phase, processed: update.processed, total: update.total, isFirstOpen: update.isFirstOpen });
+      const progress = update.total ? ` ${Math.min(update.processed, update.total)} / ${update.total}` : update.processed ? ` ${update.processed}` : "";
       setStatus(update.phase + progress + (update.phase === "完成" ? "" : "…"));
     }).then((stop) => {
       if (disposed) stop();
@@ -666,6 +744,67 @@ export default function App() {
     return () => {
       disposed = true;
       unlisten?.();
+    };
+  }, [root]);
+
+  useEffect(() => {
+    if (!root) {
+      setThumbnailProgress(null);
+      return;
+    }
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    void listen<ThumbnailWarmupProgress>("cadris://thumbnail-progress", (event) => {
+      const update = event.payload;
+      if (disposed || update.root !== root) return;
+      if (update.done) {
+        setThumbnailProgress(null);
+        if (update.newlyGenerated > 0) {
+          void invoke<CacheStatus>("cache_status", { root }).then((next) => {
+            if (!disposed) setCacheStatus(next);
+          }).catch(() => undefined);
+        }
+        return;
+      }
+      setThumbnailProgress(update);
+    }).then((stop) => {
+      if (disposed) stop();
+      else unlisten = stop;
+    });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [root]);
+
+  useEffect(() => {
+    void refreshAiModelStatus();
+  }, []);
+
+  useEffect(() => {
+    let disposed = false;
+    let unlistenDownload: (() => void) | undefined;
+    let unlistenAnalysis: (() => void) | undefined;
+    void listen<AiDownloadProgress>("cadris://ai-download-progress", (event) => {
+      if (disposed) return;
+      if (event.payload.done) setAiDownloadProgress(null);
+      else setAiDownloadProgress(event.payload);
+    }).then((stop) => {
+      if (disposed) stop();
+      else unlistenDownload = stop;
+    });
+    void listen<AiAnalysisProgress>("cadris://ai-analysis-progress", (event) => {
+      if (disposed || event.payload.root !== root) return;
+      if (event.payload.done) setAiAnalysisProgress(null);
+      else setAiAnalysisProgress(event.payload);
+    }).then((stop) => {
+      if (disposed) stop();
+      else unlistenAnalysis = stop;
+    });
+    return () => {
+      disposed = true;
+      unlistenDownload?.();
+      unlistenAnalysis?.();
     };
   }, [root]);
 
@@ -893,7 +1032,7 @@ export default function App() {
       burstOnly: value === "burst",
       pairedOnly: value === "pair",
       minRating: value === "rated" ? "1" : "",
-      assistance: value === "assistance" ? "blur" : "all",
+      assistance: value === "ai-best" ? "best" : value === "assistance" ? "blur" : "all",
     });
   }
 
@@ -939,9 +1078,30 @@ export default function App() {
           () => invoke<string | null>("thumbnail_for", { root, relativePath: photo.relativePath, variant: "grid", profile, cacheOnly }).then((source) => source ?? ""),
         );
       }
-    }, 180);
+    }, 120);
     return () => window.clearTimeout(timer);
   }, [root, libraryItems, active, preloadCount, previewProfile, rawCacheOnly]);
+
+  useEffect(() => {
+    if (!root || view !== "loupe" || !libraryItems.length) return;
+    const neighborIndexes = [active + 1, active + 2, active - 1].filter(
+      (index) => index >= 0 && index < libraryItems.length,
+    );
+    const targets = neighborIndexes.map((index) => libraryItems[index].primary);
+    if (!targets.length) return;
+    const timer = window.setTimeout(() => {
+      for (const photo of targets) {
+        const { profile, cacheOnly, cacheKey, requestKey } = thumbnailCacheKeys(root, photo, "original", previewProfile, rawCacheOnly);
+        preloadThumbnail(
+          requestKey,
+          "original",
+          cacheKey,
+          () => invoke<string | null>("thumbnail_for", { root, relativePath: photo.relativePath, variant: "original", profile, cacheOnly }).then((source) => source ?? ""),
+        );
+      }
+    }, 120);
+    return () => window.clearTimeout(timer);
+  }, [root, view, libraryItems, active, previewProfile, rawCacheOnly]);
 
   useEffect(() => { setActive(0); setSelection([]); setSelectionAnchor(null); }, [filter, search, sortBy, advancedFilter]);
   useEffect(() => {
@@ -1079,10 +1239,22 @@ export default function App() {
             <AdvancedFilters
               value={advancedFilter}
               photos={photos}
+              analyzingAi={analyzingAi}
+              aiBestCount={aiBestPhotos.length}
               onChange={setAdvancedFilter}
               onReset={() => setAdvancedFilter(emptyAdvancedFilter)}
               onSmartCollection={applySmartCollection}
+              onRunAiAnalysis={() => void runAssistance()}
+              onAddAiBestToComparison={addAiBestToComparison}
             />
+          )}
+
+          {thumbnailProgress && !thumbnailProgress.done && !settings && (
+            <ThumbnailWarmupBar progress={thumbnailProgress} />
+          )}
+
+          {aiAnalysisProgress && !aiAnalysisProgress.done && !settings && (
+            <AiAnalysisBar progress={aiAnalysisProgress} />
           )}
 
           {reviewed === stats.all && !reviewCompleteDismissed && (
@@ -1136,6 +1308,11 @@ export default function App() {
           onUpdateSession={(mode) => void updateSession(mode)}
           onSnapshot={() => void saveSnapshot()}
           onMergeSnapshot={(id) => void mergeSnapshot(id)}
+          aiModelStatus={aiModelStatus}
+          aiDownloadProgress={aiDownloadProgress}
+          analyzingAi={analyzingAi}
+          onDownloadAiModels={() => void downloadAiModels()}
+          onDeleteAiModels={() => void deleteAiModels()}
           onRunAssistance={() => void runAssistance()}
           onExport={(format) => void exportLibrary(format)}
         />
@@ -1164,6 +1341,7 @@ export default function App() {
               lastGalleryRow={lastGalleryRow}
               burstByPhoto={burstByPhoto}
               burstBestFrames={burstBestFrames}
+              assistanceByPath={assistanceByPath}
               selectedPaths={selectedPaths}
               comparison={comparison}
               active={active}
@@ -1182,6 +1360,7 @@ export default function App() {
               currentItem={currentItem}
               currentBurst={currentBurst}
               isBurstBest={Boolean(currentBurst && burstBestFrames.get(currentBurst.group.id) === current.relativePath)}
+              assistance={assistanceByPath.get(current.relativePath)}
               history={decisionHistory}
               scale={loupeScale}
               pan={loupePan}

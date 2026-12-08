@@ -53,6 +53,8 @@ test.beforeEach(async ({ page }) => {
         if (command === "cache_status") return { bytes: 128 * 1024 * 1024, files: 12, limitMb: 2048, availableBytes: 240 * 1024 * 1024 * 1024, failures: [] };
         if (command === "clear_thumbnail_cache") return { bytes: 0, files: 0, limitMb: 2048, availableBytes: 240 * 1024 * 1024 * 1024, failures: [] };
         if (command === "native_sync_status") return { available: true, pending: 0, issues: [] };
+        if (command === "ai_model_status") return { accelerator: "CoreML", modelsDir: "/models", allInstalled: false, models: [{ id: "nima-aesthetic", name: "NIMA 美學品質模型", description: "美學評估", sizeBytes: 12867270, installed: false }, { id: "ultraface-320", name: "UltraFace 人像對焦模型", description: "人像對焦", sizeBytes: 1270727, installed: false }] };
+        if (command === "analyze_assistance") return [{ relativePath: "one.JPG", blurHint: false, sharpnessScore: 88, aestheticScore: 76, qualityScore: 84, faceCount: 1, recommendedBest: true, summary: "同組最佳 · 人像對焦清晰", engine: "onnx-coreml" }, { relativePath: "two.RAF", blurHint: true, sharpnessScore: 18, aestheticScore: 42, qualityScore: 26, faceCount: 0, recommendedBest: false, summary: "疑似失焦或手震", engine: "onnx-coreml" }, { relativePath: "three.JPG", blurHint: false, sharpnessScore: 72, aestheticScore: 65, qualityScore: 70, faceCount: 0, recommendedBest: false, engine: "onnx-coreml" }];
         if (command === "resume_review_session") return null;
         if (command === "burst_best_frames" || command === "decision_history" || command === "review_snapshots" || command === "decision_migration_conflicts") return [];
         if (command === "update_review_session") { state.sessionWrites.push(Boolean(args?.paused)); return { id: "session", reviewedCount: 0, totalCount: photos.length, pausedAt: args?.paused ? 1 : undefined }; }
@@ -380,4 +382,33 @@ test("pans a zoomed comparison with arrow keys", async ({ page }) => {
   await stage.focus();
   await page.keyboard.press("ArrowDown");
   await expect(page.locator(".compare-stage img").first()).toHaveAttribute("style", /translate3d\(0px, -48px, 0px\) scale\(1\.8\)/);
+});
+
+test("shows non-blocking first-open thumbnail progress and hides it when complete", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "開啟照片資料夾" }).click();
+  await page.evaluate(() => {
+    (window as unknown as { __CADRIS_TEST__: { emit: (event: string, payload: unknown) => void } })
+      .__CADRIS_TEST__.emit("cadris://thumbnail-progress", {
+        root: "/library",
+        processed: 1,
+        total: 3,
+        newlyGenerated: 1,
+        done: false,
+      });
+  });
+  const bar = page.getByRole("status", { name: "首次開啟照片縮圖進度 1 / 3（33%）" });
+  await expect(bar).toBeVisible();
+  await expect(page.getByText("1 / 3 · 33%")).toBeVisible();
+  await page.evaluate(() => {
+    (window as unknown as { __CADRIS_TEST__: { emit: (event: string, payload: unknown) => void } })
+      .__CADRIS_TEST__.emit("cadris://thumbnail-progress", {
+        root: "/library",
+        processed: 3,
+        total: 3,
+        newlyGenerated: 3,
+        done: true,
+      });
+  });
+  await expect(bar).toHaveCount(0);
 });

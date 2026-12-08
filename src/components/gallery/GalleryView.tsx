@@ -2,6 +2,7 @@ import { memo, useMemo, type MouseEvent, type RefObject, type UIEvent } from "re
 import { GRID_PADDING, labels } from "../../lib/constants";
 import { optionId, ratingLabel } from "../../lib/format";
 import type {
+  AssistanceResult,
   BurstInfo,
   GalleryItem,
   GalleryRow,
@@ -31,6 +32,7 @@ type GalleryViewProps = {
   lastGalleryRow: number;
   burstByPhoto: Map<string, BurstInfo>;
   burstBestFrames: Map<string, string>;
+  assistanceByPath: Map<string, AssistanceResult>;
   selectedPaths: Set<string>;
   comparison: string[];
   active: number;
@@ -49,6 +51,7 @@ type CardProps = {
   index: number;
   burst?: BurstInfo;
   isBurstBest: boolean;
+  assistance?: AssistanceResult;
   isSelected: boolean;
   isCompared: boolean;
   isActive: boolean;
@@ -68,6 +71,7 @@ const Card = memo(function Card({
   index,
   burst,
   isBurstBest,
+  assistance,
   isSelected,
   isCompared,
   isActive,
@@ -80,7 +84,7 @@ const Card = memo(function Card({
 }: CardProps) {
   const photo = item.primary;
   const className = `${square ? "card square-card" : "photo-card"} ${photo.decision}${isActive ? " selected" : ""}${isSelected ? " multi-selected" : ""}${isCompared ? " compare-selected" : ""}`;
-  const label = `${photo.name}，${labels[photo.decision]}，${ratingLabel(photo.rating)}${item.kind === "pair" ? "，RAW 與 JPEG 配對" : ""}${burst ? `，連拍 ${burst.position + 1} / ${burst.total}` : ""}${isSelected ? "，已選取" : ""}${isCompared ? "，已加入比較" : ""}${isActive ? "，目前照片" : ""}`;
+  const label = `${photo.name}，${labels[photo.decision]}，${ratingLabel(photo.rating)}${item.kind === "pair" ? "，RAW 與 JPEG 配對" : ""}${burst ? `，連拍 ${burst.position + 1} / ${burst.total}` : ""}${assistance?.recommendedBest ? `，AI 推薦最佳（${assistance.qualityScore} 分）` : ""}${assistance?.blurHint ? "，疑似模糊" : ""}${isSelected ? "，已選取" : ""}${isCompared ? "，已加入比較" : ""}${isActive ? "，目前照片" : ""}`;
 
   return (
     <button
@@ -109,6 +113,16 @@ const Card = memo(function Card({
       {item.kind === "pair" && <span className="group-badge">RAW + JPEG · {item.photos.length}</span>}
       {burst && <span className="burst-badge">連拍 {burst.position + 1} / {burst.total}</span>}
       {isBurstBest && <span className="best-badge">最佳</span>}
+      {!isBurstBest && assistance?.recommendedBest && (
+        <span className="ai-best-badge" title={assistance.summary ?? `AI 品質 ${assistance.qualityScore}`}>
+          AI 最佳 · {assistance.qualityScore}
+        </span>
+      )}
+      {assistance?.blurHint && (
+        <span className="ai-blur-badge" title={assistance.summary ?? "疑似失焦或手震"}>
+          模糊
+        </span>
+      )}
       {square ? (
         <div className="square-info">
           <small>{item.kind === "pair" ? item.photos.map((member) => member.extension).join(" + ") : photo.extension}</small>
@@ -125,15 +139,18 @@ function getCardState(
   index: number,
   burstByPhoto: Map<string, BurstInfo>,
   burstBestFrames: Map<string, string>,
+  assistanceByPath: Map<string, AssistanceResult>,
   selectedPaths: Set<string>,
   comparisonSet: Set<string>,
   active: number,
 ) {
   const photo = item.primary;
   const burst = burstByPhoto.get(photo.relativePath);
+  const assistance = assistanceByPath.get(photo.relativePath);
   return {
     burst,
     isBurstBest: Boolean(burst && burstBestFrames.get(burst.group.id) === photo.relativePath),
+    assistance,
     isSelected: item.photos.every((member) => selectedPaths.has(member.relativePath)),
     isCompared: comparisonSet.has(photo.relativePath),
     isActive: index === active,
@@ -178,7 +195,7 @@ export function GalleryView(props: GalleryViewProps) {
                   index={index}
                   square
                   {...shared}
-                  {...getCardState(item, index, props.burstByPhoto, props.burstBestFrames, props.selectedPaths, comparisonSet, props.active)}
+                  {...getCardState(item, index, props.burstByPhoto, props.burstBestFrames, props.assistanceByPath, props.selectedPaths, comparisonSet, props.active)}
                 />
               );
             })}
@@ -208,7 +225,7 @@ export function GalleryView(props: GalleryViewProps) {
                   width={entry.width}
                   square={false}
                   {...shared}
-                  {...getCardState(entry.item, entry.index, props.burstByPhoto, props.burstBestFrames, props.selectedPaths, comparisonSet, props.active)}
+                  {...getCardState(entry.item, entry.index, props.burstByPhoto, props.burstBestFrames, props.assistanceByPath, props.selectedPaths, comparisonSet, props.active)}
                 />
               ))}
             </div>

@@ -28,6 +28,12 @@ export function CachedPhotoImage({
   const [isLoading, setIsLoading] = useState(() => !readThumbnailSource(variant, cacheKey));
   const [isFailed, setIsFailed] = useState(false);
 
+  const progressiveFallback = variant === "original" && isLoading
+    ? readThumbnailSource("detail", thumbnailCacheKeys(root, photo, "detail", previewProfile, rawCacheOnly).cacheKey)
+      ?? readThumbnailSource("grid", thumbnailCacheKeys(root, photo, "grid", previewProfile, rawCacheOnly).cacheKey)
+      ?? null
+    : null;
+
   useEffect(() => {
     let mounted = true;
     const cached = readThumbnailSource(variant, cacheKey);
@@ -71,9 +77,28 @@ export function CachedPhotoImage({
 
   if (variant === "original" && isLoading) {
     return (
-      <div className={`${className ?? ""} preview-loading`} role="status" aria-live="polite" aria-label={`${photo.name} 的完整尺寸預覽正在載入`}>
-        <span>正在載入完整尺寸預覽</span>
-        <small>RAW 與 HEIC 首次開啟可能需要一些時間</small>
+      <div className={`${className ?? ""} preview-loading${progressiveFallback ? " has-progressive" : ""}`}>
+        {progressiveFallback && (
+          <img
+            className="preview-placeholder-image"
+            src={progressiveFallback}
+            alt=""
+            aria-hidden="true"
+            draggable={false}
+          />
+        )}
+        <div
+          className="preview-loading-card"
+          role="status"
+          aria-live="polite"
+          aria-label={`${photo.name} 的完整尺寸預覽正在載入`}
+        >
+          <span>正在載入完整尺寸預覽</span>
+          <div className="preview-loading-track" aria-hidden="true">
+            <div className="preview-loading-bar" />
+          </div>
+          <small>首次開啟 RAW／HEIC 會建立本機快取，下次開啟將大幅加速</small>
+        </div>
       </div>
     );
   }

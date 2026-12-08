@@ -1,3 +1,4 @@
+use crate::models::ScanCandidate;
 use std::{
     collections::BTreeSet,
     fs,
@@ -56,8 +57,12 @@ fn allow_walk_entry(entry: &DirEntry) -> bool {
     entry.depth() == 0 || !entry.file_name().to_string_lossy().starts_with('.')
 }
 
-pub fn collect_photos(root: &Path) -> Result<Vec<(PathBuf, String)>, String> {
-    let mut files = Vec::new();
+pub fn collect_photo_candidates(
+    root: &Path,
+    mut on_found: impl FnMut(usize),
+) -> Result<Vec<ScanCandidate>, String> {
+    const DISCOVERY_PROGRESS_STEP: usize = 64;
+    let mut candidates = Vec::new();
     for entry in WalkDir::new(root)
         .follow_links(false)
         .sort_by_file_name()
@@ -68,12 +73,23 @@ pub fn collect_photos(root: &Path) -> Result<Vec<(PathBuf, String)>, String> {
         if !entry.file_type().is_file() {
             continue;
         }
+        let Ok(metadata) = entry.metadata() else {
+            continue;
+        };
         let path = entry.into_path();
         if let Some(relative_path) = visible_library_path(root, &path) {
-            files.push((path, relative_path));
+            candidates.push(ScanCandidate {
+                path,
+                relative_path,
+                size: metadata.len(),
+                modified_at: modified_at(&metadata),
+            });
+            if candidates.len().is_multiple_of(DISCOVERY_PROGRESS_STEP) {
+                on_found(candidates.len());
+            }
         }
     }
-    Ok(files)
+    Ok(candidates)
 }
 
 pub fn library_photo_path(root: &Path, relative_path: &str) -> Result<PathBuf, String> {

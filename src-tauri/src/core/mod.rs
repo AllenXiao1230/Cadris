@@ -1,3 +1,4 @@
+pub mod ai;
 pub mod assistance;
 pub mod db;
 pub mod export;

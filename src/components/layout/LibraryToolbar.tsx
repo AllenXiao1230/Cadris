@@ -72,6 +72,7 @@ export function LibraryToolbar({
             <option value="captured-newest">時間 ↓</option>
             <option value="captured-oldest">時間 ↑</option>
             <option value="rating-desc">星等 ↓</option>
+            <option value="quality-desc">AI 品質 ↓</option>
           </select>
         </label>
       </div>

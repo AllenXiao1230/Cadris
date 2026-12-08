@@ -54,7 +54,8 @@ Cadris/
 │       │   ├── protocol.rs            # 自訂 cadris-photo URI 協定與 token 映射
 │       │   ├── sync.rs                # macOS Finder xattr 標籤寫入與重試佇列
 │       │   ├── watcher.rs             # 外部資料夾變更監看與事件節流
-│       │   ├── assistance.rs          # 離線模糊、曝光與感知雜湊相似度分析
+│       │   ├── ai.rs                  # ONNX Runtime（CoreML / DirectML / CPU）與離線模型管理
+│       │   ├── assistance.rs          # 多尺度清晰度、人像對焦、NIMA 美學評分與最佳照片推薦
 │       │   └── export.rs              # CSV / JSON / XMP 非破壞式匯出
 │       └── tests.rs                   # Rust 單元與整合測試
 ├── docs/
@@ -72,7 +73,7 @@ Cadris 採「前端管理檢視與互動狀態、Rust 負責檔案系統與持�
 
 - **前端（React / TypeScript）**
   - 管理篩選、排序、選取、比較清單、最多 50 步復原堆疊、單張縮放／平移與虛擬化捲動。
-  - 透過 `src/lib/thumbnailCache.ts` 限制同時預覽請求上限（最多 4 個併發），依 `original > detail > grid` 優先排程，並在元件卸載時取消尚未啟動的佇列項目。
+  - 透過 `src/lib/thumbnailCache.ts` 限制同時預覽請求上限（最多 6 個併發），依 `original > detail > grid` 優先排程，在單張檢視時預先載入相鄰照片的完整尺寸預覽，並在元件卸載時取消尚未啟動的佇列項目。
   - 僅將使用者介面偏好（主題、快捷鍵、格點大小／模式、預覽設定等）儲存在 `localStorage`；所有照片決定一律經由 Tauri 命令寫入圖庫資料庫。
 - **後端（Rust / Tauri 2）**
   - 所有檔案 I/O、SQLite 讀寫、影像解碼與分析都透過 `commands::run_blocking` 移交至背景執行緒，避免阻塞 UI 執行緒。
@@ -89,7 +90,10 @@ Cadris 採「前端管理檢視與互動狀態、Rust 負責檔案系統與持�
 | `commands::library` | `search_library` | 使用 SQLite FTS 索引搜尋檔名、相機、鏡頭等中繼資料 |
 | `commands::library` | `thumbnail_for` | 取得或生成 `grid` / `detail` / `original` 預覽並註冊 `cadris-photo` URL |
 | `commands::library` | `watch_library` | 啟動目前圖庫資料夾的外部檔案變更監看 |
-| `commands::library` | `analyze_assistance` | 離線分析可解碼影像的模糊、曝光與相似畫面提示 |
+| `commands::library` | `analyze_assistance` | 以本機視覺引擎與已安裝 ONNX 模型（NIMA 美學 + UltraFace 人像對焦）分析模糊、曝光、相似度與推薦最佳照片 |
+| `commands::library` | `ai_model_status` | 查詢目前硬體加速器（CoreML / DirectML / CPU）與離線 ONNX 模型安裝狀態 |
+| `commands::library` | `download_ai_models` | 下載並驗證離線 ONNX 模型至應用程式資料目錄（發送 `cadris://ai-download-progress`） |
+| `commands::library` | `delete_ai_models` | 移除已下載的離線 ONNX 模型檔案以釋放空間 |
 | `commands::decisions` | `save_decisions_batch` | 在單一交易中批次儲存旗標、寫入歷程並排入 Finder 標籤同步 |
 | `commands::decisions` | `save_ratings_batch` | 在單一交易中批次儲存星等（0–5）與歷程 |
 | `commands::decisions` | `decision_history` | 查詢單張照片最近 30 筆決策歷程 |
@@ -113,13 +117,18 @@ Cadris 採「前端管理檢視與互動狀態、Rust 負責檔案系統與持�
 
 ### 後端事件
 
-- `cadris://scan-progress`：掃描階段、已處理數與總數更新。
+- `cadris://scan-progress`：掃描階段（含探索照片數、首次開啟標記 `isFirstOpen`）、已處理數與總數更新。
+- `cadris://thumbnail-progress`：首次開啟或有未快取照片時，回報背景縮圖預熱的已完成張數、總數與完成狀態。
+- `cadris://ai-download-progress`：下載離線 ONNX 模型時的即時位元組進度與完成狀態。
+- `cadris://ai-analysis-progress`：執行 AI 品質分析時的逐張進度、使用引擎與完成狀態。
 - `cadris://library-changed`：檔案系統監看器偵測到圖庫內照片新增、刪除、改名或寫入時發送，由使用者決定何時重掃。
 
 ## 影像解碼與快取管線
 
-- **執行緒池隔離**：掃描（`SCAN_POOL`，最多 6 執行緒）、縮圖生成（`THUMBNAIL_POOL`，最多 4 執行緒）與協定回應（`PROTOCOL_POOL`，最多 4 執行緒）各自獨立，避免批次掃描卡住前景單張檢視。
-- **快取鍵**：以 `BLAKE3(relative_path, size, modified_at, variant, profile)` 產生固定長度檔名存於 `.cadris/thumbnails/`，檔案異動時自然失效。
+- **執行緒池隔離與前景優先**：掃描（`SCAN_POOL`，最多 8 執行緒）、前景縮圖（`THUMBNAIL_POOL`，最多 6 執行緒）、背景預熱（`WARMUP_POOL`，最多 2 執行緒）與協定回應（`PROTOCOL_POOL`，最多 4 執行緒）各自獨立；只要前景有可視縮圖或單張請求進行中，背景預熱會自動禮讓，並依圖庫順序預熱。
+- **單一快取路徑去重**：同一個快取路徑同時被前景與背景請求時，透過 in-flight 鎖避免重複解碼同一張影像。
+- **RAW 內嵌預覽加速**：Fujifilm `.RAF` 與 TIFF 結構 RAW（`.DNG`、`.NEF`、`.ARW`、`.CR2`、`.ORF`、`.RW2`）在生成 `grid`／`detail` 縮圖時，會優先擷取檔案內嵌 JPEG 預覽並依模式選用 `Bilinear`／`CatmullRom`／`Lanczos3` 縮放，避免為小縮圖呼叫完整 RAW 解馬賽克。
+- **快取鍵**：以 `BLAKE3(relative_path, size, modified_at, variant, profile)` 產生固定長度檔名存於 `.cadris/thumbnails/`，檔案異動時自然失效；快取命中時透過檔頭魔術位元組快速驗證，且 60 秒內不重複寫入檔案修改時間。
 - **三種預覽規格**：
   - `grid`：圖庫格點縮圖（依速度／平衡／品質模式調整長邊尺寸）。
   - `detail`：比較檢視用中大型衍生預覽。

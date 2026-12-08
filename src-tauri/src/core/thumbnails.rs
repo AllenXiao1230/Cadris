@@ -13,33 +13,102 @@ use image::{
 use rayon::{ThreadPool, ThreadPoolBuilder};
 use rusqlite::Connection;
 use std::{
+    collections::{HashMap, HashSet},
     fs,
+    io::{BufReader, Cursor, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicU64, Ordering},
-        LazyLock,
+        atomic::{AtomicU64, AtomicUsize, Ordering},
+        Arc, LazyLock, Mutex,
     },
-    time::SystemTime,
+    time::{Duration, SystemTime},
 };
 
 #[cfg(target_os = "macos")]
 use std::{
     process::{Command, Stdio},
     thread,
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 pub const THUMBNAIL_CACHE_LIMIT_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+const TOUCH_STALE_INTERVAL: Duration = Duration::from_secs(60);
+const MAX_EMBEDDED_JPEG_BYTES: usize = 32 * 1024 * 1024;
+const RAW_EXTENSIONS: &[&str] = &["dng", "raf", "cr3", "cr2", "nef", "arw", "orf", "rw2"];
+
 static THUMBNAIL_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 static THUMBNAIL_PRUNE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+static FOREGROUND_THUMBNAIL_ACTIVE: AtomicUsize = AtomicUsize::new(0);
+
+static INFLIGHT_THUMBNAILS: LazyLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 
 pub static THUMBNAIL_POOL: LazyLock<ThreadPool> = LazyLock::new(|| {
     ThreadPoolBuilder::new()
-        .num_threads(worker_count(4))
+        .num_threads(worker_count(6))
         .thread_name(|index| format!("cadris-thumbnail-{index}"))
         .build()
         .expect("建立 Cadris 縮圖工作池失敗")
 });
+
+pub static WARMUP_POOL: LazyLock<ThreadPool> = LazyLock::new(|| {
+    ThreadPoolBuilder::new()
+        .num_threads(worker_count(2))
+        .thread_name(|index| format!("cadris-warmup-{index}"))
+        .build()
+        .expect("建立 Cadris 縮圖預熱工作池失敗")
+});
+
+pub struct ForegroundThumbnailGuard;
+
+impl ForegroundThumbnailGuard {
+    pub fn enter() -> Self {
+        FOREGROUND_THUMBNAIL_ACTIVE.fetch_add(1, Ordering::AcqRel);
+        Self
+    }
+}
+
+impl Drop for ForegroundThumbnailGuard {
+    fn drop(&mut self) {
+        FOREGROUND_THUMBNAIL_ACTIVE.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+pub fn foreground_thumbnails_active() -> bool {
+    FOREGROUND_THUMBNAIL_ACTIVE.load(Ordering::Acquire) > 0
+}
+
+struct InflightThumbnailLock {
+    key: PathBuf,
+    mutex: Arc<Mutex<()>>,
+}
+
+impl InflightThumbnailLock {
+    fn acquire(path: &Path) -> Self {
+        let key = path.to_path_buf();
+        let mutex = {
+            let mut map = INFLIGHT_THUMBNAILS
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            map.entry(key.clone())
+                .or_insert_with(|| Arc::new(Mutex::new(())))
+                .clone()
+        };
+        Self { key, mutex }
+    }
+}
+
+impl Drop for InflightThumbnailLock {
+    fn drop(&mut self) {
+        if let Ok(mut map) = INFLIGHT_THUMBNAILS.lock() {
+            if map.get(&self.key).is_some_and(|entry| {
+                Arc::ptr_eq(entry, &self.mutex) && Arc::strong_count(entry) <= 2
+            }) {
+                map.remove(&self.key);
+            }
+        }
+    }
+}
 
 pub fn thumbnail_path(
     root: &Path,
@@ -62,6 +131,18 @@ pub fn thumbnail_path(
     cache_directory(root).join(format!("{}.{}", &hex[..32], variant.cache_extension()))
 }
 
+pub fn has_cached_thumbnail(
+    root: &Path,
+    relative_path: &str,
+    size: u64,
+    modified_at: u64,
+    variant: ThumbnailVariant,
+    profile: &str,
+) -> bool {
+    let path = thumbnail_path(root, relative_path, size, modified_at, variant, profile);
+    valid_thumbnail_cache(&path)
+}
+
 fn thumbnail_dimensions(width: u32, height: u32, edge: u32) -> (u32, u32) {
     let longest = width.max(height);
     if longest <= edge {
@@ -74,6 +155,15 @@ fn thumbnail_dimensions(width: u32, height: u32, edge: u32) -> (u32, u32) {
     )
 }
 
+fn resize_options_for(variant: ThumbnailVariant, profile: &str) -> fir::ResizeOptions {
+    let filter = match (variant, profile) {
+        (ThumbnailVariant::Grid, "speed") => fir::FilterType::Bilinear,
+        (ThumbnailVariant::Grid, "balanced") => fir::FilterType::CatmullRom,
+        _ => fir::FilterType::Lanczos3,
+    };
+    fir::ResizeOptions::new().resize_alg(fir::ResizeAlg::Convolution(filter))
+}
+
 fn resize_for_thumbnail(
     decoded: image::DynamicImage,
     variant: ThumbnailVariant,
@@ -81,6 +171,7 @@ fn resize_for_thumbnail(
 ) -> Result<image::DynamicImage, String> {
     let preserve_alpha =
         matches!(variant, ThumbnailVariant::Original) && decoded.color().has_alpha();
+    let options = resize_options_for(variant, profile);
     if preserve_alpha {
         let rgba = decoded.to_rgba8();
         let (width, height) = rgba.dimensions();
@@ -96,8 +187,6 @@ fn resize_for_thumbnail(
                 .map_err(|error| format!("無法準備縮圖像素：{error}"))?;
         let mut target =
             fir::images::Image::new(thumbnail_width, thumbnail_height, fir::PixelType::U8x4);
-        let options = fir::ResizeOptions::new()
-            .resize_alg(fir::ResizeAlg::Convolution(fir::FilterType::Lanczos3));
         fir::Resizer::new()
             .resize(&source, &mut target, &options)
             .map_err(|error| format!("無法縮放縮圖：{error}"))?;
@@ -121,8 +210,6 @@ fn resize_for_thumbnail(
             .map_err(|error| format!("無法準備縮圖像素：{error}"))?;
     let mut target =
         fir::images::Image::new(thumbnail_width, thumbnail_height, fir::PixelType::U8x3);
-    let options = fir::ResizeOptions::new()
-        .resize_alg(fir::ResizeAlg::Convolution(fir::FilterType::Lanczos3));
     fir::Resizer::new()
         .resize(&source, &mut target, &options)
         .map_err(|error| format!("無法縮放縮圖：{error}"))?;
@@ -176,6 +263,327 @@ fn write_preview_image(
     Ok(true)
 }
 
+fn read_u16_endian(bytes: &[u8], little_endian: bool) -> u16 {
+    if little_endian {
+        u16::from_le_bytes([bytes[0], bytes[1]])
+    } else {
+        u16::from_be_bytes([bytes[0], bytes[1]])
+    }
+}
+
+fn read_u32_endian(bytes: &[u8], little_endian: bool) -> u32 {
+    if little_endian {
+        u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
+    } else {
+        u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
+    }
+}
+
+fn read_tiff_u32_value(
+    file: &mut fs::File,
+    field_type: u16,
+    count: u32,
+    value_bytes: &[u8; 4],
+    little_endian: bool,
+) -> Option<u32> {
+    if count == 0 {
+        return None;
+    }
+    match field_type {
+        3 => {
+            if count == 1 {
+                Some(read_u16_endian(&value_bytes[0..2], little_endian) as u32)
+            } else {
+                let offset = read_u32_endian(value_bytes, little_endian) as u64;
+                file.seek(SeekFrom::Start(offset)).ok()?;
+                let mut buf = [0u8; 2];
+                file.read_exact(&mut buf).ok()?;
+                Some(read_u16_endian(&buf, little_endian) as u32)
+            }
+        }
+        4 => {
+            if count == 1 {
+                Some(read_u32_endian(value_bytes, little_endian))
+            } else {
+                let offset = read_u32_endian(value_bytes, little_endian) as u64;
+                file.seek(SeekFrom::Start(offset)).ok()?;
+                let mut buf = [0u8; 4];
+                file.read_exact(&mut buf).ok()?;
+                Some(read_u32_endian(&buf, little_endian))
+            }
+        }
+        _ => None,
+    }
+}
+
+fn read_tiff_u32_values(
+    file: &mut fs::File,
+    field_type: u16,
+    count: u32,
+    value_bytes: &[u8; 4],
+    little_endian: bool,
+) -> Vec<u32> {
+    if field_type != 4 || count == 0 || count > 16 {
+        return Vec::new();
+    }
+    if count == 1 {
+        return vec![read_u32_endian(value_bytes, little_endian)];
+    }
+    let offset = read_u32_endian(value_bytes, little_endian) as u64;
+    if file.seek(SeekFrom::Start(offset)).is_err() {
+        return Vec::new();
+    }
+    let mut buf = vec![0u8; (count as usize) * 4];
+    if file.read_exact(&mut buf).is_err() {
+        return Vec::new();
+    }
+    buf.as_chunks::<4>()
+        .0
+        .iter()
+        .map(|chunk| read_u32_endian(chunk, little_endian))
+        .collect()
+}
+
+fn collect_tiff_jpeg_ranges(file: &mut fs::File, file_len: u64) -> Vec<(u64, usize)> {
+    let mut header = [0u8; 8];
+    if file.seek(SeekFrom::Start(0)).is_err() || file.read_exact(&mut header).is_err() {
+        return Vec::new();
+    }
+    let little_endian = match &header[0..2] {
+        b"II" => true,
+        b"MM" => false,
+        _ => return Vec::new(),
+    };
+    let magic = read_u16_endian(&header[2..4], little_endian);
+    if magic != 42 && magic != 0x4F52 && magic != 0x5352 {
+        return Vec::new();
+    }
+    let first_ifd = read_u32_endian(&header[4..8], little_endian) as u64;
+    let mut pending = vec![first_ifd];
+    let mut visited = HashSet::new();
+    let mut ranges = Vec::new();
+
+    while let Some(ifd_offset) = pending.pop() {
+        if ifd_offset == 0 || ifd_offset >= file_len || !visited.insert(ifd_offset) {
+            continue;
+        }
+        if visited.len() > 24 {
+            break;
+        }
+        if file.seek(SeekFrom::Start(ifd_offset)).is_err() {
+            continue;
+        }
+        let mut count_buf = [0u8; 2];
+        if file.read_exact(&mut count_buf).is_err() {
+            continue;
+        }
+        let entry_count = (read_u16_endian(&count_buf, little_endian) as usize).min(256);
+        let mut entries_buf = vec![0u8; entry_count * 12];
+        if file.read_exact(&mut entries_buf).is_err() {
+            continue;
+        }
+        let mut next_buf = [0u8; 4];
+        if file.read_exact(&mut next_buf).is_ok() {
+            let next_ifd = read_u32_endian(&next_buf, little_endian) as u64;
+            if next_ifd > 0 && next_ifd < file_len {
+                pending.push(next_ifd);
+            }
+        }
+
+        let mut jpeg_offset: Option<u64> = None;
+        let mut jpeg_length: Option<usize> = None;
+        let mut strip_offset: Option<u64> = None;
+        let mut strip_length: Option<usize> = None;
+
+        for entry in entries_buf.as_chunks::<12>().0 {
+            let tag = read_u16_endian(&entry[0..2], little_endian);
+            let field_type = read_u16_endian(&entry[2..4], little_endian);
+            let count = read_u32_endian(&entry[4..8], little_endian);
+            let value_bytes: [u8; 4] = [entry[8], entry[9], entry[10], entry[11]];
+
+            match tag {
+                0x0201 => {
+                    jpeg_offset =
+                        read_tiff_u32_value(file, field_type, count, &value_bytes, little_endian)
+                            .map(u64::from);
+                }
+                0x0202 => {
+                    jpeg_length =
+                        read_tiff_u32_value(file, field_type, count, &value_bytes, little_endian)
+                            .map(|value| value as usize);
+                }
+                0x0111 if count == 1 => {
+                    strip_offset =
+                        read_tiff_u32_value(file, field_type, count, &value_bytes, little_endian)
+                            .map(u64::from);
+                }
+                0x0117 if count == 1 => {
+                    strip_length =
+                        read_tiff_u32_value(file, field_type, count, &value_bytes, little_endian)
+                            .map(|value| value as usize);
+                }
+                0x014A => {
+                    for sub_ifd in
+                        read_tiff_u32_values(file, field_type, count, &value_bytes, little_endian)
+                    {
+                        pending.push(u64::from(sub_ifd));
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        for (offset, length) in [(jpeg_offset, jpeg_length), (strip_offset, strip_length)] {
+            if let (Some(offset), Some(length)) = (offset, length) {
+                if (1024..=MAX_EMBEDDED_JPEG_BYTES).contains(&length)
+                    && offset
+                        .checked_add(length as u64)
+                        .is_some_and(|end| end <= file_len)
+                {
+                    ranges.push((offset, length));
+                }
+            }
+        }
+    }
+    ranges
+}
+
+fn read_raf_jpeg_range(file: &mut fs::File, file_len: u64) -> Option<(u64, usize)> {
+    let mut header = [0u8; 92];
+    file.seek(SeekFrom::Start(0)).ok()?;
+    file.read_exact(&mut header).ok()?;
+    if &header[0..16] != b"FUJIFILMCCD-RAW " {
+        return None;
+    }
+    let offset = u32::from_be_bytes([header[84], header[85], header[86], header[87]]) as u64;
+    let length = u32::from_be_bytes([header[88], header[89], header[90], header[91]]) as usize;
+    if !(1024..=MAX_EMBEDDED_JPEG_BYTES).contains(&length) {
+        return None;
+    }
+    offset
+        .checked_add(length as u64)
+        .filter(|end| *end <= file_len)?;
+    Some((offset, length))
+}
+
+fn read_raw_exif_orientation(photo_path: &Path) -> Option<image::metadata::Orientation> {
+    let file = fs::File::open(photo_path).ok()?;
+    let exif = exif::Reader::new()
+        .read_from_container(&mut BufReader::with_capacity(64 * 1024, file))
+        .ok()?;
+    let value = exif
+        .get_field(exif::Tag::Orientation, exif::In::PRIMARY)?
+        .value
+        .get_uint(0)?;
+    image::metadata::Orientation::from_exif(value as u8)
+}
+
+pub fn extract_embedded_jpeg_preview(
+    photo_path: &Path,
+    min_longest_edge: u32,
+    preferred_edge: Option<u32>,
+) -> Option<Vec<u8>> {
+    let mut file = fs::File::open(photo_path).ok()?;
+    let file_len = file.metadata().ok()?.len();
+    let mut ranges = Vec::new();
+    if let Some(range) = read_raf_jpeg_range(&mut file, file_len) {
+        ranges.push(range);
+    } else {
+        ranges = collect_tiff_jpeg_ranges(&mut file, file_len);
+    }
+    if ranges.is_empty() {
+        return None;
+    }
+
+    let mut candidates: Vec<(u32, Vec<u8>)> = Vec::new();
+    for (offset, length) in ranges {
+        if file.seek(SeekFrom::Start(offset)).is_err() {
+            continue;
+        }
+        let mut magic = [0u8; 3];
+        if file.read_exact(&mut magic).is_err() || magic != [0xFF, 0xD8, 0xFF] {
+            continue;
+        }
+        let mut bytes = vec![0u8; length];
+        bytes[0..3].copy_from_slice(&magic);
+        if file.read_exact(&mut bytes[3..]).is_err() {
+            continue;
+        }
+        let Ok(reader) = image::ImageReader::new(Cursor::new(&bytes)).with_guessed_format() else {
+            continue;
+        };
+        let Ok((width, height)) = reader.into_dimensions() else {
+            continue;
+        };
+        let longest = width.max(height);
+        if longest >= min_longest_edge {
+            candidates.push((longest, bytes));
+        }
+    }
+
+    if candidates.is_empty() {
+        return None;
+    }
+
+    // For thumbnails, prefer the smallest embedded JPEG that still meets the target edge
+    // so we decode far fewer pixels; otherwise pick the largest available preview.
+    if let Some(target) = preferred_edge {
+        if let Some((_, bytes)) = candidates
+            .iter()
+            .filter(|(longest, _)| *longest >= target)
+            .min_by_key(|(longest, _)| *longest)
+        {
+            return Some(bytes.clone());
+        }
+    }
+    candidates
+        .into_iter()
+        .max_by_key(|(longest, _)| *longest)
+        .map(|(_, bytes)| bytes)
+}
+
+fn create_embedded_raw_thumbnail(
+    photo_path: &Path,
+    temporary_path: &Path,
+    variant: ThumbnailVariant,
+    profile: &str,
+) -> Result<bool, String> {
+    let Some(extension) = image_extension(photo_path) else {
+        return Ok(false);
+    };
+    if !RAW_EXTENSIONS.contains(&extension.as_str()) {
+        return Ok(false);
+    }
+    let min_edge = match variant {
+        ThumbnailVariant::Grid => 320,
+        ThumbnailVariant::Detail => 900,
+        ThumbnailVariant::Original => 1200,
+    };
+    let Some(bytes) = extract_embedded_jpeg_preview(photo_path, min_edge, variant.edge(profile))
+    else {
+        return Ok(false);
+    };
+    let Ok(reader) = image::ImageReader::new(Cursor::new(bytes)).with_guessed_format() else {
+        return Ok(false);
+    };
+    let Ok(mut decoder) = reader.into_decoder() else {
+        return Ok(false);
+    };
+    let orientation = match decoder
+        .orientation()
+        .unwrap_or(image::metadata::Orientation::NoTransforms)
+    {
+        image::metadata::Orientation::NoTransforms => read_raw_exif_orientation(photo_path)
+            .unwrap_or(image::metadata::Orientation::NoTransforms),
+        embedded_orientation => embedded_orientation,
+    };
+    let Ok(mut decoded) = image::DynamicImage::from_decoder(decoder) else {
+        return Ok(false);
+    };
+    decoded.apply_orientation(orientation);
+    write_preview_image(decoded, temporary_path, variant, profile)
+}
+
 fn create_rust_thumbnail(
     photo_path: &Path,
     temporary_path: &Path,
@@ -219,6 +627,13 @@ fn create_platform_thumbnail(
         .args(["-s", "format", format])
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    if !matches!(variant, ThumbnailVariant::Original) {
+        command.args([
+            "-s",
+            "formatOptions",
+            &variant.jpeg_quality(profile).to_string(),
+        ]);
+    }
     if let Some(edge) = variant.edge(profile) {
         command.args(["-Z", &edge.to_string()]);
     }
@@ -229,6 +644,7 @@ fn create_platform_thumbnail(
         .spawn()
         .map_err(|error| format!("無法啟動 macOS 影像預覽：{error}"))?;
     let deadline = Instant::now() + SIPS_TIMEOUT;
+    let mut poll_ms = 5_u64;
     loop {
         match child.try_wait() {
             Ok(Some(status)) => return Ok(status.success() && temporary_path.is_file()),
@@ -238,7 +654,8 @@ fn create_platform_thumbnail(
                     let _ = child.wait();
                     return Err("macOS 影像預覽轉換逾時".into());
                 }
-                thread::sleep(Duration::from_millis(25));
+                thread::sleep(Duration::from_millis(poll_ms));
+                poll_ms = (poll_ms + 3).min(20);
             }
             Err(error) => {
                 let _ = child.kill();
@@ -263,16 +680,21 @@ pub fn valid_thumbnail_cache(path: &Path) -> bool {
     let Ok(metadata) = fs::metadata(path) else {
         return false;
     };
-    if !metadata.is_file() || metadata.len() == 0 {
+    if !metadata.is_file() || metadata.len() < 16 {
         return false;
     }
-    let Ok(reader) = image::ImageReader::open(path) else {
+    let Ok(mut file) = fs::File::open(path) else {
         return false;
     };
-    let Ok(reader) = reader.with_guessed_format() else {
+    let mut magic = [0u8; 8];
+    if file.read_exact(&mut magic).is_err() {
         return false;
-    };
-    reader.into_dimensions().is_ok()
+    }
+    match path.extension().and_then(|extension| extension.to_str()) {
+        Some("jpg") => magic[0..3] == [0xFF, 0xD8, 0xFF],
+        Some("png") => magic == [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A],
+        _ => false,
+    }
 }
 
 fn original_image_mime(extension: &str) -> Option<&'static str> {
@@ -302,7 +724,21 @@ pub fn original_image_source(
 }
 
 pub fn touch_thumbnail_cache(path: &Path) {
-    let _ = fs::File::open(path).and_then(|file| file.set_modified(SystemTime::now()));
+    let _ = fs::File::options()
+        .write(true)
+        .open(path)
+        .and_then(|file| file.set_modified(SystemTime::now()));
+}
+
+fn touch_thumbnail_cache_if_stale(path: &Path) {
+    let should_touch = fs::metadata(path)
+        .and_then(|metadata| metadata.modified())
+        .ok()
+        .and_then(|modified| SystemTime::now().duration_since(modified).ok())
+        .is_none_or(|age| age >= TOUCH_STALE_INTERVAL);
+    if should_touch {
+        touch_thumbnail_cache(path);
+    }
 }
 
 pub fn prune_thumbnail_cache(root: &Path, db: Option<&DbState>, protected: Option<&Path>) {
@@ -363,6 +799,30 @@ pub fn prune_thumbnail_cache_to_limit(cache: &Path, limit_bytes: u64, protected:
     }
 }
 
+fn generate_thumbnail_file(
+    photo_path: &Path,
+    temporary_path: &Path,
+    variant: ThumbnailVariant,
+    profile: &str,
+) -> Result<bool, String> {
+    // For RAW grid/detail previews, extract embedded JPEG first (30-100x faster than full RAW demosaic).
+    if !matches!(variant, ThumbnailVariant::Original)
+        && create_embedded_raw_thumbnail(photo_path, temporary_path, variant, profile)?
+    {
+        return Ok(true);
+    }
+    if create_rust_thumbnail(photo_path, temporary_path, variant, profile)? {
+        return Ok(true);
+    }
+    if create_platform_thumbnail(photo_path, temporary_path, variant, profile)? {
+        return Ok(true);
+    }
+    if matches!(variant, ThumbnailVariant::Original) {
+        return create_embedded_raw_thumbnail(photo_path, temporary_path, variant, profile);
+    }
+    Ok(false)
+}
+
 pub fn build_thumbnail(
     root: &Path,
     relative_path: &str,
@@ -383,31 +843,36 @@ pub fn build_thumbnail(
         profile,
     );
     if valid_thumbnail_cache(&cached_path) {
-        touch_thumbnail_cache(&cached_path);
+        touch_thumbnail_cache_if_stale(&cached_path);
+        return Ok(Some(cached_path.to_string_lossy().into()));
+    }
+    if cache_only {
+        if cached_path.exists() {
+            let _ = fs::remove_file(&cached_path);
+        }
+        return Ok(None);
+    }
+
+    let inflight = InflightThumbnailLock::acquire(&cached_path);
+    let _guard = inflight
+        .mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if valid_thumbnail_cache(&cached_path) {
+        touch_thumbnail_cache_if_stale(&cached_path);
         return Ok(Some(cached_path.to_string_lossy().into()));
     }
     if cached_path.exists() {
         let _ = fs::remove_file(&cached_path);
     }
-    if cache_only {
-        return Ok(None);
-    }
+
     let parent = cached_path
         .parent()
         .ok_or_else(|| "無法建立縮圖快取位置".to_string())?;
     fs::create_dir_all(parent).map_err(|error| format!("無法建立縮圖快取：{error}"))?;
     let temporary_path = temporary_thumbnail_path(&cached_path);
-    let created = match create_rust_thumbnail(&photo_path, &temporary_path, variant, profile) {
-        Ok(true) => true,
-        Ok(false) => {
-            match create_platform_thumbnail(&photo_path, &temporary_path, variant, profile) {
-                Ok(created) => created,
-                Err(error) => {
-                    let _ = fs::remove_file(&temporary_path);
-                    return Err(error);
-                }
-            }
-        }
+    let created = match generate_thumbnail_file(&photo_path, &temporary_path, variant, profile) {
+        Ok(created) => created,
         Err(error) => {
             let _ = fs::remove_file(&temporary_path);
             return Err(error);

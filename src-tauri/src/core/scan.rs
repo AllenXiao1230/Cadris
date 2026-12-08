@@ -1,39 +1,44 @@
 use crate::{
     core::{
         db::{index_photos, read_decisions, read_indexed_photos, DbState},
-        paths::{collect_photos, modified_at, worker_count},
+        paths::{collect_photo_candidates, worker_count},
         sync::flush_native_sync_queue,
-        thumbnails::{build_thumbnail, THUMBNAIL_POOL},
+        thumbnails::{
+            build_thumbnail, foreground_thumbnails_active, has_cached_thumbnail, WARMUP_POOL,
+        },
     },
-    models::{IndexedPhoto, Photo, PhotoExif, ScanCandidate, ScanUpdate, ThumbnailVariant},
+    models::{
+        IndexedPhoto, Photo, PhotoExif, ScanCandidate, ScanUpdate, ThumbnailVariant,
+        ThumbnailWarmupUpdate,
+    },
 };
 use rayon::{prelude::*, ThreadPool, ThreadPoolBuilder};
 use rusqlite::{params, Connection};
 use std::{
     collections::{HashMap, HashSet},
     fs,
-    io::{BufReader, Read, Seek, SeekFrom},
+    io::{BufReader, Cursor, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicU64, Ordering},
-        Arc, LazyLock,
+        atomic::{AtomicU64, AtomicUsize, Ordering},
+        Arc, LazyLock, Mutex,
     },
     thread,
+    time::{Duration, Instant},
 };
 use tauri::Emitter;
 
-const SCAN_PROGRESS_STEP: usize = 24;
 static WARMUP_GENERATION: AtomicU64 = AtomicU64::new(0);
 
 pub static SCAN_POOL: LazyLock<ThreadPool> = LazyLock::new(|| {
     ThreadPoolBuilder::new()
-        .num_threads(worker_count(6))
+        .num_threads(worker_count(8))
         .thread_name(|index| format!("cadris-scan-{index}"))
         .build()
         .expect("建立 Cadris 掃描工作池失敗")
 });
 
-fn file_fingerprint_from_file(file: &mut fs::File, size: u64) -> Option<String> {
+fn read_head_and_fingerprint(file: &mut fs::File, size: u64) -> Option<(Vec<u8>, String)> {
     const SAMPLE_BYTES: usize = 64 * 1024;
     let mut hasher = blake3::Hasher::new();
     hasher.update(&size.to_le_bytes());
@@ -47,7 +52,7 @@ fn file_fingerprint_from_file(file: &mut fs::File, size: u64) -> Option<String> 
         file.read_exact(&mut tail).ok()?;
         hasher.update(&tail);
     }
-    Some(hasher.finalize().to_hex().to_string())
+    Some((head, hasher.finalize().to_hex().to_string()))
 }
 
 fn metadata_value(exif: &exif::Exif, tag: exif::Tag) -> Option<String> {
@@ -73,13 +78,7 @@ fn join_metadata_values(values: Vec<Option<String>>, separator: &str) -> Option<
     (!distinct.is_empty()).then(|| distinct.join(separator))
 }
 
-fn parse_exif_from_file(file: &mut fs::File) -> PhotoExif {
-    if file.seek(SeekFrom::Start(0)).is_err() {
-        return PhotoExif::default();
-    }
-    let Ok(exif) = exif::Reader::new().read_from_container(&mut BufReader::new(file)) else {
-        return PhotoExif::default();
-    };
+fn extract_photo_exif(exif: exif::Exif) -> PhotoExif {
     let aperture = first_metadata_value(&exif, &[exif::Tag::FNumber, exif::Tag::ApertureValue]);
     let shutter = first_metadata_value(
         &exif,
@@ -162,6 +161,22 @@ fn parse_exif_from_file(file: &mut fs::File) -> PhotoExif {
     }
 }
 
+fn parse_exif_with_head(file: &mut fs::File, head: &[u8], file_size: u64) -> PhotoExif {
+    // Most JPEGs and many RAWs keep their EXIF block inside the first 64 KB already read for fingerprinting.
+    if let Ok(exif) = exif::Reader::new().read_from_container(&mut Cursor::new(head)) {
+        return extract_photo_exif(exif);
+    }
+    if file_size <= head.len() as u64 || file.seek(SeekFrom::Start(0)).is_err() {
+        return PhotoExif::default();
+    }
+    let Ok(exif) =
+        exif::Reader::new().read_from_container(&mut BufReader::with_capacity(64 * 1024, file))
+    else {
+        return PhotoExif::default();
+    };
+    extract_photo_exif(exif)
+}
+
 fn fallback_fingerprint(candidate: &ScanCandidate) -> String {
     let mut hasher = blake3::Hasher::new();
     hasher.update(candidate.relative_path.as_bytes());
@@ -174,9 +189,10 @@ fn read_changed_candidate(candidate: &ScanCandidate) -> (String, PhotoExif) {
     let Ok(mut file) = fs::File::open(&candidate.path) else {
         return (fallback_fingerprint(candidate), PhotoExif::default());
     };
-    let fingerprint = file_fingerprint_from_file(&mut file, candidate.size)
-        .unwrap_or_else(|| fallback_fingerprint(candidate));
-    let exif = parse_exif_from_file(&mut file);
+    let Some((head, fingerprint)) = read_head_and_fingerprint(&mut file, candidate.size) else {
+        return (fallback_fingerprint(candidate), PhotoExif::default());
+    };
+    let exif = parse_exif_with_head(&mut file, &head, candidate.size);
     (fingerprint, exif)
 }
 
@@ -261,6 +277,7 @@ fn emit_scan_update(
     phase: &str,
     processed: usize,
     total: usize,
+    is_first_open: bool,
 ) {
     let _ = app.emit(
         "cadris://scan-progress",
@@ -269,6 +286,27 @@ fn emit_scan_update(
             phase: phase.into(),
             processed,
             total,
+            is_first_open,
+        },
+    );
+}
+
+fn emit_warmup_update(
+    app: &tauri::AppHandle,
+    root: &str,
+    processed: usize,
+    total: usize,
+    newly_generated: usize,
+    done: bool,
+) {
+    let _ = app.emit(
+        "cadris://thumbnail-progress",
+        ThumbnailWarmupUpdate {
+            root: root.into(),
+            processed,
+            total,
+            newly_generated,
+            done,
         },
     );
 }
@@ -368,34 +406,131 @@ pub fn migrate_renamed_decisions(
         .map_err(|error| format!("無法完成決定遷移：{error}"))
 }
 
+fn wait_for_foreground_idle(generation: u64) -> bool {
+    while foreground_thumbnails_active() {
+        if WARMUP_GENERATION.load(Ordering::Relaxed) != generation {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    WARMUP_GENERATION.load(Ordering::Relaxed) == generation
+}
+
 fn spawn_background_thumbnail_warmup(
+    app: tauri::AppHandle,
     root: PathBuf,
-    relative_paths: Vec<String>,
+    root_display: String,
+    items: Vec<(String, u64, u64)>,
     profile: &'static str,
     db: DbState,
 ) {
     let generation = WARMUP_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
-    if relative_paths.is_empty() {
+    let total = items.len();
+    if total == 0 {
+        emit_warmup_update(&app, &root_display, 0, 0, 0, true);
         return;
     }
+
     let _ = thread::Builder::new()
         .name("cadris-thumbnail-warmup".into())
         .spawn(move || {
-            THUMBNAIL_POOL.install(|| {
-                relative_paths.par_iter().for_each(|relative_path| {
-                    if WARMUP_GENERATION.load(Ordering::Relaxed) != generation {
-                        return;
-                    }
-                    let _ = build_thumbnail(
-                        &root,
-                        relative_path,
-                        ThumbnailVariant::Grid,
-                        profile,
-                        false,
-                        Some(&db),
-                    );
-                });
+            let mut missing = Vec::new();
+            for (relative_path, size, modified_at) in items {
+                if WARMUP_GENERATION.load(Ordering::Relaxed) != generation {
+                    return;
+                }
+                if !has_cached_thumbnail(
+                    &root,
+                    &relative_path,
+                    size,
+                    modified_at,
+                    ThumbnailVariant::Grid,
+                    profile,
+                ) {
+                    missing.push(relative_path);
+                }
+            }
+
+            let already_cached = total.saturating_sub(missing.len());
+            if missing.is_empty() {
+                emit_warmup_update(&app, &root_display, total, total, 0, true);
+                return;
+            }
+
+            emit_warmup_update(&app, &root_display, already_cached, total, 0, false);
+
+            let cursor = AtomicUsize::new(0);
+            let completed = AtomicUsize::new(already_cached);
+            let generated = AtomicUsize::new(0);
+            let last_emitted = Mutex::new(Instant::now());
+            let worker_total = WARMUP_POOL.current_num_threads().max(1);
+
+            WARMUP_POOL.scope(|scope| {
+                for _ in 0..worker_total {
+                    let app = &app;
+                    let root = &root;
+                    let root_display = &root_display;
+                    let missing = &missing;
+                    let db = &db;
+                    let cursor = &cursor;
+                    let completed = &completed;
+                    let generated = &generated;
+                    let last_emitted = &last_emitted;
+                    scope.spawn(move |_| loop {
+                        if !wait_for_foreground_idle(generation) {
+                            break;
+                        }
+                        let index = cursor.fetch_add(1, Ordering::Relaxed);
+                        let Some(relative_path) = missing.get(index) else {
+                            break;
+                        };
+                        if let Ok(Some(_)) = build_thumbnail(
+                            root,
+                            relative_path,
+                            ThumbnailVariant::Grid,
+                            profile,
+                            false,
+                            Some(db),
+                        ) {
+                            generated.fetch_add(1, Ordering::Relaxed);
+                        }
+                        let done_count = completed.fetch_add(1, Ordering::Relaxed) + 1;
+                        let should_emit = done_count >= total
+                            || last_emitted
+                                .try_lock()
+                                .map(|mut timestamp| {
+                                    if timestamp.elapsed() >= Duration::from_millis(120) {
+                                        *timestamp = Instant::now();
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                })
+                                .unwrap_or(false);
+                        if should_emit && WARMUP_GENERATION.load(Ordering::Relaxed) == generation {
+                            emit_warmup_update(
+                                app,
+                                root_display,
+                                done_count.min(total),
+                                total,
+                                generated.load(Ordering::Relaxed),
+                                false,
+                            );
+                        }
+                    });
+                }
             });
+
+            if WARMUP_GENERATION.load(Ordering::Relaxed) == generation {
+                emit_warmup_update(
+                    &app,
+                    &root_display,
+                    total,
+                    total,
+                    generated.load(Ordering::Relaxed),
+                    true,
+                );
+            }
         });
 }
 
@@ -413,21 +548,10 @@ pub fn scan_library_worker(
     WARMUP_GENERATION.fetch_add(1, Ordering::SeqCst);
 
     let root_display = root.to_string_lossy().into_owned();
-    emit_scan_update(&app, &root_display, "正在尋找照片", 0, 0);
-    let files = collect_photos(&root)?;
-    let candidates = files
-        .into_iter()
-        .filter_map(|(path, relative_path)| {
-            let metadata = fs::metadata(&path).ok()?;
-            Some(ScanCandidate {
-                path,
-                relative_path,
-                size: metadata.len(),
-                modified_at: modified_at(&metadata),
-            })
-        })
-        .collect::<Vec<_>>();
-    emit_scan_update(&app, &root_display, "讀取照片資訊", 0, candidates.len());
+    emit_scan_update(&app, &root_display, "正在尋找照片", 0, 0, false);
+    let candidates = collect_photo_candidates(&root, |found| {
+        emit_scan_update(&app, &root_display, "正在尋找照片", found, 0, false);
+    })?;
 
     let (indexed, saved_decisions) = db.with_manifest(&root, |connection, _| {
         Ok((
@@ -435,6 +559,19 @@ pub fn scan_library_worker(
             read_decisions(connection)?,
         ))
     })?;
+    let is_first_open = indexed.is_empty() && !candidates.is_empty();
+    emit_scan_update(
+        &app,
+        &root_display,
+        if is_first_open {
+            "首次建立照片索引"
+        } else {
+            "讀取照片資訊"
+        },
+        0,
+        candidates.len(),
+        is_first_open,
+    );
 
     let current_paths = candidates
         .iter()
@@ -453,15 +590,24 @@ pub fn scan_library_worker(
         .collect::<HashSet<_>>();
 
     let cached_count = candidates.len().saturating_sub(refresh_paths.len());
-    emit_scan_update(
-        &app,
-        &root_display,
-        "載入既有照片",
-        cached_count,
-        candidates.len(),
-    );
+    if cached_count > 0 {
+        emit_scan_update(
+            &app,
+            &root_display,
+            "載入既有照片",
+            cached_count,
+            candidates.len(),
+            is_first_open,
+        );
+    }
 
     // Single-pass fingerprint + EXIF extraction for new/changed photos only.
+    let progress_step = (refresh_paths.len() / 40).clamp(1, 16);
+    let extract_phase = if is_first_open {
+        "首次建立照片索引"
+    } else {
+        "解析新增與變動照片"
+    };
     let completed = Arc::new(AtomicU64::new(cached_count as u64));
     let last_progress = Arc::new(AtomicU64::new(cached_count as u64));
     let changed_records = SCAN_POOL.install(|| {
@@ -473,20 +619,21 @@ pub fn scan_library_worker(
                 let processed = completed.fetch_add(1, Ordering::Relaxed) as usize + 1;
                 if processed == candidates.len()
                     || processed.saturating_sub(last_progress.load(Ordering::Relaxed) as usize)
-                        >= SCAN_PROGRESS_STEP
+                        >= progress_step
                 {
                     let previous =
                         last_progress.fetch_max(processed as u64, Ordering::Relaxed) as usize;
                     if processed > previous
-                        && (processed.saturating_sub(previous) >= SCAN_PROGRESS_STEP
+                        && (processed.saturating_sub(previous) >= progress_step
                             || processed == candidates.len())
                     {
                         emit_scan_update(
                             &app,
                             &root_display,
-                            "解析新增與變動照片",
+                            extract_phase,
                             processed,
                             candidates.len(),
+                            is_first_open,
                         );
                     }
                 }
@@ -535,18 +682,36 @@ pub fn scan_library_worker(
     }
     photos.sort_by_key(|photo| photo.name.to_lowercase());
 
+    if !refresh_paths.is_empty() || indexed.len() != photos.len() {
+        emit_scan_update(
+            &app,
+            &root_display,
+            "儲存圖庫索引",
+            photos.len(),
+            photos.len(),
+            is_first_open,
+        );
+    }
+
     db.with_manifest(&root, |connection, _| {
         index_photos(connection, &photos, &fingerprints, &indexed)
     })?;
 
-    emit_scan_update(&app, &root_display, "完成", photos.len(), photos.len());
+    emit_scan_update(
+        &app,
+        &root_display,
+        "完成",
+        photos.len(),
+        photos.len(),
+        is_first_open,
+    );
 
-    // Warm missing grid thumbnails lazily in the background without blocking library open.
-    let warmup_paths = photos
+    // Warm missing grid thumbnails in library order on a dedicated low-priority pool.
+    let warmup_items = photos
         .iter()
-        .map(|photo| photo.relative_path.clone())
+        .map(|photo| (photo.relative_path.clone(), photo.size, photo.modified_at))
         .collect::<Vec<_>>();
-    spawn_background_thumbnail_warmup(root, warmup_paths, profile, db);
+    spawn_background_thumbnail_warmup(app, root, root_display, warmup_items, profile, db);
 
     Ok(photos)
 }

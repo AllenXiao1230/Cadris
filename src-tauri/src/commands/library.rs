@@ -1,14 +1,17 @@
 use crate::{
     commands::run_blocking,
     core::{
+        ai::AiState,
         assistance::analyze_library_assistance,
         db::{search_index, DbState},
         protocol::{register_preview_source, PreviewState},
         scan::scan_library_worker,
-        thumbnails::{build_thumbnail, original_image_source, THUMBNAIL_POOL},
+        thumbnails::{
+            build_thumbnail, original_image_source, ForegroundThumbnailGuard, THUMBNAIL_POOL,
+        },
         watcher::{start_watching, LibraryWatchState},
     },
-    models::{AssistanceResult, Photo, PreviewSource, ThumbnailVariant},
+    models::{AiModelStatus, AssistanceResult, Photo, PreviewSource, ThumbnailVariant},
 };
 use std::path::{Path, PathBuf};
 use tauri::State;
@@ -33,6 +36,7 @@ pub async fn thumbnail_for(
             .filter(|value| matches!(*value, "speed" | "balanced" | "quality"))
             .unwrap_or("balanced");
         THUMBNAIL_POOL.install(|| {
+            let _foreground_guard = ForegroundThumbnailGuard::enter();
             if matches!(variant, ThumbnailVariant::Original) {
                 if let Some(source) = original_image_source(&root, &relative_path)? {
                     return register_preview_source(&preview_state, source).map(Some);
@@ -115,8 +119,40 @@ pub fn watch_library(
 
 #[tauri::command]
 pub async fn analyze_assistance(
+    app: tauri::AppHandle,
+    ai_state: State<'_, AiState>,
     root: String,
     relative_paths: Vec<String>,
 ) -> Result<Vec<AssistanceResult>, String> {
-    run_blocking(move || analyze_library_assistance(Path::new(&root), relative_paths)).await
+    let ai_state = ai_state.inner().clone();
+    run_blocking(move || {
+        analyze_library_assistance(
+            Path::new(&root),
+            relative_paths,
+            Some(&ai_state),
+            Some(&app),
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn ai_model_status(ai_state: State<'_, AiState>) -> Result<AiModelStatus, String> {
+    let ai_state = ai_state.inner().clone();
+    run_blocking(move || Ok(ai_state.status())).await
+}
+
+#[tauri::command]
+pub async fn download_ai_models(
+    app: tauri::AppHandle,
+    ai_state: State<'_, AiState>,
+) -> Result<AiModelStatus, String> {
+    let ai_state = ai_state.inner().clone();
+    run_blocking(move || ai_state.download_models(&app)).await
+}
+
+#[tauri::command]
+pub async fn delete_ai_models(ai_state: State<'_, AiState>) -> Result<AiModelStatus, String> {
+    let ai_state = ai_state.inner().clone();
+    run_blocking(move || ai_state.delete_models()).await
 }
