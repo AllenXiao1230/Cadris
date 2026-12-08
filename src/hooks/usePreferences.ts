@@ -8,11 +8,12 @@ import {
   loadPreloadCount,
   loadPreviewProfile,
   loadRawCacheOnly,
+  loadRecentLibraries,
   loadShortcuts,
   loadTheme,
 } from "../lib/preferences";
 import { clearThumbnailCache } from "../lib/thumbnailCache";
-import type { GridMode, PreviewProfile, ShortcutMap, Theme } from "../types/photo";
+import type { GridMode, PreviewProfile, RecentLibrary, ShortcutMap, Theme } from "../types/photo";
 
 function writeStorage(key: string, value: string) {
   try {
@@ -32,6 +33,10 @@ export function usePreferences() {
   const [previewProfile, setPreviewProfile] = useState<PreviewProfile>(loadPreviewProfile);
   const [preloadCount, setPreloadCount] = useState(loadPreloadCount);
   const [rawCacheOnly, setRawCacheOnly] = useState(loadRawCacheOnly);
+  const [recentLibraries, setRecentLibraries] = useState<RecentLibrary[]>(loadRecentLibraries);
+  const [filmstripOpen, setFilmstripOpen] = useState<boolean>(() =>
+    typeof window !== "undefined" ? window.innerWidth > 760 : true,
+  );
   const [showReviewHint, setShowReviewHint] = useState(() => {
     try {
       return window.localStorage.getItem("cadris.review-hint-dismissed") !== "1";
@@ -49,6 +54,25 @@ export function usePreferences() {
   useEffect(() => { writeStorage("cadris.auto-advance", String(autoAdvance)); }, [autoAdvance]);
   useEffect(() => { writeStorage("cadris.grid-size", String(gridSize)); }, [gridSize]);
   useEffect(() => { writeStorage("cadris.grid-mode", gridMode); }, [gridMode]);
+
+  useEffect(() => { writeStorage("cadris.recent-libraries", JSON.stringify(recentLibraries)); }, [recentLibraries]);
+
+  const rememberRecentLibrary = useCallback((path: string, totalCount: number, reviewedCount: number) => {
+    if (!path) return;
+    const name = path.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || path;
+    setRecentLibraries((current) => {
+      const next: RecentLibrary = { path, name, totalCount, reviewedCount, lastOpenedAt: Date.now() };
+      return [next, ...current.filter((entry) => entry.path !== path)].slice(0, 10);
+    });
+  }, []);
+
+  const removeRecentLibrary = useCallback((path: string) => {
+    setRecentLibraries((current) => current.filter((entry) => entry.path !== path));
+  }, []);
+
+  const toggleFilmstrip = useCallback(() => {
+    setFilmstripOpen((open) => !open);
+  }, []);
 
   const dismissReviewHint = useCallback(() => {
     setShowReviewHint(false);
@@ -79,6 +103,12 @@ export function usePreferences() {
     setPreloadCount,
     rawCacheOnly,
     setRawCacheOnly,
+    recentLibraries,
+    rememberRecentLibrary,
+    removeRecentLibrary,
+    filmstripOpen,
+    setFilmstripOpen,
+    toggleFilmstrip,
     showReviewHint,
     dismissReviewHint,
   };

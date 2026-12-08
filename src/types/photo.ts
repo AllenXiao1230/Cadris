@@ -16,6 +16,7 @@ export type ShortcutAction =
   | "previous"
   | "next"
   | "toggle-view"
+  | "toggle-filmstrip"
   | "grid"
   | "compare-toggle"
   | "zoom-out"
@@ -69,7 +70,22 @@ export type LastAction = {
   after: Decision | number;
 };
 
-export type LibraryItem = { key: string; kind: "photo" | "pair"; primary: Photo; photos: Photo[] };
+export type LibraryItem = {
+  key: string;
+  kind: "photo" | "pair";
+  primary: Photo;
+  photos: Photo[];
+  stackGroupId?: string;
+  stackCount?: number;
+  stackMembers?: Photo[];
+};
+export type RecentLibrary = {
+  path: string;
+  name: string;
+  totalCount: number;
+  reviewedCount: number;
+  lastOpenedAt: number;
+};
 export type GalleryItem = { item: LibraryItem; index: number; ratio: number; width: number };
 export type GalleryRow = { items: GalleryItem[]; height: number; top: number };
 export type BurstGroup = { id: string; photos: Photo[] };
@@ -146,6 +162,7 @@ export type DecisionMigrationConflict = {
 export type ReviewSession = {
   id: string;
   activePath?: string;
+  activeFilter?: "all" | Decision;
   reviewedCount: number;
   totalCount: number;
   pausedAt?: number;

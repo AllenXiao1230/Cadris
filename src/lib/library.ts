@@ -1,4 +1,5 @@
 import type {
+  AssistanceResult,
   BurstGroup,
   GalleryRow,
   GridMode,
@@ -113,6 +114,79 @@ export function buildBurstGroups(items: LibraryItem[], gapMs = 1500): BurstGroup
     finish();
   });
   return groups;
+}
+
+/**
+ * Collapses each non-expanded burst group into a single cover LibraryItem (manual best > AI recommendedBest >
+ * highest AI qualityScore > first frame). The collapsed item preserves only the cover's `photos` array so
+ * Keep/Reject/Rating actions on a collapsed stack affect ONLY the cover frame (Decision #2).
+ */
+export function collapseBurstItems(
+  items: LibraryItem[],
+  burstGroups: BurstGroup[],
+  burstBestFrames: Map<string, string>,
+  assistanceByPath: Map<string, AssistanceResult>,
+  expandedBursts: Set<string>,
+): LibraryItem[] {
+  if (!burstGroups.length) return items;
+  const groupByPath = new Map<string, BurstGroup>();
+  for (const group of burstGroups) {
+    if (expandedBursts.has(group.id)) continue;
+    for (const photo of group.photos) {
+      groupByPath.set(photo.relativePath, group);
+    }
+  }
+  if (!groupByPath.size) return items;
+
+  const itemsByGroup = new Map<string, LibraryItem[]>();
+  for (const item of items) {
+    const group = groupByPath.get(item.primary.relativePath);
+    if (!group) continue;
+    const list = itemsByGroup.get(group.id);
+    if (list) list.push(item);
+    else itemsByGroup.set(group.id, [item]);
+  }
+
+  const coverByGroup = new Map<string, LibraryItem>();
+  itemsByGroup.forEach((members, groupId) => {
+    const manualBest = burstBestFrames.get(groupId);
+    let cover = manualBest ? members.find((item) => item.primary.relativePath === manualBest) : undefined;
+    if (!cover) {
+      cover = members.find((item) => assistanceByPath.get(item.primary.relativePath)?.recommendedBest);
+    }
+    if (!cover) {
+      let bestScore = -1;
+      for (const member of members) {
+        const score = assistanceByPath.get(member.primary.relativePath)?.qualityScore ?? -1;
+        if (score > bestScore) {
+          bestScore = score;
+          cover = member;
+        }
+      }
+    }
+    coverByGroup.set(groupId, cover ?? members[0]);
+  });
+
+  const emittedGroups = new Set<string>();
+  const collapsed: LibraryItem[] = [];
+  for (const item of items) {
+    const group = groupByPath.get(item.primary.relativePath);
+    if (!group) {
+      collapsed.push(item);
+      continue;
+    }
+    if (emittedGroups.has(group.id)) continue;
+    emittedGroups.add(group.id);
+    const cover = coverByGroup.get(group.id) ?? item;
+    const members = itemsByGroup.get(group.id) ?? [cover];
+    collapsed.push({
+      ...cover,
+      stackGroupId: group.id,
+      stackCount: members.length,
+      stackMembers: members.map((member) => member.primary),
+    });
+  }
+  return collapsed;
 }
 
 export function selectionForItem(

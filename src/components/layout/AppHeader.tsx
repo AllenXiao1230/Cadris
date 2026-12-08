@@ -1,3 +1,4 @@
+import { isMacPlatform } from "../../lib/format";
 import { GLASS_CONTROL_GROUP_OPTICS } from "../../lib/glassOptics";
 import { Icon } from "../common/Icon";
 import { GlassLayer } from "../liquid-glass/glass-layer";
@@ -8,6 +9,7 @@ type AppHeaderProps = {
   externalChanges: number;
   onChooseFolder: () => void;
   onRefreshLibrary: () => void;
+  onOpenCommandPalette: () => void;
   onOpenSettings: () => void;
 };
 
@@ -17,9 +19,11 @@ export function AppHeader({
   externalChanges,
   onChooseFolder,
   onRefreshLibrary,
+  onOpenCommandPalette,
   onOpenSettings,
 }: AppHeaderProps) {
   const folderName = root ? root.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || root : "未開啟圖庫";
+  const paletteShortcut = isMacPlatform() ? "⌘K" : "Ctrl+K";
   return (
     <header>
       <div className="brand">
@@ -53,17 +57,31 @@ export function AppHeader({
           <span>{externalChanges}</span>
         </button>
       )}
-      <button
-        type="button"
-        data-glass-host=""
-        className="settings-button icon-button"
-        onClick={onOpenSettings}
-        aria-label="設定"
-        title="設定"
-      >
-        <GlassLayer material="clear" blur={2} tint={0.5} pull optics={GLASS_CONTROL_GROUP_OPTICS} />
-        <Icon name="settings" />
-      </button>
+      <div className="header-actions">
+        <button
+          type="button"
+          data-glass-host=""
+          className="command-trigger"
+          onClick={onOpenCommandPalette}
+          aria-label={`命令面板（${paletteShortcut}）`}
+          title={`命令面板 (${paletteShortcut})`}
+        >
+          <GlassLayer material="clear" blur={2} tint={0.5} pull optics={GLASS_CONTROL_GROUP_OPTICS} />
+          <span>指令</span>
+          <kbd>{paletteShortcut}</kbd>
+        </button>
+        <button
+          type="button"
+          data-glass-host=""
+          className="settings-button icon-button"
+          onClick={onOpenSettings}
+          aria-label="設定"
+          title="設定"
+        >
+          <GlassLayer material="clear" blur={2} tint={0.5} pull optics={GLASS_CONTROL_GROUP_OPTICS} />
+          <Icon name="settings" />
+        </button>
+      </div>
     </header>
   );
 }

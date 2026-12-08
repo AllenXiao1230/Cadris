@@ -120,6 +120,7 @@ pub struct ReviewSession {
     pub updated_at: i64,
     pub paused_at: Option<i64>,
     pub active_path: Option<String>,
+    pub active_filter: Option<String>,
     pub reviewed_count: usize,
     pub total_count: usize,
 }

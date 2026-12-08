@@ -11,6 +11,10 @@ type UsePhotoKeyboardOptions = {
   setShortcutStatus: Dispatch<SetStateAction<string>>;
   settings: boolean;
   onCloseSettings: () => void;
+  commandPaletteOpen: boolean;
+  onToggleCommandPalette: () => void;
+  onToggleFilmstrip: () => void;
+  onExpandActiveBurst: () => boolean;
   selection: string[];
   setSelection: Dispatch<SetStateAction<string[]>>;
   setSelectionAnchor: Dispatch<SetStateAction<number | null>>;
@@ -41,6 +45,12 @@ export function usePhotoKeyboard(initialOptions: UsePhotoKeyboardOptions) {
     const key = (event: KeyboardEvent) => {
       if (event.isComposing || event.key === "Process") return;
       const options = optionsRef.current;
+      if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        options.onToggleCommandPalette();
+        return;
+      }
+      if (options.commandPaletteOpen) return;
       const target = event.target;
       if (options.editingShortcut) {
         event.preventDefault();
@@ -107,6 +117,17 @@ export function usePhotoKeyboard(initialOptions: UsePhotoKeyboardOptions) {
       if (pressed === options.shortcuts.next) { event.preventDefault(); options.move(1); options.notify(`${shortcutLabel(pressed)}　下一張`); return; }
       if (options.view === "grid" && pressed === "ArrowUp") { event.preventDefault(); options.moveVertical(-1); return; }
       if (options.view === "grid" && pressed === "ArrowDown") { event.preventDefault(); options.moveVertical(1); return; }
+      if (options.view === "grid" && pressed === "Enter") {
+        if (options.onExpandActiveBurst()) {
+          event.preventDefault();
+          return;
+        }
+      }
+      if (pressed === options.shortcuts["toggle-filmstrip"] && options.view === "loupe") {
+        event.preventDefault();
+        options.onToggleFilmstrip();
+        return;
+      }
       if (pressed === options.shortcuts["toggle-view"]) {
         event.preventDefault();
         if (options.view === "grid" && options.hasCurrent) { options.setView("loupe"); options.notify(`${shortcutLabel(pressed)}　單張檢視`); }

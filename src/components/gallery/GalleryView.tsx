@@ -38,6 +38,7 @@ type GalleryViewProps = {
   onFocusPhoto: (index: number) => void;
   onSelectPhoto: (index: number, event: MouseEvent<HTMLButtonElement>) => void;
   onOpenLoupe: () => void;
+  onExpandBurst?: (groupId: string) => void;
   onScroll: (event: UIEvent<HTMLElement>) => void;
   onRememberRatio: (relativePath: string, image: HTMLImageElement) => void;
 };
@@ -59,6 +60,7 @@ type CardProps = {
   onFocusPhoto: (index: number) => void;
   onSelectPhoto: (index: number, event: MouseEvent<HTMLButtonElement>) => void;
   onOpenLoupe: () => void;
+  onExpandBurst?: (groupId: string) => void;
   onRememberRatio: (relativePath: string, image: HTMLImageElement) => void;
 };
 
@@ -79,11 +81,12 @@ const Card = memo(function Card({
   onFocusPhoto,
   onSelectPhoto,
   onOpenLoupe,
+  onExpandBurst,
   onRememberRatio,
 }: CardProps) {
   const photo = item.primary;
-  const className = `${square ? "card square-card" : "photo-card"} ${photo.decision}${isActive ? " selected" : ""}${isSelected ? " multi-selected" : ""}${isCompared ? " compare-selected" : ""}`;
-  const label = `${photo.name}，${labels[photo.decision]}，${ratingLabel(photo.rating)}${item.kind === "pair" ? "，RAW 與 JPEG 配對" : ""}${burst ? `，連拍 ${burst.position + 1} / ${burst.total}` : ""}${assistance?.recommendedBest ? `，AI 推薦最佳（${assistance.qualityScore} 分）` : ""}${assistance?.blurHint ? "，疑似模糊" : ""}${isSelected ? "，已選取" : ""}${isCompared ? "，已加入比較" : ""}${isActive ? "，目前照片" : ""}`;
+  const className = `${square ? "card square-card" : "photo-card"} ${photo.decision}${isActive ? " selected" : ""}${isSelected ? " multi-selected" : ""}${isCompared ? " compare-selected" : ""}${item.stackCount ? " burst-stacked" : ""}`;
+  const label = `${photo.name}，${labels[photo.decision]}，${ratingLabel(photo.rating)}${item.kind === "pair" ? "，RAW 與 JPEG 配對" : ""}${item.stackCount ? `，已折疊連拍共 ${item.stackCount} 張` : burst ? `，連拍 ${burst.position + 1} / ${burst.total}` : ""}${assistance?.recommendedBest ? `，AI 推薦最佳（${assistance.qualityScore} 分）` : ""}${assistance?.blurHint ? "，疑似模糊" : ""}${isSelected ? "，已選取" : ""}${isCompared ? "，已加入比較" : ""}${isActive ? "，目前照片" : ""}`;
 
   return (
     <button
@@ -110,7 +113,20 @@ const Card = memo(function Card({
         onLoad={(event) => onRememberRatio(photo.relativePath, event.currentTarget)}
       />
       {item.kind === "pair" && <span className="group-badge">RAW + JPEG · {item.photos.length}</span>}
-      {burst && <span className="burst-badge">連拍 {burst.position + 1} / {burst.total}</span>}
+      {item.stackGroupId && item.stackCount ? (
+        <span
+          className="stack-badge"
+          title="點此或按 Enter 展開此連拍組"
+          onClick={(event) => {
+            event.stopPropagation();
+            onExpandBurst?.(item.stackGroupId!);
+          }}
+        >
+          連拍 ×{item.stackCount}
+        </span>
+      ) : (
+        burst && <span className="burst-badge">連拍 {burst.position + 1} / {burst.total}</span>
+      )}
       {isBurstBest && <span className="best-badge">最佳</span>}
       {!isBurstBest && assistance?.recommendedBest && (
         <span className="ai-best-badge" title={assistance.summary ?? `AI 品質 ${assistance.qualityScore}`}>
@@ -167,6 +183,7 @@ export function GalleryView(props: GalleryViewProps) {
     onFocusPhoto: props.onFocusPhoto,
     onSelectPhoto: props.onSelectPhoto,
     onOpenLoupe: props.onOpenLoupe,
+    onExpandBurst: props.onExpandBurst,
     onRememberRatio: props.onRememberRatio,
   };
 

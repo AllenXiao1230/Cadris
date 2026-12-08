@@ -47,6 +47,7 @@ pub fn run() {
             commands::library::ai_model_status,
             commands::library::download_ai_models,
             commands::library::delete_ai_models,
+            commands::library::resolve_library_folder,
             commands::decisions::save_decisions_batch,
             commands::decisions::save_ratings_batch,
             commands::decisions::decision_history,

@@ -51,10 +51,13 @@ export const tauriApi = {
     root: string;
     id: string | null;
     activePath: string | null;
+    activeFilter?: "all" | Decision | null;
     reviewedCount: number;
     totalCount: number;
     paused: boolean;
   }) => invoke<ReviewSession>("update_review_session", params),
+  resolveLibraryFolder: (path: string) =>
+    invoke<string>("resolve_library_folder", { path }),
   createReviewSnapshot: (root: string, label: string) =>
     invoke<string>("create_review_snapshot", { root, label }),
   reviewSnapshots: (root: string) =>

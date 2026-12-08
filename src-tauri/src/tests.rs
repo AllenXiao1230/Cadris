@@ -996,6 +996,7 @@ fn paused_review_session_stays_latest_over_older_unpaused_session() {
         &directory,
         Some("session-old".into()),
         Some("one.jpg".into()),
+        Some("all".into()),
         1,
         10,
         false,
@@ -1008,19 +1009,43 @@ fn paused_review_session_stays_latest_over_older_unpaused_session() {
         &directory,
         Some("session-new".into()),
         Some("two.jpg".into()),
+        Some("unreviewed".into()),
         4,
         10,
         true,
     )
     .unwrap();
     assert_eq!(second.id, "session-new");
+    assert_eq!(second.active_filter.as_deref(), Some("unreviewed"));
     assert!(second.paused_at.is_some());
 
     let resumed = resume_review_session_impl(&db, &directory)
         .unwrap()
         .unwrap();
     assert_eq!(resumed.id, "session-new");
+    assert_eq!(resumed.active_filter.as_deref(), Some("unreviewed"));
     assert!(resumed.paused_at.is_some());
+    fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
+fn resolve_library_folder_accepts_directory_or_contained_photo() {
+    use crate::commands::library::resolve_library_folder_impl;
+    let directory = test_directory("resolve-drop-folder");
+    let _ = fs::remove_dir_all(&directory);
+    fs::create_dir_all(&directory).unwrap();
+    let photo = directory.join("shot.jpg");
+    fs::write(&photo, b"jpeg").unwrap();
+
+    assert_eq!(
+        resolve_library_folder_impl(&directory).unwrap(),
+        directory.to_string_lossy()
+    );
+    assert_eq!(
+        resolve_library_folder_impl(&photo).unwrap(),
+        directory.to_string_lossy()
+    );
+    assert!(resolve_library_folder_impl(&directory.join("missing")).is_err());
     fs::remove_dir_all(&directory).unwrap();
 }
 

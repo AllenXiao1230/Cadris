@@ -32,9 +32,9 @@ Cadris/
 │   └── components/
 │       ├── liquid-glass/              # WebGL2 液態玻璃引擎（源自 bilalgursen/liquid-glass：engine、dom-snapshot、GlassLayer、GlassLens）
 │       ├── common/                    # 跨檢視共用元件（CachedPhotoImage、ErrorBoundary、Icon）
-│       ├── layout/                    # 殼層版面元件（Header、Toolbar、BottomDock、Empty、Progress、Banner）
+│       ├── layout/                    # 殼層版面元件（Header、Toolbar、BottomDock、Empty、Progress、Banner、CommandPalette、ResumeSessionBanner）
 │       ├── gallery/                   # 虛擬化圖庫與進階篩選（GalleryView、AdvancedFilters）
-│       ├── review/                    # 單張與多張比較檢視（LoupeView、CompareView）
+│       ├── review/                    # 單張、底片帶與多張比較檢視（LoupeView、LoupeFilmstrip、CompareView）
 │       └── settings/                  # 設定頁面（SettingsPage）
 ├── src-tauri/                         # Rust + Tauri 2 桌面核心
 │   ├── capabilities/default.json      # 主視窗權限設定
@@ -93,6 +93,7 @@ Cadris 採「前端管理檢視與互動狀態、Rust 負責檔案系統與持�
 | 模組 | 命令 | 說明 |
 |---|---|---|
 | `commands::library` | `scan_library` | 遞迴掃描圖庫、重用未變更索引、遷移唯一重命名決定並回傳 `Photo[]` |
+| `commands::library` | `resolve_library_folder` | 解析拖放進入視窗的資料夾或單張照片，回傳所屬圖庫根目錄 |
 | `commands::library` | `search_library` | 使用 SQLite FTS 索引搜尋檔名、相機、鏡頭等中繼資料 |
 | `commands::library` | `thumbnail_for` | 取得或生成 `grid` / `detail` / `original` 預覽並註冊 `cadris-photo` URL |
 | `commands::library` | `watch_library` | 啟動目前圖庫資料夾的外部檔案變更監看 |
@@ -143,7 +144,7 @@ Cadris 採「前端管理檢視與互動狀態、Rust 負責檔案系統與持�
 
 ## 資料庫與圖庫安全性
 
-- 每個照片資料夾內的 `.cadris/manifest.sqlite` 使用 SQLite WAL 模式（目前 schema 版本為 8），保存照片索引、全文搜尋表、旗標與星等、決策歷程、工作階段、快照、連拍最佳照片、路徑遷移衝突、預覽失敗紀錄與原生同步佇列。
+- 每個照片資料夾內的 `.cadris/manifest.sqlite` 使用 SQLite WAL 模式（目前 schema 版本為 9），保存照片索引、全文搜尋表、旗標與星等、決策歷程、工作階段（含上次篩選條件 `active_filter`）、快照、連拍最佳照片、路徑遷移衝突、預覽失敗紀錄與原生同步佇列。
 - **非破壞性保證**：核心流程永不移動、重新命名或刪除原始照片檔案；清除快取只會移除 `.cadris/thumbnails/`，不會動到 `manifest.sqlite` 或原始照片。
 - **macOS Finder 標籤同步**：透過 `xattr` 讀寫 `com.apple.metadata:_kMDItemUserTags`（binary plist），只管理 `Cadris: Keep` 與 `Cadris: Reject` 兩個標籤並完整保留其他既有標籤。失敗項目留在 `native_sync_queue` 供重試或修復。
 

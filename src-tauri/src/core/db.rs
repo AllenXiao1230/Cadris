@@ -11,7 +11,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-const MANIFEST_SCHEMA_VERSION: u32 = 8;
+const MANIFEST_SCHEMA_VERSION: u32 = 9;
 static BATCH_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 struct CachedManifest {
@@ -176,6 +176,7 @@ pub fn open_manifest(root: &Path) -> Result<Connection, String> {
                     updated_at INTEGER NOT NULL,
                     paused_at INTEGER,
                     active_path TEXT,
+                    active_filter TEXT,
                     reviewed_count INTEGER NOT NULL DEFAULT 0,
                     total_count INTEGER NOT NULL DEFAULT 0
                 );
@@ -247,11 +248,39 @@ pub fn open_manifest(root: &Path) -> Result<Connection, String> {
             add_manifest_column(&connection, "aperture", "TEXT")?;
             add_manifest_column(&connection, "iso", "TEXT")?;
         }
+        if current_version < 9 {
+            add_table_column(&connection, "review_sessions", "active_filter", "TEXT")?;
+        }
         connection
             .execute_batch(&format!("PRAGMA user_version = {MANIFEST_SCHEMA_VERSION};"))
             .map_err(|error| format!("無法升級 Cadris 圖庫資料：{error}"))?;
     }
     Ok(connection)
+}
+
+fn add_table_column(
+    connection: &Connection,
+    table: &str,
+    column: &str,
+    definition: &str,
+) -> Result<(), String> {
+    let mut statement = connection
+        .prepare(&format!("PRAGMA table_info({table})"))
+        .map_err(|error| format!("無法檢查圖庫資料欄位：{error}"))?;
+    let exists = statement
+        .query_map([], |row| row.get::<_, String>(1))
+        .map_err(|error| format!("無法檢查圖庫資料欄位：{error}"))?
+        .filter_map(Result::ok)
+        .any(|name| name == column);
+    if !exists {
+        connection
+            .execute(
+                &format!("ALTER TABLE {table} ADD COLUMN {column} {definition}"),
+                [],
+            )
+            .map_err(|error| format!("無法新增圖庫資料欄位：{error}"))?;
+    }
+    Ok(())
 }
 
 fn add_manifest_column(

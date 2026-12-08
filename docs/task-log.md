@@ -6,6 +6,15 @@
 
 ## 2026-12-09
 
+### 任務 8：Milestone 1（`v0.4.0-M1` — 審片流暢度與操作手感大升級）
+- **狀態**：已完成（所有驗證通過，待提交或續做 Milestone 2）
+- **主要變更**：
+  - **非阻塞續接審片橫幅＋最近圖庫＋拖放開啟**：SQLite manifest schema 升級至第 9 版（`review_sessions.active_filter`）；開啟曾審過的資料夾一律從第 1 張啟動並顯示非阻塞 `ResumeSessionBanner` 詢問是否跳回上次位置與篩選；新增 `recentLibraries`（`localStorage` 最多 10 筆）於 `EmptyLibraryState`（有紀錄時才顯示）與命令面板；新增 `resolve_library_folder` IPC 與 Tauri `onDragDropEvent` 支援拖放資料夾或單張照片直開所屬圖庫。
+  - **單張底部底片帶（`LoupeFilmstrip` + `F` 快捷鍵）**：桌面端（`> 760px`）預設展開（76px 高、窗口化 ±24 縮圖、顯示保留／淘汰／星等／AI 最佳標記），手機端（`<= 760px`）預設收合，支援 `F` 鍵與 `.loupe-controls`「底片帶」按鈕切換，並加入可自訂快捷鍵 `toggle-filmstrip`。
+  - **連拍自動堆疊摺疊＋並排比較「保留此張」一鍵勝出**：`LibraryToolbar` 新增「連拍堆疊」切換，`collapseBurstItems` 依「手動最佳 > AI 最佳 > 最高分 > 首張」挑選封面，摺疊狀態下按 `Z/X/U/0–5` 僅套用於封面（或封面 RAW+JPEG 配對），點擊 `連拍 ×N` 或按 `Enter` 原地展開；`CompareView` 新增「保留此張」，單次寫入勝出保留與其餘淘汰並推入單筆可復原歷史（一次 `⌘Z`/`Ctrl+Z` 全部還原）。
+  - **液態玻璃命令面板（`CommandPalette` + `⌘K`/`Ctrl+K`）**：全域 `⌘K`/`Ctrl+K` 與標頭「指令」膠囊開啟，提供操作、篩選、智慧集合、7 套主題與最近圖庫的即時搜尋與完整鍵盤導覽。
+- **驗證結果**：`cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、Rust `29/29`、主題對比 56 組、Vitest `21/21`（含 `collapseBurstItems` 與 `CommandPalette` 測試）、`tsc`、`vite build`、`impeccable detect`（0 缺陷）、Playwright Chrome E2E `29/29`（含 4 項 M1 新增 E2E 測試）全數通過。
+
 ### 任務 7：Release 0（`v0.3.5` 基線收斂、推送與 macOS 重新封裝）
 - **狀態**：已完成
 - **主要變更**：

@@ -11,9 +11,9 @@ test.beforeEach(async ({ page }) => {
     let callbackId = 0;
     const callbacks = new Map<number, (event: { event: string; payload: unknown }) => void>();
     const eventListeners = new Map<string, number[]>();
-    const state = { failDecisionSave: false, scanDelay: false, thumbnailFails: false, originalPreviewDelay: false, fullSizeOriginalPreview: false, thumbnailVariants: [] as string[], decisionWrites: [] as string[][], ratingWrites: [] as { paths: string[]; rating: number }[], sessionWrites: [] as boolean[] };
+    const state = { failDecisionSave: false, scanDelay: false, thumbnailFails: false, originalPreviewDelay: false, fullSizeOriginalPreview: false, savedSession: null as unknown, thumbnailVariants: [] as string[], decisionWrites: [] as string[][], ratingWrites: [] as { paths: string[]; rating: number }[], sessionWrites: [] as boolean[] };
     const testHost = window as unknown as {
-      __CADRIS_TEST__: { failDecisionSave: boolean; scanDelay: boolean; thumbnailFails: boolean; originalPreviewDelay: boolean; fullSizeOriginalPreview: boolean; thumbnailVariants: string[]; decisionWrites: string[][]; ratingWrites: { paths: string[]; rating: number }[]; sessionWrites: boolean[]; emit: (event: string, payload: unknown) => void };
+      __CADRIS_TEST__: { failDecisionSave: boolean; scanDelay: boolean; thumbnailFails: boolean; originalPreviewDelay: boolean; fullSizeOriginalPreview: boolean; savedSession: unknown; thumbnailVariants: string[]; decisionWrites: string[][]; ratingWrites: { paths: string[]; rating: number }[]; sessionWrites: boolean[]; emit: (event: string, payload: unknown) => void };
       __TAURI_INTERNALS__: { invoke: (command: string, args?: { root?: string; variant?: string; event?: string; handler?: number; relativePaths?: string[]; rating?: number; paused?: boolean }) => Promise<unknown>; transformCallback: (callback: (event: { event: string; payload: unknown }) => void) => number; unregisterCallback: () => void };
       __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener: () => void };
     };
@@ -28,6 +28,8 @@ test.beforeEach(async ({ page }) => {
       set originalPreviewDelay(value: boolean) { state.originalPreviewDelay = value; },
       get fullSizeOriginalPreview() { return state.fullSizeOriginalPreview; },
       set fullSizeOriginalPreview(value: boolean) { state.fullSizeOriginalPreview = value; },
+      get savedSession() { return state.savedSession; },
+      set savedSession(value: unknown) { state.savedSession = value; },
       get thumbnailVariants() { return state.thumbnailVariants; },
       get decisionWrites() { return state.decisionWrites; },
       get ratingWrites() { return state.ratingWrites; },
@@ -55,7 +57,7 @@ test.beforeEach(async ({ page }) => {
         if (command === "native_sync_status") return { available: true, pending: 0, issues: [] };
         if (command === "ai_model_status") return { accelerator: "CoreML", modelsDir: "/models", allInstalled: false, models: [{ id: "nima-aesthetic", name: "NIMA 美學品質模型", description: "美學評估", sizeBytes: 12867270, installed: false }, { id: "ultraface-320", name: "UltraFace 人像對焦模型", description: "人像對焦", sizeBytes: 1270727, installed: false }] };
         if (command === "analyze_assistance") return [{ relativePath: "one.JPG", blurHint: false, sharpnessScore: 88, aestheticScore: 76, qualityScore: 84, faceCount: 1, recommendedBest: true, summary: "同組最佳 · 人像對焦清晰", engine: "onnx-coreml" }, { relativePath: "two.RAF", blurHint: true, sharpnessScore: 18, aestheticScore: 42, qualityScore: 26, faceCount: 0, recommendedBest: false, summary: "疑似失焦或手震", engine: "onnx-coreml" }, { relativePath: "three.JPG", blurHint: false, sharpnessScore: 72, aestheticScore: 65, qualityScore: 70, faceCount: 0, recommendedBest: false, engine: "onnx-coreml" }];
-        if (command === "resume_review_session") return null;
+        if (command === "resume_review_session") return state.savedSession;
         if (command === "burst_best_frames" || command === "decision_history" || command === "review_snapshots" || command === "decision_migration_conflicts") return [];
         if (command === "update_review_session") { state.sessionWrites.push(Boolean(args?.paused)); return { id: "session", reviewedCount: 0, totalCount: photos.length, pausedAt: args?.paused ? 1 : undefined }; }
         if (command === "save_ratings_batch") { state.ratingWrites.push({ paths: args?.relativePaths ?? [], rating: args?.rating ?? 0 }); return undefined; }
@@ -411,4 +413,67 @@ test("shows non-blocking first-open thumbnail progress and hides it when complet
       });
   });
   await expect(bar).toHaveCount(0);
+});
+
+test("opens command palette via keyboard shortcut and switches theme", async ({ page }) => {
+  await page.goto("/");
+  await page.keyboard.press("Control+k");
+  const dialog = page.getByRole("dialog", { name: "命令面板" });
+  await expect(dialog).toBeVisible();
+  await page.getByRole("textbox", { name: "搜尋指令" }).fill("深海");
+  await page.keyboard.press("Enter");
+  await expect(dialog).toHaveCount(0);
+  await expect(page.locator("main.app")).toHaveAttribute("data-theme", "ocean");
+});
+
+test("shows loupe filmstrip on desktop, navigates photos, and toggles with F", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "開啟照片資料夾" }).click();
+  await page.getByRole("option", { name: /one\.JPG/ }).dblclick();
+  const filmstrip = page.getByRole("region", { name: "單張底部底片帶" });
+  await expect(filmstrip).toBeVisible();
+  await filmstrip.getByRole("option", { name: /three\.JPG/ }).click();
+  await expect(page.getByRole("heading", { name: "three.JPG" })).toBeVisible();
+  await page.locator(".stage").focus();
+  await page.keyboard.press("f");
+  await expect(filmstrip).toHaveCount(0);
+  await page.keyboard.press("f");
+  await expect(filmstrip).toBeVisible();
+});
+
+test("picks a winner in compare view and restores both decisions with one undo", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "開啟照片資料夾" }).click();
+  await page.keyboard.press("C");
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("C");
+  await page.locator(".comparison-open-button").click();
+  await page.locator(".compare-pick-winner").first().click();
+  await expect(page.locator(".compare-pane footer").nth(0)).toContainText("保留");
+  await expect(page.locator(".compare-pane footer").nth(1)).toContainText("淘汰");
+  await page.getByRole("button", { name: /復原/ }).click();
+  await expect(page.locator(".compare-pane footer").nth(0)).toContainText("未審");
+  await expect(page.locator(".compare-pane footer").nth(1)).toContainText("未審");
+});
+
+test("offers a non-blocking resume banner while starting at the first photo", async ({ page }) => {
+  await page.addInitScript(() => {
+    (window as unknown as { __CADRIS_TEST__: { savedSession: unknown } }).__CADRIS_TEST__.savedSession = {
+      id: "sess-1",
+      activePath: "three.JPG",
+      activeFilter: "all",
+      reviewedCount: 1,
+      totalCount: 3,
+      updatedAt: 100,
+    };
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: "開啟照片資料夾" }).click();
+  const banner = page.getByRole("region", { name: "續接上次審片位置" });
+  await expect(banner).toBeVisible();
+  await expect(banner).toContainText("three.JPG");
+  await banner.getByRole("button", { name: "跳回上次位置" }).click();
+  await expect(banner).toHaveCount(0);
+  await page.keyboard.press("Space");
+  await expect(page.getByRole("heading", { name: "three.JPG" })).toBeVisible();
 });

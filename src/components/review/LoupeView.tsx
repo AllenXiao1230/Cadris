@@ -28,6 +28,7 @@ type LoupeViewProps = {
   scale: number;
   pan: { x: number; y: number };
   interacting?: boolean;
+  filmstripOpen?: boolean;
   stageRef: RefObject<HTMLDivElement | null>;
   onStartPan: (event: PointerEvent<HTMLDivElement>) => void;
   onMovePan: (event: PointerEvent<HTMLDivElement>) => void;
@@ -36,6 +37,7 @@ type LoupeViewProps = {
   onScale: (scale: number) => void;
   onSetNativeScale: (scale: number) => void;
   onReset: () => void;
+  onToggleFilmstrip?: () => void;
   onRememberRatio: (relativePath: string, image: HTMLImageElement) => void;
   onAddBurstToComparison: () => void;
   onMarkBurstBest: () => void;
@@ -56,6 +58,7 @@ export function LoupeView({
   scale,
   pan,
   interacting = false,
+  filmstripOpen = false,
   stageRef,
   onStartPan,
   onMovePan,
@@ -64,6 +67,7 @@ export function LoupeView({
   onScale,
   onSetNativeScale,
   onReset,
+  onToggleFilmstrip,
   onRememberRatio,
   onAddBurstToComparison,
   onMarkBurstBest,
@@ -211,6 +215,16 @@ export function LoupeView({
             {isAtNativeScale ? "適合" : "1:1"}
           </button>
           <button type="button" onClick={() => onScale(scale + 0.2)}>放大</button>
+          {onToggleFilmstrip && (
+            <button
+              type="button"
+              aria-pressed={filmstripOpen}
+              onClick={onToggleFilmstrip}
+              title={`切換底片帶 (${shortcutLabel(shortcuts["toggle-filmstrip"])})`}
+            >
+              底片帶
+            </button>
+          )}
         </div>
       </div>
       <aside>

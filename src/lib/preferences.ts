@@ -1,4 +1,4 @@
-import type { GridMode, PreviewProfile, ShortcutAction, ShortcutMap, Theme } from "../types/photo";
+import type { GridMode, PreviewProfile, RecentLibrary, ShortcutAction, ShortcutMap, Theme } from "../types/photo";
 import { defaultShortcuts, themeLabels } from "./constants";
 
 function readStorage(key: string): string | null {
@@ -58,5 +58,27 @@ export function loadShortcuts(): ShortcutMap {
       : defaultShortcuts;
   } catch {
     return defaultShortcuts;
+  }
+}
+
+export function loadRecentLibraries(): RecentLibrary[] {
+  try {
+    const parsed = JSON.parse(readStorage("cadris.recent-libraries") ?? "[]");
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (entry): entry is RecentLibrary =>
+          Boolean(entry)
+          && typeof entry.path === "string"
+          && entry.path.length > 0
+          && typeof entry.name === "string"
+          && typeof entry.totalCount === "number"
+          && typeof entry.reviewedCount === "number"
+          && typeof entry.lastOpenedAt === "number",
+      )
+      .sort((a, b) => b.lastOpenedAt - a.lastOpenedAt)
+      .slice(0, 10);
+  } catch {
+    return [];
   }
 }

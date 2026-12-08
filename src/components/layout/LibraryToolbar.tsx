@@ -10,10 +10,13 @@ type LibraryToolbarProps = {
   stats: Record<"all" | Decision, number>;
   reviewed: number;
   showAdvancedFilters: boolean;
+  burstGroupCount: number;
+  collapseBursts: boolean;
   search: string;
   sortBy: SortOption;
   onFilterChange: (filter: "all" | Decision) => void;
   onToggleAdvancedFilters: () => void;
+  onToggleCollapseBursts: () => void;
   onSearchChange: (search: string) => void;
   onSortChange: (sortBy: SortOption) => void;
 };
@@ -23,10 +26,13 @@ export function LibraryToolbar({
   stats,
   reviewed,
   showAdvancedFilters,
+  burstGroupCount,
+  collapseBursts,
   search,
   sortBy,
   onFilterChange,
   onToggleAdvancedFilters,
+  onToggleCollapseBursts,
   onSearchChange,
   onSortChange,
 }: LibraryToolbarProps) {
@@ -72,6 +78,19 @@ export function LibraryToolbar({
           />
           <Icon name="filter" />
         </button>
+        {burstGroupCount > 0 && (
+          <button
+            type="button"
+            data-glass-host=""
+            className={collapseBursts ? "active burst-stack-toggle" : "burst-stack-toggle"}
+            aria-pressed={collapseBursts}
+            onClick={onToggleCollapseBursts}
+            title={collapseBursts ? "展開所有連拍組" : `折疊 ${burstGroupCount} 組連拍為最佳張`}
+          >
+            <GlassLayer material="clear" blur={2} tint={0.5} pull optics={GLASS_CONTROL_GROUP_OPTICS} />
+            <span>{collapseBursts ? "已折疊連拍" : `折疊連拍 ${burstGroupCount}`}</span>
+          </button>
+        )}
       </div>
       {reviewed === stats.all ? (
         <span className="review-progress review-complete-label" role="status">第一輪完成</span>

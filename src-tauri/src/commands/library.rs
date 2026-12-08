@@ -162,3 +162,24 @@ pub async fn delete_ai_models(ai_state: State<'_, AiState>) -> Result<AiModelSta
     let ai_state = ai_state.inner().clone();
     run_blocking(move || ai_state.delete_models()).await
 }
+
+pub(crate) fn resolve_library_folder_impl(path: &Path) -> Result<String, String> {
+    let target = if path.is_dir() {
+        path.to_path_buf()
+    } else if path.is_file() {
+        path.parent()
+            .map(Path::to_path_buf)
+            .ok_or_else(|| "無法取得檔案所屬資料夾".to_string())?
+    } else {
+        return Err("拖放的項目不是可讀取的資料夾或影像檔案".into());
+    };
+    if !target.is_dir() {
+        return Err("選取的位置不是資料夾".into());
+    }
+    Ok(target.to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+pub async fn resolve_library_folder(path: String) -> Result<String, String> {
+    run_blocking(move || resolve_library_folder_impl(Path::new(&path))).await
+}

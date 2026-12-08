@@ -22,7 +22,7 @@ use tauri::State;
 
 fn read_latest_session(connection: &Connection) -> Result<Option<ReviewSession>, String> {
     match connection.query_row(
-        "SELECT id, started_at, updated_at, paused_at, active_path, reviewed_count, total_count
+        "SELECT id, started_at, updated_at, paused_at, active_path, active_filter, reviewed_count, total_count
          FROM review_sessions ORDER BY updated_at DESC, rowid DESC LIMIT 1",
         [],
         |row| {
@@ -32,8 +32,9 @@ fn read_latest_session(connection: &Connection) -> Result<Option<ReviewSession>,
                 updated_at: row.get(2)?,
                 paused_at: row.get(3)?,
                 active_path: row.get(4)?,
-                reviewed_count: row.get::<_, i64>(5)? as usize,
-                total_count: row.get::<_, i64>(6)? as usize,
+                active_filter: row.get(5)?,
+                reviewed_count: row.get::<_, i64>(6)? as usize,
+                total_count: row.get::<_, i64>(7)? as usize,
             })
         },
     ) {
@@ -48,7 +49,7 @@ pub(crate) fn read_session_by_id(
     id: &str,
 ) -> Result<Option<ReviewSession>, String> {
     match connection.query_row(
-        "SELECT id, started_at, updated_at, paused_at, active_path, reviewed_count, total_count
+        "SELECT id, started_at, updated_at, paused_at, active_path, active_filter, reviewed_count, total_count
          FROM review_sessions WHERE id = ?1",
         [id],
         |row| {
@@ -58,8 +59,9 @@ pub(crate) fn read_session_by_id(
                 updated_at: row.get(2)?,
                 paused_at: row.get(3)?,
                 active_path: row.get(4)?,
-                reviewed_count: row.get::<_, i64>(5)? as usize,
-                total_count: row.get::<_, i64>(6)? as usize,
+                active_filter: row.get(5)?,
+                reviewed_count: row.get::<_, i64>(6)? as usize,
+                total_count: row.get::<_, i64>(7)? as usize,
             })
         },
     ) {
@@ -78,24 +80,32 @@ pub async fn resume_review_session(
     run_blocking(move || resume_review_session_impl(&db, Path::new(&root))).await
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn update_review_session_impl(
     db: &DbState,
     root: &Path,
     id: Option<String>,
     active_path: Option<String>,
+    active_filter: Option<String>,
     reviewed_count: usize,
     total_count: usize,
     paused: bool,
 ) -> Result<ReviewSession, String> {
     db.with_manifest(root, |connection, _| {
         let id = id.unwrap_or_else(history_batch_id);
+        let sanitized_filter = active_filter.filter(|value| {
+            matches!(value.as_str(), "all" | "unreviewed" | "keep" | "reject")
+        });
         connection
             .execute(
-                "INSERT INTO review_sessions(id, started_at, updated_at, paused_at, active_path, reviewed_count, total_count)
-                 VALUES (?1, unixepoch(), unixepoch(), CASE WHEN ?5 THEN unixepoch() ELSE NULL END, ?2, ?3, ?4)
-                 ON CONFLICT(id) DO UPDATE SET updated_at = unixepoch(), paused_at = CASE WHEN ?5 THEN unixepoch() ELSE NULL END,
-                     active_path = excluded.active_path, reviewed_count = excluded.reviewed_count, total_count = excluded.total_count",
-                params![id, active_path, reviewed_count as i64, total_count as i64, paused],
+                "INSERT INTO review_sessions(id, started_at, updated_at, paused_at, active_path, active_filter, reviewed_count, total_count)
+                 VALUES (?1, unixepoch(), unixepoch(), CASE WHEN ?6 THEN unixepoch() ELSE NULL END, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(id) DO UPDATE SET updated_at = unixepoch(), paused_at = CASE WHEN ?6 THEN unixepoch() ELSE NULL END,
+                     active_path = excluded.active_path,
+                     active_filter = COALESCE(excluded.active_filter, review_sessions.active_filter),
+                     reviewed_count = excluded.reviewed_count,
+                     total_count = excluded.total_count",
+                params![id, active_path, sanitized_filter, reviewed_count as i64, total_count as i64, paused],
             )
             .map_err(|error| format!("無法更新工作階段：{error}"))?;
         read_session_by_id(connection, &id)?.ok_or_else(|| "無法讀取工作階段".into())
@@ -110,11 +120,13 @@ pub(crate) fn resume_review_session_impl(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn update_review_session(
     db: State<'_, DbState>,
     root: String,
     id: Option<String>,
     active_path: Option<String>,
+    active_filter: Option<String>,
     reviewed_count: usize,
     total_count: usize,
     paused: bool,
@@ -126,6 +138,7 @@ pub async fn update_review_session(
             Path::new(&root),
             id,
             active_path,
+            active_filter,
             reviewed_count,
             total_count,
             paused,

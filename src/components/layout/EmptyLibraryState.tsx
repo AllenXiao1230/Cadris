@@ -1,6 +1,6 @@
 import { defaultShortcuts } from "../../lib/constants";
 import { shortcutLabel } from "../../lib/format";
-import type { ShortcutMap } from "../../types/photo";
+import type { RecentLibrary, ShortcutMap } from "../../types/photo";
 import { Icon } from "../common/Icon";
 import { GlassLayer } from "../liquid-glass/glass-layer";
 
@@ -8,14 +8,20 @@ type EmptyLibraryStateProps = {
   root: string;
   scanning: boolean;
   shortcuts?: ShortcutMap;
+  recentLibraries?: RecentLibrary[];
   onChooseFolder: () => void;
+  onOpenRecent?: (path: string) => void;
+  onRemoveRecent?: (path: string) => void;
 };
 
 export function EmptyLibraryState({
   root,
   scanning,
   shortcuts = defaultShortcuts,
+  recentLibraries = [],
   onChooseFolder,
+  onOpenRecent,
+  onRemoveRecent,
 }: EmptyLibraryStateProps) {
   const keepKey = shortcutLabel(shortcuts.keep);
   const rejectKey = shortcutLabel(shortcuts.reject);
@@ -54,6 +60,40 @@ export function EmptyLibraryState({
             <span><kbd>{clearKey}</kbd> 清除</span>
             <span><kbd>0–5</kbd> 星等</span>
           </p>
+          {recentLibraries.length > 0 && onOpenRecent && (
+            <div className="recent-libraries" aria-label="最近開啟的圖庫">
+              <h2>最近開啟的圖庫</h2>
+              <ul>
+                {recentLibraries.slice(0, 5).map((entry) => (
+                  <li key={entry.path}>
+                    <button
+                      type="button"
+                      className="recent-library-button"
+                      disabled={scanning}
+                      onClick={() => onOpenRecent(entry.path)}
+                      title={entry.path}
+                    >
+                      <strong>{entry.name}</strong>
+                      <span>
+                        {entry.reviewedCount} / {entry.totalCount} 張已審
+                      </span>
+                    </button>
+                    {onRemoveRecent && (
+                      <button
+                        type="button"
+                        className="recent-library-remove"
+                        onClick={() => onRemoveRecent(entry.path)}
+                        aria-label={`從最近清單移除 ${entry.name}`}
+                        title="從最近清單移除"
+                      >
+                        <Icon name="close" />
+                      </button>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
         </>
       )}
     </section>

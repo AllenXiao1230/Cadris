@@ -18,6 +18,7 @@ type CompareViewProps = {
   onSetRegion: (region: CompareRegion) => void;
   onReturnToGrid: () => void;
   onRemove: (photo: Photo) => void;
+  onPickWinner?: (photo: Photo) => void;
   onStartPan: (event: PointerEvent<HTMLDivElement>) => void;
   onMovePan: (event: PointerEvent<HTMLDivElement>) => void;
   onEndPan: (event: PointerEvent<HTMLDivElement>) => void;
@@ -36,6 +37,7 @@ export function CompareView({
   onSetRegion,
   onReturnToGrid,
   onRemove,
+  onPickWinner,
   onStartPan,
   onMovePan,
   onEndPan,
@@ -95,7 +97,19 @@ export function CompareView({
           <article className="compare-pane" key={photo.relativePath}>
             <header>
               <span>{photo.name}</span>
-              <button type="button" onClick={() => onRemove(photo)}>移出</button>
+              <div className="compare-pane-actions">
+                {onPickWinner && (
+                  <button
+                    type="button"
+                    className="compare-pick-winner"
+                    onClick={() => onPickWinner(photo)}
+                    title="保留此張並將其餘比較照片標記為淘汰（可復原）"
+                  >
+                    保留此張
+                  </button>
+                )}
+                <button type="button" onClick={() => onRemove(photo)}>移出</button>
+              </div>
             </header>
             <div
               className={zoom ? "compare-stage zoomed" : "compare-stage"}

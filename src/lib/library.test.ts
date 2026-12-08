@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
-import type { GalleryRow, Photo } from "../types/photo";
-import { buildBurstGroups, buildLibraryItems, selectionForItem, thumbnailCacheKeys, verticalGridTarget } from "./library";
+import type { AssistanceResult, GalleryRow, Photo } from "../types/photo";
+import {
+  buildBurstGroups,
+  buildLibraryItems,
+  collapseBurstItems,
+  selectionForItem,
+  thumbnailCacheKeys,
+  verticalGridTarget,
+} from "./library";
 
 const photo = (relativePath: string, extension = "JPG", capturedAt?: string): Photo => ({
   path: `/library/${relativePath}`,
@@ -62,5 +69,41 @@ describe("photo library model", () => {
     ];
     expect(verticalGridTarget(1, 1, 4, "photo", 2, rows)).toBe(3);
     expect(verticalGridTarget(2, -1, 4, "photo", 2, rows)).toBe(0);
+  });
+
+  it("collapses burst groups to the preferred cover and preserves cover-only photos", () => {
+    const items = buildLibraryItems([
+      photo("burst/01.JPG", "JPG", "2026:09:09 12:00:00"),
+      photo("burst/02.RAF", "RAF", "2026:09:09 12:00:01"),
+      photo("burst/02.JPG", "JPG", "2026:09:09 12:00:01"),
+      photo("burst/03.JPG", "JPG", "2026:09:09 12:00:02"),
+      photo("solo.JPG", "JPG", "2026:09:09 12:05:00"),
+    ]);
+    const groups = buildBurstGroups(items, 1500);
+    expect(groups).toHaveLength(1);
+    const groupId = groups[0].id;
+
+    const aiMap = new Map<string, AssistanceResult>([
+      ["burst/02.JPG", { relativePath: "burst/02.JPG", qualityScore: 91, blurHint: false, exposureHint: null, recommendedBest: true }],
+      ["burst/03.JPG", { relativePath: "burst/03.JPG", qualityScore: 70, blurHint: false, exposureHint: null, recommendedBest: false }],
+    ]);
+
+    // AI recommendedBest becomes cover, and its photos only include the cover's RAW+JPEG pair (Decision #2).
+    const collapsedAi = collapseBurstItems(items, groups, new Map(), aiMap, new Set());
+    expect(collapsedAi).toHaveLength(2);
+    expect(collapsedAi[0].primary.relativePath).toBe("burst/02.JPG");
+    expect(collapsedAi[0].stackGroupId).toBe(groupId);
+    expect(collapsedAi[0].stackCount).toBe(3);
+    expect(collapsedAi[0].photos.map((member) => member.relativePath)).toEqual(["burst/02.RAF", "burst/02.JPG"]);
+
+    // Manual burstBestFrames overrides AI recommendedBest.
+    const collapsedManual = collapseBurstItems(items, groups, new Map([[groupId, "burst/03.JPG"]]), aiMap, new Set());
+    expect(collapsedManual[0].primary.relativePath).toBe("burst/03.JPG");
+    expect(collapsedManual[0].photos.map((member) => member.relativePath)).toEqual(["burst/03.JPG"]);
+
+    // Expanding the group restores all 3 burst frames inline.
+    const expanded = collapseBurstItems(items, groups, new Map(), aiMap, new Set([groupId]));
+    expect(expanded).toHaveLength(4);
+    expect(expanded.every((item) => item.stackGroupId === undefined)).toBe(true);
   });
 });
