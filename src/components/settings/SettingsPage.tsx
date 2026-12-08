@@ -52,6 +52,8 @@ type SettingsPageProps = {
   onMergeSnapshot: (id: string) => void;
   aiModelStatus: AiModelStatus | null;
   aiDownloadProgress: AiDownloadProgress | null;
+  downloadingAiModels?: boolean;
+  aiDownloadError?: string | null;
   analyzingAi: boolean;
   onDownloadAiModels: () => void;
   onDeleteAiModels: () => void;
@@ -69,7 +71,7 @@ type SettingsPageProps = {
 
 const formatBytes = formatStorageBytes;
 
-export function SettingsPage({ root, theme, setTheme, gridSize, setGridSize, autoAdvance, setAutoAdvance, shortcuts, editingShortcut, shortcutStatus, onClose, onStartShortcutEdit, onRestoreShortcuts, burstGapMs, setBurstGapMs, previewProfile, setPreviewProfile, preloadCount, setPreloadCount, rawCacheOnly, setRawCacheOnly, cacheStatus, syncStatus, migrationConflicts, reviewSession, reviewSnapshots, onUpdateCacheLimit, onClearDerivedCache, onRetrySync, onResolveMigration, onUpdateSession, onSnapshot, onMergeSnapshot, aiModelStatus, aiDownloadProgress, analyzingAi, onDownloadAiModels, onDeleteAiModels, onRunAssistance, autoSyncXmp, setAutoSyncXmp, externalEditorPath, onChooseExternalEditor, onClearExternalEditor, onOpenCopyPicks, onSyncInplaceXmp, onImportDecisions, onExport }: SettingsPageProps) {
+export function SettingsPage({ root, theme, setTheme, gridSize, setGridSize, autoAdvance, setAutoAdvance, shortcuts, editingShortcut, shortcutStatus, onClose, onStartShortcutEdit, onRestoreShortcuts, burstGapMs, setBurstGapMs, previewProfile, setPreviewProfile, preloadCount, setPreloadCount, rawCacheOnly, setRawCacheOnly, cacheStatus, syncStatus, migrationConflicts, reviewSession, reviewSnapshots, onUpdateCacheLimit, onClearDerivedCache, onRetrySync, onResolveMigration, onUpdateSession, onSnapshot, onMergeSnapshot, aiModelStatus, aiDownloadProgress, downloadingAiModels = false, aiDownloadError = null, analyzingAi, onDownloadAiModels, onDeleteAiModels, onRunAssistance, autoSyncXmp, setAutoSyncXmp, externalEditorPath, onChooseExternalEditor, onClearExternalEditor, onOpenCopyPicks, onSyncInplaceXmp, onImportDecisions, onExport }: SettingsPageProps) {
   return <section className="settings-page" aria-labelledby="settings-title"><div className="settings-card">
     <div><h1 id="settings-title">設定</h1><button type="button" className="icon-button" onClick={onClose} aria-label="返回圖庫" title="返回圖庫"><Icon name="close" /></button></div>
     <section><h2>外觀</h2><label>主題<select value={theme} onChange={(event) => setTheme(event.target.value as Theme)}>{(Object.keys(themeLabels) as Theme[]).map((value) => <option key={value} value={value}>{themeLabels[value]}</option>)}</select></label><label>縮圖 <output>{gridSize}px</output><input type="range" min="120" max="340" step="10" value={gridSize} onChange={(event) => setGridSize(Number(event.target.value))} /></label></section>
@@ -79,11 +81,11 @@ export function SettingsPage({ root, theme, setTheme, gridSize, setGridSize, aut
         <h2>本機 AI 模型與品質分析</h2>
         <div>
           {!aiModelStatus?.allInstalled ? (
-            <button type="button" disabled={Boolean(aiDownloadProgress)} onClick={onDownloadAiModels}>
-              {aiDownloadProgress ? "下載模型中…" : "下載離線 AI 模型"}
+            <button type="button" disabled={downloadingAiModels || Boolean(aiDownloadProgress)} onClick={onDownloadAiModels}>
+              {downloadingAiModels || aiDownloadProgress ? "下載模型中…" : "下載離線 AI 模型"}
             </button>
           ) : (
-            <button type="button" disabled={Boolean(aiDownloadProgress) || analyzingAi} onClick={onDeleteAiModels}>
+            <button type="button" disabled={downloadingAiModels || Boolean(aiDownloadProgress) || analyzingAi} onClick={onDeleteAiModels}>
               移除模型
             </button>
           )}
@@ -97,6 +99,11 @@ export function SettingsPage({ root, theme, setTheme, gridSize, setGridSize, aut
       <p className="settings-note">
         完全在本機離線推論（ONNX Runtime · {aiModelStatus?.accelerator ?? "CPU"}），無需 API 金鑰或上傳照片；僅提供清晰度、美學評分與最佳照片推薦，不會自動更改旗標。
       </p>
+      {aiDownloadError && (
+        <p className="settings-error" role="alert">
+          下載失敗：{aiDownloadError}
+        </p>
+      )}
       {aiDownloadProgress && !aiDownloadProgress.done && (
         <div className="ai-download-progress" role="status" aria-live="polite">
           <span>正在下載 {aiDownloadProgress.modelName}…</span>

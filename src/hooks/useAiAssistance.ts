@@ -27,6 +27,7 @@ export function useAiAssistance({
   const [aiDownloadProgress, setAiDownloadProgress] = useState<AiDownloadProgress | null>(null);
   const [aiAnalysisProgress, setAiAnalysisProgress] = useState<AiAnalysisProgress | null>(null);
   const [downloadingAiModels, setDownloadingAiModels] = useState(false);
+  const [aiDownloadError, setAiDownloadError] = useState<string | null>(null);
   const [analyzingAi, setAnalyzingAi] = useState(false);
 
   const refreshAiModelStatus = useCallback(async () => {
@@ -83,15 +84,19 @@ export function useAiAssistance({
   const downloadAiModels = useCallback(async () => {
     if (downloadingAiModels) return;
     setDownloadingAiModels(true);
-    setStatus("正在下載離線 AI 模型（NIMA 美學 + UltraFace 人像對焦）…");
+    setAiDownloadError(null);
+    setStatus("正在下載離線 AI 模型（NIMA 美學 + UltraFace 人像對焦 + OCEC 閉眼偵測）…");
     try {
       const next = await tauriApi.downloadAiModels();
       setAiModelStatus(next);
       setAiDownloadProgress(null);
+      setAiDownloadError(null);
       setStatus(`已完成下載離線 AI 模型，將使用 ${next.accelerator} 本機推論。`);
     } catch (error) {
       setAiDownloadProgress(null);
-      setStatus(`無法下載離線 AI 模型：${String(error)}`);
+      const message = typeof error === "string" ? error : error instanceof Error ? error.message : String(error);
+      setAiDownloadError(message);
+      setStatus(`無法下載離線 AI 模型：${message}`);
     } finally {
       setDownloadingAiModels(false);
     }
@@ -99,12 +104,15 @@ export function useAiAssistance({
 
   const deleteAiModels = useCallback(async () => {
     if (downloadingAiModels || analyzingAi) return;
+    setAiDownloadError(null);
     try {
       const next = await tauriApi.deleteAiModels();
       setAiModelStatus(next);
       setStatus("已移除離線 AI 模型，後續分析將改用內建本機視覺引擎。");
     } catch (error) {
-      setStatus(`無法移除離線 AI 模型：${String(error)}`);
+      const message = typeof error === "string" ? error : error instanceof Error ? error.message : String(error);
+      setAiDownloadError(message);
+      setStatus(`無法移除離線 AI 模型：${message}`);
     }
   }, [analyzingAi, downloadingAiModels, setStatus]);
 
@@ -149,6 +157,7 @@ export function useAiAssistance({
     aiDownloadProgress,
     aiAnalysisProgress,
     downloadingAiModels,
+    aiDownloadError,
     analyzingAi,
     downloadAiModels,
     deleteAiModels,

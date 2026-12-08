@@ -1332,3 +1332,25 @@ fn embedded_canon_cr3_prvw_extracts_fast_jpeg_preview() {
 
     fs::remove_dir_all(&root).unwrap();
 }
+
+#[test]
+fn ai_download_agent_uses_native_tls_and_fetches_models_when_enabled() {
+    use crate::core::ai::build_download_agent;
+    let agent = build_download_agent();
+    if std::env::var("CADRIS_TEST_LIVE_DOWNLOAD").ok().as_deref() != Some("1") {
+        return;
+    }
+    let response = agent
+        .get("https://github.com/PINTO0309/OCEC/releases/download/onnx/ocec_m.onnx")
+        .header("User-Agent", "Cadris/0.4.0")
+        .call()
+        .expect("ureq with NativeTls should download ocec_m.onnx over HTTPS");
+    let mut reader = response.into_body().into_reader();
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut reader, &mut bytes).unwrap();
+    assert_eq!(bytes.len(), 1_693_332);
+    assert_eq!(
+        blake3::hash(&bytes).to_hex().as_str(),
+        "5c56c4a533b78e6639f2f36379f6aec283315fb32db52687295839d6a9a9602b"
+    );
+}

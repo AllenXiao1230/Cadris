@@ -172,11 +172,14 @@ export function LoupeView({
   useEffect(() => {
     setFitScale(1);
     setLoadedImage(null);
-    setNoteDraft(current.note ?? "");
     if (noteTimerRef.current !== null) {
       window.clearTimeout(noteTimerRef.current);
       noteTimerRef.current = null;
     }
+  }, [current.relativePath]);
+
+  useEffect(() => {
+    setNoteDraft(current.note ?? "");
   }, [current.relativePath, current.note]);
 
   useEffect(() => () => {
@@ -274,6 +277,7 @@ export function LoupeView({
   const actualScale = fitScale * scale;
   const nativeScale = Math.min(LOUPE_MAX_SCALE, Math.max(LOUPE_MIN_SCALE, 1 / fitScale));
   const isAtNativeScale = Math.abs(actualScale - 1) < 0.02;
+  const isZoomed = scale > LOUPE_MIN_SCALE + 0.001;
 
   function handleImageLoad(image: HTMLImageElement) {
     onRememberRatio(current.relativePath, image);
@@ -288,6 +292,10 @@ export function LoupeView({
         tabIndex={0}
         aria-label={scale > LOUPE_MIN_SCALE ? "原始像素照片；使用方向鍵平移" : "照片檢視"}
         aria-keyshortcuts={scale > LOUPE_MIN_SCALE ? "ArrowLeft ArrowRight ArrowUp ArrowDown" : undefined}
+        onDoubleClick={() => {
+          if (isZoomed || isAtNativeScale) onReset();
+          else onSetNativeScale(nativeScale);
+        }}
         onKeyDown={(event) => {
           if (scale <= LOUPE_MIN_SCALE) return;
           const offset = nudgeForKey(event.key);
@@ -351,6 +359,11 @@ export function LoupeView({
             />
           </label>
           <output aria-live="polite">{Math.round(actualScale * 100)}%</output>
+          {isZoomed && !isAtNativeScale && (
+            <button type="button" onClick={onReset} title="縮放至整張照片適合視窗">
+              適合
+            </button>
+          )}
           <button type="button" onClick={() => (isAtNativeScale ? onReset() : onSetNativeScale(nativeScale))}>
             {isAtNativeScale ? "適合" : "1:1"}
           </button>

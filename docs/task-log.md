@@ -6,6 +6,14 @@
 
 ## 2026-12-09
 
+### 任務 11：修正單張檢視整張縮放與離線 AI 模型下載問題
+- **狀態**：已完成
+- **主要變更**：
+  - **修正單張檢視無法縮放成整張**：於 `src/styles/App.css` 為 `.loupe` 明確補齊 `grid-template-rows: minmax(0, 1fr); overflow: hidden;`，並將 `.stage img.loupe-image` 與 `.compare-stage img` 改為絕對定位等比自適應（`position: absolute; inset: 0; margin: auto; max-width: 100%; max-height: 100%; width: auto; height: auto;`），徹底解決 macOS WebKit 高解析度照片撐開網格軌道導致畫面遭裁切的問題；於 `LoupeView.tsx` 補上縮放狀態時隨時顯示「適合」一鍵切回整張、雙擊切換「適合／1:1」，並修正編輯備註時誤重設圖片狀態的副作用。
+  - **修正離線 AI 模型下載失敗**：於 `src-tauri/src/core/ai.rs` 新增 `build_download_agent()` 明確為 `ureq 3.6` 指定 `TlsProvider::NativeTls` 與 `RootCerts::PlatformVerifier`（修正停用 default features 後未自動啟用 NativeTLS 導致所有 HTTPS 下載失敗之缺陷），加入 `User-Agent` 與 `max_redirects(10)`；於 `useAiAssistance.ts` 與 `SettingsPage.tsx` 補齊立即下載中按鈕鎖定與可見錯誤提示（`role="alert"`）。
+  - **重新封裝 macOS `v0.4.0`**：重建 `Cadris.app` 與 `Cadris_0.4.0_aarch64.dmg`。
+- **驗證結果**：`cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、Rust `34/34`（含 `CADRIS_TEST_LIVE_DOWNLOAD=1` 實測 `ureq` + `NativeTls` 完整下載並通過 BLAKE3 校驗）、主題對比 `56/56`、Vitest `26/26`、`tsc`、`vite build`、Playwright Chrome E2E `34/34` 與 macOS 重新建置全數通過。
+
 ### 任務 10：Milestone 3 與 `v0.4.0` 正式版收斂、全套驗證與 macOS 封裝
 - **狀態**：已完成
 - **主要變更**：

@@ -62,6 +62,19 @@ const OCEC_BLINK_SPEC: ModelSpec = ModelSpec {
 
 const MODEL_SPECS: [ModelSpec; 3] = [NIMA_SPEC, ULTRAFACE_SPEC, OCEC_BLINK_SPEC];
 
+pub(crate) fn build_download_agent() -> ureq::Agent {
+    let tls_config = ureq::tls::TlsConfig::builder()
+        .provider(ureq::tls::TlsProvider::NativeTls)
+        .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+        .build();
+    ureq::Agent::config_builder()
+        .tls_config(tls_config)
+        .max_redirects(10)
+        .timeout_global(Some(Duration::from_secs(300)))
+        .build()
+        .new_agent()
+}
+
 pub(crate) fn file_blake3_hex(path: &Path) -> Result<String, String> {
     let mut file = fs::File::open(path).map_err(|error| format!("無法讀取模型檔：{error}"))?;
     let mut hasher = blake3::Hasher::new();
@@ -206,10 +219,7 @@ impl AiState {
         fs::create_dir_all(&self.models_dir)
             .map_err(|error| format!("無法建立 AI 模型資料夾：{error}"))?;
 
-        let agent = ureq::Agent::config_builder()
-            .timeout_global(Some(Duration::from_secs(300)))
-            .build()
-            .new_agent();
+        let agent = build_download_agent();
 
         for spec in MODEL_SPECS {
             if self.verify_installed(spec) {
@@ -230,6 +240,7 @@ impl AiState {
 
             let response = agent
                 .get(spec.url)
+                .header("User-Agent", "Cadris/0.4.0")
                 .call()
                 .map_err(|error| format!("無法下載 {}：{error}", spec.name))?;
             let total_bytes = response

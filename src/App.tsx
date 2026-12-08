@@ -223,6 +223,8 @@ export default function App() {
     aiModelStatus,
     aiDownloadProgress,
     aiAnalysisProgress,
+    downloadingAiModels,
+    aiDownloadError,
     analyzingAi,
     downloadAiModels,
     deleteAiModels,
@@ -2097,6 +2099,8 @@ export default function App() {
           onMergeSnapshot={(id) => void mergeSnapshot(id)}
           aiModelStatus={aiModelStatus}
           aiDownloadProgress={aiDownloadProgress}
+          downloadingAiModels={downloadingAiModels}
+          aiDownloadError={aiDownloadError}
           analyzingAi={analyzingAi}
           onDownloadAiModels={() => void downloadAiModels()}
           onDeleteAiModels={() => void deleteAiModels()}

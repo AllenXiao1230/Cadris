@@ -547,3 +547,25 @@ test("opens copy picks dialog and triggers inplace XMP sync from settings", asyn
   await dialog.getByRole("button", { name: "開始複製 1 個檔案" }).click();
   await expect(page.locator(".shortcut-toast")).toContainText("已複製 1 個檔案");
 });
+
+test("fits tall full-size photos inside loupe stage and resets to whole photo via fit button", async ({ page }) => {
+  await page.addInitScript(() => {
+    (window as unknown as { __CADRIS_TEST__: { fullSizeOriginalPreview: boolean } }).__CADRIS_TEST__.fullSizeOriginalPreview = true;
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: "開啟照片資料夾" }).click();
+  await page.getByRole("option", { name: /one\.JPG/ }).dblclick();
+  const image = page.locator(".loupe-image");
+  await expect(image).toHaveAttribute("data-preview-variant", "original");
+  await expect.poll(async () => page.evaluate(() => {
+    const stage = document.querySelector(".stage")!.getBoundingClientRect();
+    const img = document.querySelector("img.loupe-image")!.getBoundingClientRect();
+    return img.width > 0 && img.height > 0 && img.width <= stage.width + 1 && img.height <= stage.height + 1;
+  })).toBe(true);
+  await page.getByRole("button", { name: "放大" }).click();
+  await expect(page.locator(".stage")).toHaveClass(/zoomed/);
+  const fitButton = page.getByRole("button", { name: "適合" });
+  await expect(fitButton).toBeVisible();
+  await fitButton.click();
+  await expect(page.locator(".stage")).not.toHaveClass(/zoomed/);
+});
