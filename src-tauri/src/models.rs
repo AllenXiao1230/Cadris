@@ -90,6 +90,8 @@ pub struct Photo {
     pub orientation: Option<String>,
     pub decision: String,
     pub rating: u8,
+    pub color_label: String,
+    pub note: String,
 }
 
 #[derive(Clone, Serialize)]
@@ -284,6 +286,51 @@ pub struct BurstBestFrame {
 pub struct ExportRequest {
     pub format: String,
     pub destination: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CopyPicksRequest {
+    pub destination: String,
+    pub relative_paths: Vec<String>,
+    pub preserve_structure: bool,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CopyPicksProgress {
+    pub root: String,
+    pub processed: usize,
+    pub total: usize,
+    pub copied: usize,
+    pub skipped: usize,
+    pub renamed: usize,
+    pub failed: usize,
+    pub done: bool,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CopyPicksResult {
+    pub copied: usize,
+    pub skipped: usize,
+    pub renamed: usize,
+    pub failed: Vec<String>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct XmpSyncResult {
+    pub written: usize,
+    pub skipped: usize,
+    pub failed: Vec<String>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportDecisionsResult {
+    pub imported: usize,
+    pub skipped: usize,
 }
 
 #[derive(Clone, Serialize)]

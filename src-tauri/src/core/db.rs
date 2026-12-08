@@ -11,7 +11,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-const MANIFEST_SCHEMA_VERSION: u32 = 9;
+const MANIFEST_SCHEMA_VERSION: u32 = 10;
 static BATCH_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 struct CachedManifest {
@@ -251,6 +251,15 @@ pub fn open_manifest(root: &Path) -> Result<Connection, String> {
         if current_version < 9 {
             add_table_column(&connection, "review_sessions", "active_filter", "TEXT")?;
         }
+        if current_version < 10 {
+            add_table_column(
+                &connection,
+                "decisions",
+                "color_label",
+                "TEXT NOT NULL DEFAULT 'none'",
+            )?;
+            add_table_column(&connection, "decisions", "note", "TEXT NOT NULL DEFAULT ''")?;
+        }
         connection
             .execute_batch(&format!("PRAGMA user_version = {MANIFEST_SCHEMA_VERSION};"))
             .map_err(|error| format!("無法升級 Cadris 圖庫資料：{error}"))?;
@@ -325,6 +334,30 @@ pub fn read_decisions(connection: &Connection) -> Result<HashMap<String, (String
         decisions.insert(path, (decision, rating));
     }
     Ok(decisions)
+}
+
+pub fn read_decision_extras(
+    connection: &Connection,
+) -> Result<HashMap<String, (String, String)>, String> {
+    let mut statement = connection
+        .prepare_cached("SELECT relative_path, color_label, note FROM decisions")
+        .map_err(|error| error.to_string())?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, Option<String>>(1)?
+                    .unwrap_or_else(|| "none".into()),
+                row.get::<_, Option<String>>(2)?.unwrap_or_default(),
+            ))
+        })
+        .map_err(|error| error.to_string())?;
+    let mut extras = HashMap::new();
+    for row in rows {
+        let (path, color_label, note) = row.map_err(|error| error.to_string())?;
+        extras.insert(path, (color_label, note));
+    }
+    Ok(extras)
 }
 
 pub fn read_indexed_photos(

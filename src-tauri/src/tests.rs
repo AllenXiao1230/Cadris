@@ -60,6 +60,8 @@ fn test_photo(directory: &Path, relative_path: &str) -> Photo {
         orientation: None,
         decision: "unreviewed".into(),
         rating: 0,
+        color_label: "none".into(),
+        note: String::new(),
     }
 }
 
@@ -1125,4 +1127,208 @@ fn native_sync_queue_skips_exhausted_failures_and_prioritizes_fresh_items() {
     }
     drop(connection);
     fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
+fn copy_picks_skips_matching_files_and_suffixes_conflicts_without_touching_originals() {
+    use crate::{core::copy_picks::copy_picks_impl, models::CopyPicksRequest};
+    let root = test_directory("copy-picks-root");
+    let dest = test_directory("copy-picks-dest");
+    let _ = fs::remove_dir_all(&root);
+    let _ = fs::remove_dir_all(&dest);
+    fs::create_dir_all(root.join("day1")).unwrap();
+    fs::write(root.join("day1/a.jpg"), b"photo-alpha-bytes").unwrap();
+    fs::write(root.join("day1/b.jpg"), b"photo-beta-bytes").unwrap();
+
+    assert!(copy_picks_impl(
+        &root,
+        CopyPicksRequest {
+            destination: root.join("sub-export").to_string_lossy().into(),
+            relative_paths: vec!["day1/a.jpg".into()],
+            preserve_structure: false,
+        },
+        None,
+    )
+    .is_err());
+
+    let first = copy_picks_impl(
+        &root,
+        CopyPicksRequest {
+            destination: dest.to_string_lossy().into(),
+            relative_paths: vec!["day1/a.jpg".into(), "day1/b.jpg".into()],
+            preserve_structure: false,
+        },
+        None,
+    )
+    .unwrap();
+    assert_eq!(first.copied, 2);
+    assert_eq!(first.skipped, 0);
+    assert_eq!(first.renamed, 0);
+    assert!(first.failed.is_empty());
+
+    let second = copy_picks_impl(
+        &root,
+        CopyPicksRequest {
+            destination: dest.to_string_lossy().into(),
+            relative_paths: vec!["day1/a.jpg".into(), "day1/b.jpg".into()],
+            preserve_structure: false,
+        },
+        None,
+    )
+    .unwrap();
+    assert_eq!(second.copied, 0);
+    assert_eq!(second.skipped, 2);
+    assert_eq!(second.renamed, 0);
+
+    fs::write(dest.join("a.jpg"), b"different-existing-content-12345").unwrap();
+    let third = copy_picks_impl(
+        &root,
+        CopyPicksRequest {
+            destination: dest.to_string_lossy().into(),
+            relative_paths: vec!["day1/a.jpg".into()],
+            preserve_structure: false,
+        },
+        None,
+    )
+    .unwrap();
+    assert_eq!(third.copied, 1);
+    assert_eq!(third.renamed, 1);
+    assert_eq!(
+        fs::read(dest.join("a_2.jpg")).unwrap(),
+        b"photo-alpha-bytes"
+    );
+    assert_eq!(
+        fs::read(root.join("day1/a.jpg")).unwrap(),
+        b"photo-alpha-bytes"
+    );
+
+    fs::remove_dir_all(&root).unwrap();
+    fs::remove_dir_all(&dest).unwrap();
+}
+
+#[test]
+fn inplace_xmp_merge_preserves_existing_develop_settings_and_imports_back() {
+    use crate::core::export::{
+        import_external_decisions_impl, merge_xmp_content, read_export_rows,
+        sync_inplace_xmp_sidecars,
+    };
+    let existing = r#"<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?><x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" crs:Exposure2012="+0.50" xmp:Rating="1"><dc:subject><rdf:Bag><rdf:li>Portrait</rdf:li></rdf:Bag></dc:subject></rdf:Description></rdf:RDF></x:xmpmeta><?xpacket end="w"?>"#;
+    let merged = merge_xmp_content(Some(existing), "keep", 4, "blue", "眼神最自然 & 光線柔和");
+    assert!(merged.contains("crs:Exposure2012=\"+0.50\""));
+    assert!(merged.contains("<rdf:li>Portrait</rdf:li>"));
+    assert!(merged.contains("xmp:Rating=\"4\""));
+    assert!(merged.contains("xmp:Label=\"Blue\""));
+    assert!(merged.contains("眼神最自然 &amp; 光線柔和"));
+
+    let root = test_directory("xmp-roundtrip");
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("shot.jpg"), b"img").unwrap();
+    let mut conn = open_manifest(&root).unwrap();
+    let photos = vec![test_photo(&root, "shot.jpg")];
+    let fingerprints = HashMap::from([("shot.jpg".to_string(), "fp-shot".to_string())]);
+    index_photos(&mut conn, &photos, &fingerprints, &HashMap::new()).unwrap();
+    conn.execute(
+        "INSERT INTO decisions(relative_path, decision, rating, color_label, note, updated_at)
+         VALUES ('shot.jpg', 'keep', 5, 'purple', '封神構圖', unixepoch())",
+        [],
+    )
+    .unwrap();
+    let rows = read_export_rows(&conn).unwrap();
+    let sync = sync_inplace_xmp_sidecars(&root, rows, None).unwrap();
+    assert_eq!(sync.written, 1);
+    assert!(root.join("shot.xmp").is_file());
+
+    conn.execute("DELETE FROM decisions", []).unwrap();
+    let imported = import_external_decisions_impl(&mut conn, &root, "xmp", None, true).unwrap();
+    assert_eq!(imported.imported, 1);
+    let extras = crate::core::db::read_decision_extras(&conn).unwrap();
+    assert_eq!(
+        extras.get("shot.jpg"),
+        Some(&("purple".to_string(), "封神構圖".to_string()))
+    );
+    assert_eq!(
+        read_decisions(&conn).unwrap().get("shot.jpg").map(|d| d.1),
+        Some(5)
+    );
+
+    drop(conn);
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn color_labels_and_notes_persist_in_schema_v10() {
+    use crate::commands::decisions::{save_color_labels_batch_impl, save_photo_note_impl};
+    let root = test_directory("color-note-v10");
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("p.jpg"), b"photo").unwrap();
+    let db = DbState::default();
+    save_color_labels_batch_impl(&db, &root, vec!["p.jpg".into()], "yellow").unwrap();
+    save_photo_note_impl(&db, &root, "p.jpg", "  給客戶精修  ").unwrap();
+    let extras = db
+        .with_manifest(&root, |connection, _| {
+            crate::core::db::read_decision_extras(connection)
+        })
+        .unwrap();
+    assert_eq!(
+        extras.get("p.jpg"),
+        Some(&("yellow".to_string(), "給客戶精修".to_string()))
+    );
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn embedded_canon_cr3_prvw_extracts_fast_jpeg_preview() {
+    let root = test_directory("cr3-prvw-extract");
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+
+    let mut jpeg = Vec::new();
+    let img = image::RgbImage::from_pixel(640, 420, image::Rgb([120, 160, 210]));
+    image::DynamicImage::ImageRgb8(img)
+        .write_to(
+            &mut std::io::Cursor::new(&mut jpeg),
+            image::ImageFormat::Jpeg,
+        )
+        .unwrap();
+
+    let box_bytes = |kind: &[u8; 4], payload: &[u8]| -> Vec<u8> {
+        let mut out = Vec::with_capacity(8 + payload.len());
+        out.extend_from_slice(&((8 + payload.len()) as u32).to_be_bytes());
+        out.extend_from_slice(kind);
+        out.extend_from_slice(payload);
+        out
+    };
+
+    let mut prvw_payload = vec![0u8; 16];
+    prvw_payload.extend_from_slice(&jpeg);
+    let prvw_box = box_bytes(b"PRVW", &prvw_payload);
+
+    let canon_meta_uuid: [u8; 16] = [
+        0x85, 0xC0, 0xB6, 0x87, 0x82, 0x0F, 0x11, 0xE0, 0x81, 0x11, 0xF4, 0xCE, 0x46, 0x2B, 0x66,
+        0x36,
+    ];
+    let mut uuid_payload = Vec::new();
+    uuid_payload.extend_from_slice(&canon_meta_uuid);
+    uuid_payload.extend_from_slice(&prvw_box);
+    let uuid_box = box_bytes(b"uuid", &uuid_payload);
+    let moov_box = box_bytes(b"moov", &uuid_box);
+
+    let mut ftyp_payload = Vec::new();
+    ftyp_payload.extend_from_slice(b"crx ");
+    ftyp_payload.extend_from_slice(&1_u32.to_be_bytes());
+    ftyp_payload.extend_from_slice(b"crx isom");
+    let ftyp_box = box_bytes(b"ftyp", &ftyp_payload);
+
+    let cr3_path = root.join("IMG_0001.CR3");
+    let mut cr3_bytes = Vec::new();
+    cr3_bytes.extend_from_slice(&ftyp_box);
+    cr3_bytes.extend_from_slice(&moov_box);
+    fs::write(&cr3_path, cr3_bytes).unwrap();
+
+    let extracted = extract_embedded_jpeg_preview(&cr3_path, 320, Some(560)).unwrap();
+    assert_eq!(extracted, jpeg);
+
+    fs::remove_dir_all(&root).unwrap();
 }

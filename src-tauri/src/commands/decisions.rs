@@ -3,7 +3,7 @@ use crate::{
     core::{
         db::{current_decision, history_batch_id, record_decision_history, DbState},
         paths::{library_photo_path, unique_library_paths},
-        sync::flush_native_sync_queue_detached,
+        sync::{flush_native_sync_queue_detached, sync_native_color_label},
     },
     models::{BatchDecisionSaveResult, BurstBestFrame, DecisionHistoryEntry},
 };
@@ -188,6 +188,97 @@ pub async fn save_ratings_batch(
     let db = db.inner().clone();
     run_blocking(move || save_ratings_batch_impl(&db, Path::new(&root), relative_paths, rating))
         .await
+}
+
+pub(crate) fn save_color_labels_batch_impl(
+    db: &DbState,
+    root: &Path,
+    relative_paths: Vec<String>,
+    color_label: &str,
+) -> Result<(), String> {
+    if !matches!(color_label, "none" | "red" | "yellow" | "blue" | "purple") {
+        return Err("無效的色彩標籤".into());
+    }
+    let relative_paths = unique_library_paths(root, relative_paths)?;
+    if relative_paths.is_empty() {
+        return Ok(());
+    }
+    db.with_manifest(root, |connection, _| {
+        let transaction = connection
+            .transaction()
+            .map_err(|error| format!("無法開始批次儲存色彩標籤：{error}"))?;
+        {
+            let mut stmt = transaction
+                .prepare_cached(
+                    "INSERT INTO decisions(relative_path, decision, rating, color_label, note, updated_at)
+                     VALUES (?1, 'unreviewed', 0, ?2, '', unixepoch())
+                     ON CONFLICT(relative_path) DO UPDATE SET color_label = excluded.color_label, updated_at = unixepoch()",
+                )
+                .map_err(|error| format!("無法準備色彩標籤寫入：{error}"))?;
+            for relative_path in &relative_paths {
+                stmt.execute(params![relative_path, color_label])
+                    .map_err(|error| format!("無法儲存色彩標籤：{error}"))?;
+            }
+        }
+        transaction
+            .commit()
+            .map_err(|error| format!("無法完成批次儲存色彩標籤：{error}"))
+    })?;
+
+    if cfg!(target_os = "macos") {
+        for relative_path in &relative_paths {
+            if let Ok(path) = library_photo_path(root, relative_path) {
+                let _ = sync_native_color_label(&path, color_label);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn save_color_labels_batch(
+    db: State<'_, DbState>,
+    root: String,
+    relative_paths: Vec<String>,
+    color_label: String,
+) -> Result<(), String> {
+    let db = db.inner().clone();
+    run_blocking(move || {
+        save_color_labels_batch_impl(&db, Path::new(&root), relative_paths, &color_label)
+    })
+    .await
+}
+
+pub(crate) fn save_photo_note_impl(
+    db: &DbState,
+    root: &Path,
+    relative_path: &str,
+    note: &str,
+) -> Result<(), String> {
+    let _ = library_photo_path(root, relative_path)?;
+    let trimmed = note.trim();
+    db.with_manifest(root, |connection, _| {
+        connection
+            .execute(
+                "INSERT INTO decisions(relative_path, decision, rating, color_label, note, updated_at)
+                 VALUES (?1, 'unreviewed', 0, 'none', ?2, unixepoch())
+                 ON CONFLICT(relative_path) DO UPDATE SET note = excluded.note, updated_at = unixepoch()",
+                params![relative_path, trimmed],
+            )
+            .map_err(|error| format!("無法儲存單張備註：{error}"))?;
+        Ok(())
+    })
+}
+
+#[tauri::command]
+pub async fn save_photo_note(
+    db: State<'_, DbState>,
+    root: String,
+    relative_path: String,
+    note: String,
+) -> Result<(), String> {
+    let db = db.inner().clone();
+    run_blocking(move || save_photo_note_impl(&db, Path::new(&root), &relative_path, &note)).await
 }
 
 #[tauri::command]

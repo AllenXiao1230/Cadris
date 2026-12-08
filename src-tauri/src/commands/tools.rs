@@ -1,22 +1,31 @@
 use crate::{
     commands::run_blocking,
     core::{
+        copy_picks::copy_picks_impl,
         db::DbState,
-        export::{read_export_rows, write_export_rows},
-        paths::cache_directory,
+        export::{
+            import_external_decisions_impl, read_export_rows, sync_inplace_xmp_sidecars,
+            write_export_rows,
+        },
+        paths::{cache_directory, library_photo_path},
         protocol::{clear_preview_sources, evict_preview_paths, PreviewState},
         sync::{flush_native_sync_queue_detached, read_native_sync_status},
         thumbnails::{
             cache_status_from_disk, prune_thumbnail_cache_to_limit, scan_cache_directory,
         },
     },
-    models::{CacheStatus, ExportRequest, NativeSyncStatus},
+    models::{
+        CacheStatus, CopyPicksRequest, CopyPicksResult, ExportRequest, ImportDecisionsResult,
+        NativeSyncStatus, XmpSyncResult,
+    },
 };
 use std::{
+    collections::HashSet,
     fs,
     path::{Path, PathBuf},
+    process::Command,
 };
-use tauri::State;
+use tauri::{AppHandle, State};
 
 #[tauri::command]
 pub async fn export_decisions(
@@ -30,6 +39,149 @@ pub async fn export_decisions(
             read_export_rows(connection)
         })?;
         write_export_rows(rows, request)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn copy_picks_to_folder(
+    app: AppHandle,
+    root: String,
+    request: CopyPicksRequest,
+) -> Result<CopyPicksResult, String> {
+    run_blocking(move || copy_picks_impl(Path::new(&root), request, Some(&app))).await
+}
+
+#[tauri::command]
+pub async fn sync_xmp_sidecars(
+    db: State<'_, DbState>,
+    root: String,
+    relative_paths: Option<Vec<String>>,
+) -> Result<XmpSyncResult, String> {
+    let db = db.inner().clone();
+    run_blocking(move || {
+        let root_path = PathBuf::from(&root);
+        let rows = db.with_manifest(&root_path, |connection, _| read_export_rows(connection))?;
+        let filter = relative_paths.map(|items| items.into_iter().collect::<HashSet<_>>());
+        sync_inplace_xmp_sidecars(&root_path, rows, filter.as_ref())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn import_external_decisions(
+    db: State<'_, DbState>,
+    root: String,
+    source: String,
+    json_path: Option<String>,
+    only_unreviewed: bool,
+) -> Result<ImportDecisionsResult, String> {
+    let db = db.inner().clone();
+    run_blocking(move || {
+        let root_path = PathBuf::from(&root);
+        let json_path_buf = json_path.map(PathBuf::from);
+        db.with_manifest(&root_path, |connection, _| {
+            import_external_decisions_impl(
+                connection,
+                &root_path,
+                &source,
+                json_path_buf.as_deref(),
+                only_unreviewed,
+            )
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn reveal_in_file_manager(root: String, relative_path: String) -> Result<(), String> {
+    run_blocking(move || {
+        let path = library_photo_path(Path::new(&root), &relative_path)?;
+        #[cfg(target_os = "macos")]
+        {
+            Command::new("/usr/bin/open")
+                .arg("-R")
+                .arg(&path)
+                .status()
+                .map_err(|error| format!("無法在 Finder 顯示檔案：{error}"))?;
+            Ok(())
+        }
+        #[cfg(target_os = "windows")]
+        {
+            let mut arg = std::ffi::OsString::from("/select,");
+            arg.push(&path);
+            Command::new("explorer")
+                .arg(arg)
+                .status()
+                .map_err(|error| format!("無法在檔案總管顯示檔案：{error}"))?;
+            Ok(())
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        {
+            let parent = path.parent().unwrap_or(Path::new(&root));
+            Command::new("xdg-open")
+                .arg(parent)
+                .status()
+                .map_err(|error| format!("無法開啟檔案管理員：{error}"))?;
+            Ok(())
+        }
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn open_in_external_editor(
+    root: String,
+    relative_path: String,
+    editor_path: Option<String>,
+) -> Result<(), String> {
+    run_blocking(move || {
+        let path = library_photo_path(Path::new(&root), &relative_path)?;
+        let editor = editor_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        if let Some(app_path) = editor {
+            if !Path::new(app_path).exists() {
+                return Err("找不到指定的外部編輯器，請在設定中重新選擇".into());
+            }
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let mut cmd = Command::new("/usr/bin/open");
+            if let Some(app_path) = editor {
+                cmd.arg("-a").arg(app_path);
+            }
+            cmd.arg(&path)
+                .status()
+                .map_err(|error| format!("無法以外部編輯器開啟照片：{error}"))?;
+            Ok(())
+        }
+        #[cfg(target_os = "windows")]
+        {
+            if let Some(app_path) = editor {
+                Command::new(app_path)
+                    .arg(&path)
+                    .spawn()
+                    .map_err(|error| format!("無法以外部編輯器開啟照片：{error}"))?;
+            } else {
+                Command::new("cmd")
+                    .args(["/C", "start", ""])
+                    .arg(&path)
+                    .spawn()
+                    .map_err(|error| format!("無法以系統預設程式開啟照片：{error}"))?;
+            }
+            Ok(())
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        {
+            let program = editor.unwrap_or("xdg-open");
+            Command::new(program)
+                .arg(&path)
+                .spawn()
+                .map_err(|error| format!("無法以外部編輯器開啟照片：{error}"))?;
+            Ok(())
+        }
     })
     .await
 }

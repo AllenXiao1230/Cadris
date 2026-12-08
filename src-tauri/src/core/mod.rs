@@ -1,5 +1,6 @@
 pub mod ai;
 pub mod assistance;
+pub mod copy_picks;
 pub mod db;
 pub mod export;
 pub mod paths;

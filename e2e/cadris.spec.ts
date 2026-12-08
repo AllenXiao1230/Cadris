@@ -61,6 +61,10 @@ test.beforeEach(async ({ page }) => {
         if (command === "burst_best_frames" || command === "decision_history" || command === "review_snapshots" || command === "decision_migration_conflicts") return [];
         if (command === "update_review_session") { state.sessionWrites.push(Boolean(args?.paused)); return { id: "session", reviewedCount: 0, totalCount: photos.length, pausedAt: args?.paused ? 1 : undefined }; }
         if (command === "save_ratings_batch") { state.ratingWrites.push({ paths: args?.relativePaths ?? [], rating: args?.rating ?? 0 }); return undefined; }
+        if (command === "save_color_labels_batch" || command === "save_photo_note") return undefined;
+        if (command === "sync_xmp_sidecars") return { written: 1, skipped: 2, failed: [] };
+        if (command === "copy_picks_to_folder") return { copied: 1, skipped: 0, renamed: 0, failed: [] };
+        if (command === "import_external_decisions") return { imported: 1, skipped: 0 };
         if (command === "watch_library") return undefined;
         if (command === "plugin:event|listen") {
           const event = args?.event ?? "";
@@ -511,4 +515,35 @@ test("previews and applies AI batch suggestions with single-step undo", async ({
   await page.getByRole("button", { name: /復原/ }).click();
   await expect(page.getByRole("radio", { name: "保留 0" })).toBeVisible();
   await expect(page.getByRole("radio", { name: "淘汰 0" })).toBeVisible();
+});
+
+test("assigns color labels with 6-9 shortcuts, undoes them, and edits a photo note", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "開啟照片資料夾" }).click();
+  await page.keyboard.press("6");
+  await expect(page.locator(".color-label-dot.red")).toHaveCount(1);
+  await page.getByRole("button", { name: /復原/ }).click();
+  await expect(page.locator(".color-label-dot.red")).toHaveCount(0);
+  await page.getByRole("option", { name: /one\.JPG/ }).dblclick();
+  await page.getByRole("button", { name: "藍色" }).click();
+  await expect(page.getByRole("button", { name: "藍色" })).toHaveAttribute("aria-pressed", "true");
+  const noteInput = page.getByPlaceholder(/輸入交片或修圖備註/);
+  await noteInput.fill("客戶精選封面");
+  await noteInput.blur();
+  await expect(noteInput).toHaveValue("客戶精選封面");
+});
+
+test("opens copy picks dialog and triggers inplace XMP sync from settings", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "開啟照片資料夾" }).click();
+  await page.keyboard.press("z");
+  await page.getByRole("button", { name: "設定" }).click();
+  await page.getByRole("button", { name: "寫入同目錄 .xmp" }).click();
+  await expect(page.locator(".shortcut-toast")).toContainText("已安全寫入／合併 1 個同目錄 .xmp");
+  await page.getByRole("button", { name: "複製精選檔…" }).click();
+  const dialog = page.getByRole("dialog", { name: /複製精選照片至資料夾/ });
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("button", { name: "選擇資料夾" }).click();
+  await dialog.getByRole("button", { name: "開始複製 1 個檔案" }).click();
+  await expect(page.locator(".shortcut-toast")).toContainText("已複製 1 個檔案");
 });

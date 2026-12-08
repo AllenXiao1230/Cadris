@@ -1,7 +1,7 @@
 import { useEffect, useRef, type Dispatch, type SetStateAction } from "react";
 import { shortcutGroups } from "../lib/constants";
 import { normalizeShortcut, shortcutLabel } from "../lib/format";
-import type { Decision, ShortcutAction, ShortcutMap, View } from "../types/photo";
+import type { ColorLabel, Decision, ShortcutAction, ShortcutMap, View } from "../types/photo";
 
 type UsePhotoKeyboardOptions = {
   editingShortcut: ShortcutAction | null;
@@ -34,6 +34,9 @@ type UsePhotoKeyboardOptions = {
   toggleComparison: () => void;
   decision: (decision: Decision, fromShortcut?: boolean) => Promise<void>;
   rating: (rating: number, fromShortcut?: boolean) => Promise<void>;
+  colorLabel: (color: ColorLabel, fromShortcut?: boolean) => Promise<void>;
+  onRevealCurrent: () => void;
+  onOpenExternalEditor: () => void;
   undo: () => Promise<void>;
   gridSize: number;
   setGridSize: Dispatch<SetStateAction<number>>;
@@ -95,6 +98,16 @@ export function usePhotoKeyboard(initialOptions: UsePhotoKeyboardOptions) {
         if (lowered === "a" && options.view === "grid") {
           event.preventDefault();
           options.selectAll();
+          return;
+        }
+        if (lowered === "r" && options.hasCurrent) {
+          event.preventDefault();
+          options.onRevealCurrent();
+          return;
+        }
+        if (lowered === "e" && options.hasCurrent) {
+          event.preventDefault();
+          options.onOpenExternalEditor();
           return;
         }
       }
@@ -160,6 +173,11 @@ export function usePhotoKeyboard(initialOptions: UsePhotoKeyboardOptions) {
       if (pressed === options.shortcuts.unreviewed) { void options.decision("unreviewed", true); return; }
       const ratingAction = (["rating-0", "rating-1", "rating-2", "rating-3", "rating-4", "rating-5"] as const).find((action) => pressed === options.shortcuts[action]);
       if (ratingAction) { void options.rating(Number(ratingAction.slice(-1)), true); return; }
+      const colorAction = (["color-red", "color-yellow", "color-blue", "color-purple"] as const).find((action) => pressed === options.shortcuts[action]);
+      if (colorAction) {
+        void options.colorLabel(colorAction.replace("color-", "") as ColorLabel, true);
+        return;
+      }
       const isZoomIn = pressed === options.shortcuts["zoom-in"] || (options.shortcuts["zoom-in"] === "=" && pressed === "+");
       const isZoomOut = pressed === options.shortcuts["zoom-out"];
       if (options.view === "grid" && (isZoomOut || isZoomIn)) {

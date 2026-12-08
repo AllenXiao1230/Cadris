@@ -23,6 +23,14 @@ export function loadRawCacheOnly(): boolean {
   return readStorage("cadris.raw-cache-only") === "true";
 }
 
+export function loadAutoSyncXmp(): boolean {
+  return readStorage("cadris.auto-sync-xmp") === "true";
+}
+
+export function loadExternalEditorPath(): string {
+  return readStorage("cadris.external-editor") ?? "";
+}
+
 export function loadBurstGapMs(): number {
   const value = Number(readStorage("cadris.burst-gap-ms"));
   return Number.isFinite(value) && value >= 500 && value <= 5000 ? value : 1500;

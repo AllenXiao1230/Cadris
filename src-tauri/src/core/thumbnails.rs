@@ -492,6 +492,258 @@ pub(crate) fn read_raw_exif_orientation(photo_path: &Path) -> Option<image::meta
     image::metadata::Orientation::from_exif(value as u8)
 }
 
+const CANON_CR3_META_UUID: [u8; 16] = [
+    0x85, 0xC0, 0xB6, 0x87, 0x82, 0x0F, 0x11, 0xE0, 0x81, 0x11, 0xF4, 0xCE, 0x46, 0x2B, 0x66, 0x36,
+];
+const CANON_CR3_PRVW_UUID: [u8; 16] = [
+    0xEA, 0xF4, 0x2B, 0x5E, 0x1C, 0x98, 0x4B, 0x88, 0xB9, 0xFB, 0xB7, 0xDC, 0x40, 0x6E, 0x4D, 0x16,
+];
+
+fn read_isobmff_box_header(
+    file: &mut fs::File,
+    pos: u64,
+    limit: u64,
+) -> Option<([u8; 4], u64, u64)> {
+    if pos.checked_add(8)? > limit {
+        return None;
+    }
+    file.seek(SeekFrom::Start(pos)).ok()?;
+    let mut header = [0u8; 8];
+    file.read_exact(&mut header).ok()?;
+    let size32 = u32::from_be_bytes([header[0], header[1], header[2], header[3]]) as u64;
+    let box_type = [header[4], header[5], header[6], header[7]];
+    let (total_size, header_len) = match size32 {
+        0 => (limit.checked_sub(pos)?, 8_u64),
+        1 => {
+            if pos.checked_add(16)? > limit {
+                return None;
+            }
+            let mut ext = [0u8; 8];
+            file.read_exact(&mut ext).ok()?;
+            (u64::from_be_bytes(ext), 16_u64)
+        }
+        other => (other, 8_u64),
+    };
+    if total_size < header_len {
+        return None;
+    }
+    let end = pos.checked_add(total_size)?.min(limit);
+    Some((box_type, pos + header_len, end))
+}
+
+fn scan_cr3_prvw_box(
+    file: &mut fs::File,
+    payload_start: u64,
+    payload_end: u64,
+    ranges: &mut Vec<(u64, usize)>,
+) {
+    let payload_len = payload_end.saturating_sub(payload_start);
+    if payload_len < 32 {
+        return;
+    }
+    let probe_len = payload_len.min(64) as usize;
+    if file.seek(SeekFrom::Start(payload_start)).is_err() {
+        return;
+    }
+    let mut probe = vec![0u8; probe_len];
+    if file.read_exact(&mut probe).is_err() {
+        return;
+    }
+    if let Some(rel_soi) = probe
+        .windows(3)
+        .position(|window| window == [0xFF, 0xD8, 0xFF])
+    {
+        let jpeg_offset = payload_start + rel_soi as u64;
+        let jpeg_len = payload_end.saturating_sub(jpeg_offset) as usize;
+        if (1024..=MAX_EMBEDDED_JPEG_BYTES).contains(&jpeg_len) {
+            ranges.push((jpeg_offset, jpeg_len));
+        }
+    }
+}
+
+fn scan_cr3_stbl_box(
+    file: &mut fs::File,
+    start: u64,
+    end: u64,
+    file_len: u64,
+    ranges: &mut Vec<(u64, usize)>,
+) {
+    let mut chunk_offset: Option<u64> = None;
+    let mut sample_size: Option<usize> = None;
+    let mut pos = start;
+    let mut visited = 0_usize;
+    while pos < end && visited < 64 {
+        visited += 1;
+        let Some((box_type, body_start, box_end)) = read_isobmff_box_header(file, pos, end) else {
+            break;
+        };
+        match &box_type {
+            b"stco" if box_end.saturating_sub(body_start) >= 12 => {
+                if file.seek(SeekFrom::Start(body_start)).is_ok() {
+                    let mut buf = [0u8; 12];
+                    if file.read_exact(&mut buf).is_ok() {
+                        let count = u32::from_be_bytes([buf[4], buf[5], buf[6], buf[7]]);
+                        if count >= 1 {
+                            chunk_offset =
+                                Some(u32::from_be_bytes([buf[8], buf[9], buf[10], buf[11]]) as u64);
+                        }
+                    }
+                }
+            }
+            b"co64" if box_end.saturating_sub(body_start) >= 16 => {
+                if file.seek(SeekFrom::Start(body_start)).is_ok() {
+                    let mut buf = [0u8; 16];
+                    if file.read_exact(&mut buf).is_ok() {
+                        let count = u32::from_be_bytes([buf[4], buf[5], buf[6], buf[7]]);
+                        if count >= 1 {
+                            chunk_offset = Some(u64::from_be_bytes([
+                                buf[8], buf[9], buf[10], buf[11], buf[12], buf[13], buf[14],
+                                buf[15],
+                            ]));
+                        }
+                    }
+                }
+            }
+            b"stsz"
+                if box_end.saturating_sub(body_start) >= 12
+                    && file.seek(SeekFrom::Start(body_start)).is_ok() =>
+            {
+                let mut buf = [0u8; 16];
+                let avail = (box_end - body_start).min(16) as usize;
+                if file.read_exact(&mut buf[..avail]).is_ok() {
+                    let fixed = u32::from_be_bytes([buf[4], buf[5], buf[6], buf[7]]) as usize;
+                    if fixed > 0 {
+                        sample_size = Some(fixed);
+                    } else if avail >= 16 {
+                        let count = u32::from_be_bytes([buf[8], buf[9], buf[10], buf[11]]);
+                        if count >= 1 {
+                            sample_size =
+                                Some(u32::from_be_bytes([buf[12], buf[13], buf[14], buf[15]])
+                                    as usize);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        if box_end <= pos {
+            break;
+        }
+        pos = box_end;
+    }
+
+    if let (Some(offset), Some(length)) = (chunk_offset, sample_size) {
+        if (1024..=MAX_EMBEDDED_JPEG_BYTES).contains(&length)
+            && offset
+                .checked_add(length as u64)
+                .is_some_and(|tail| tail <= file_len)
+        {
+            ranges.push((offset, length));
+        }
+    }
+}
+
+fn scan_cr3_container(
+    file: &mut fs::File,
+    start: u64,
+    end: u64,
+    file_len: u64,
+    depth: u8,
+    budget: &mut usize,
+    ranges: &mut Vec<(u64, usize)>,
+) {
+    if depth > 8 {
+        return;
+    }
+    let mut pos = start;
+    while pos < end && *budget > 0 {
+        *budget -= 1;
+        let Some((box_type, body_start, box_end)) = read_isobmff_box_header(file, pos, end) else {
+            break;
+        };
+        match &box_type {
+            b"PRVW" | b"THMB" => scan_cr3_prvw_box(file, body_start, box_end, ranges),
+            b"stbl" => scan_cr3_stbl_box(file, body_start, box_end, file_len, ranges),
+            b"moov" | b"trak" | b"mdia" | b"minf" => {
+                scan_cr3_container(
+                    file,
+                    body_start,
+                    box_end,
+                    file_len,
+                    depth + 1,
+                    budget,
+                    ranges,
+                );
+            }
+            b"uuid"
+                if box_end.saturating_sub(body_start) >= 16
+                    && file.seek(SeekFrom::Start(body_start)).is_ok() =>
+            {
+                let mut uuid = [0u8; 16];
+                if file.read_exact(&mut uuid).is_ok() {
+                    if uuid == CANON_CR3_META_UUID {
+                        scan_cr3_container(
+                            file,
+                            body_start + 16,
+                            box_end,
+                            file_len,
+                            depth + 1,
+                            budget,
+                            ranges,
+                        );
+                    } else if uuid == CANON_CR3_PRVW_UUID {
+                        scan_cr3_container(
+                            file,
+                            body_start + 16,
+                            box_end,
+                            file_len,
+                            depth + 1,
+                            budget,
+                            ranges,
+                        );
+                        if box_end.saturating_sub(body_start + 24) >= 32 {
+                            scan_cr3_container(
+                                file,
+                                body_start + 24,
+                                box_end,
+                                file_len,
+                                depth + 1,
+                                budget,
+                                ranges,
+                            );
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        if box_end <= pos {
+            break;
+        }
+        pos = box_end;
+    }
+}
+
+fn collect_cr3_jpeg_ranges(file: &mut fs::File, file_len: u64) -> Option<Vec<(u64, usize)>> {
+    if file_len < 24 || file.seek(SeekFrom::Start(0)).is_err() {
+        return None;
+    }
+    let mut head = [0u8; 24];
+    file.read_exact(&mut head).ok()?;
+    if &head[4..8] != b"ftyp" {
+        return None;
+    }
+    let major = &head[8..12];
+    let has_crx = major == b"crx " || head[16..24].windows(4).any(|brand| brand == b"crx ");
+    if !has_crx {
+        return None;
+    }
+    let mut ranges = Vec::new();
+    let mut budget = 512_usize;
+    scan_cr3_container(file, 0, file_len, file_len, 0, &mut budget, &mut ranges);
+    Some(ranges)
+}
+
 pub fn extract_embedded_jpeg_preview(
     photo_path: &Path,
     min_longest_edge: u32,
@@ -502,6 +754,8 @@ pub fn extract_embedded_jpeg_preview(
     let mut ranges = Vec::new();
     if let Some(range) = read_raf_jpeg_range(&mut file, file_len) {
         ranges.push(range);
+    } else if let Some(cr3_ranges) = collect_cr3_jpeg_ranges(&mut file, file_len) {
+        ranges = cr3_ranges;
     } else {
         ranges = collect_tiff_jpeg_ranges(&mut file, file_len);
     }

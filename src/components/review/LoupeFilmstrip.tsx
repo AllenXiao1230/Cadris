@@ -93,6 +93,9 @@ export function LoupeFilmstrip({
               {assist?.recommendedBest && (
                 <span className="filmstrip-ai-dot" aria-hidden="true" title="AI 推薦最佳" />
               )}
+              {photo.colorLabel && photo.colorLabel !== "none" && (
+                <span className={`filmstrip-color-dot ${photo.colorLabel}`} aria-hidden="true" />
+              )}
             </button>
           );
         })}

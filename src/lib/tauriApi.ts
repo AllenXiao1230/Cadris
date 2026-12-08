@@ -5,9 +5,12 @@ import type {
   BatchDecisionSaveResult,
   BurstBestFrame,
   CacheStatus,
+  ColorLabel,
+  CopyPicksResult,
   Decision,
   DecisionHistoryEntry,
   DecisionMigrationConflict,
+  ImportDecisionsResult,
   NativeSyncStatus,
   Photo,
   PreviewProfile,
@@ -15,6 +18,7 @@ import type {
   ReviewSnapshot,
   SnapshotMergeResult,
   ThumbnailVariant,
+  XmpSyncResult,
 } from "../types/photo";
 
 export const tauriApi = {
@@ -36,6 +40,10 @@ export const tauriApi = {
     invoke<BatchDecisionSaveResult>("save_decisions_batch", { root, relativePaths, decision }),
   saveRatingsBatch: (root: string, relativePaths: string[], rating: number) =>
     invoke<void>("save_ratings_batch", { root, relativePaths, rating }),
+  saveColorLabelsBatch: (root: string, relativePaths: string[], colorLabel: ColorLabel) =>
+    invoke<void>("save_color_labels_batch", { root, relativePaths, colorLabel }),
+  savePhotoNote: (root: string, relativePath: string, note: string) =>
+    invoke<void>("save_photo_note", { root, relativePath, note }),
   decisionHistory: (root: string, relativePath: string) =>
     invoke<DecisionHistoryEntry[]>("decision_history", { root, relativePath }),
   restoreHistoryEntry: (root: string, id: number) =>
@@ -75,6 +83,22 @@ export const tauriApi = {
 
   exportDecisions: (root: string, format: "csv" | "json" | "xmp", destination: string) =>
     invoke<void>("export_decisions", { root, request: { format, destination } }),
+  copyPicksToFolder: (
+    root: string,
+    request: { destination: string; relativePaths: string[]; preserveStructure: boolean },
+  ) => invoke<CopyPicksResult>("copy_picks_to_folder", { root, request }),
+  syncXmpSidecars: (root: string, relativePaths?: string[]) =>
+    invoke<XmpSyncResult>("sync_xmp_sidecars", { root, relativePaths: relativePaths ?? null }),
+  importExternalDecisions: (params: {
+    root: string;
+    source: "xmp" | "finder" | "json";
+    jsonPath?: string | null;
+    onlyUnreviewed: boolean;
+  }) => invoke<ImportDecisionsResult>("import_external_decisions", params),
+  revealInFileManager: (root: string, relativePath: string) =>
+    invoke<void>("reveal_in_file_manager", { root, relativePath }),
+  openInExternalEditor: (root: string, relativePath: string, editorPath?: string | null) =>
+    invoke<void>("open_in_external_editor", { root, relativePath, editorPath: editorPath || null }),
   nativeSyncStatus: (root: string) =>
     invoke<NativeSyncStatus>("native_sync_status", { root }),
   retryNativeSync: (root: string) =>

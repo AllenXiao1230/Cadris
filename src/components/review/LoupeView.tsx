@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent, type RefObject } from "react";
-import { defaultShortcuts, labels, LOUPE_MAX_SCALE, LOUPE_MIN_SCALE } from "../../lib/constants";
-import { bytes, ratingLabel, shortcutLabel } from "../../lib/format";
+import { colorLabels, defaultShortcuts, labels, LOUPE_MAX_SCALE, LOUPE_MIN_SCALE } from "../../lib/constants";
+import { bytes, isMacPlatform, ratingLabel, shortcutLabel } from "../../lib/format";
 import { GLASS_LIVE_OVERLAY_OPTICS } from "../../lib/glassOptics";
 import { buildClippingOverlay, buildFocusPeakingOverlay } from "../../lib/imageDiagnostics";
 import type {
   AssistanceResult,
   BurstInfo,
+  ColorLabel,
   DecisionHistoryEntry,
   FaceFocusMetric,
   LibraryItem,
@@ -102,6 +103,10 @@ type LoupeViewProps = {
   onAddBurstToComparison: () => void;
   onMarkBurstBest: () => void;
   onRestoreHistory: (entry: DecisionHistoryEntry) => void;
+  onColorLabel?: (color: ColorLabel) => void;
+  onSaveNote?: (relativePath: string, note: string) => void;
+  onRevealInFileManager?: () => void;
+  onOpenExternalEditor?: () => void;
 };
 
 export function LoupeView({
@@ -138,9 +143,15 @@ export function LoupeView({
   onAddBurstToComparison,
   onMarkBurstBest,
   onRestoreHistory,
+  onColorLabel,
+  onSaveNote,
+  onRevealInFileManager,
+  onOpenExternalEditor,
 }: LoupeViewProps) {
   const [fitScale, setFitScale] = useState(1);
   const [loadedImage, setLoadedImage] = useState<HTMLImageElement | null>(null);
+  const [noteDraft, setNoteDraft] = useState(current.note ?? "");
+  const noteTimerRef = useRef<number | null>(null);
   const overlayCanvasRef = useRef<HTMLCanvasElement>(null);
   const scaleRef = useRef(scale);
   scaleRef.current = scale;
@@ -161,7 +172,16 @@ export function LoupeView({
   useEffect(() => {
     setFitScale(1);
     setLoadedImage(null);
-  }, [current.relativePath]);
+    setNoteDraft(current.note ?? "");
+    if (noteTimerRef.current !== null) {
+      window.clearTimeout(noteTimerRef.current);
+      noteTimerRef.current = null;
+    }
+  }, [current.relativePath, current.note]);
+
+  useEffect(() => () => {
+    if (noteTimerRef.current !== null) window.clearTimeout(noteTimerRef.current);
+  }, []);
 
   useEffect(() => {
     const update = () => updateFitScale();
@@ -436,6 +456,72 @@ export function LoupeView({
           <dt>曝光</dt><dd>{current.exposure ?? "—"}</dd>
           <dt>星等</dt><dd>{ratingLabel(current.rating)}</dd>
         </dl>
+        {onColorLabel && (
+          <section className="color-note-summary" aria-label="色彩標籤與單張備註">
+            <b>色彩標籤</b>
+            <div className="color-label-row" role="group" aria-label="設定色彩標籤">
+              {(["red", "yellow", "blue", "purple"] as const).map((color) => {
+                const active = current.colorLabel === color;
+                const keyName = shortcutLabel(shortcuts[`color-${color}`]);
+                return (
+                  <button
+                    key={color}
+                    type="button"
+                    aria-pressed={active}
+                    className={active ? `color-chip ${color} active` : `color-chip ${color}`}
+                    onClick={() => onColorLabel(color)}
+                    title={`${colorLabels[color]} (${keyName})`}
+                  >
+                    <span className={`color-dot ${color}`} aria-hidden="true" />
+                    {colorLabels[color]}
+                  </button>
+                );
+              })}
+            </div>
+            {onSaveNote && (
+              <label className="photo-note-field">
+                <span>單張備註</span>
+                <textarea
+                  rows={2}
+                  value={noteDraft}
+                  placeholder="輸入交片或修圖備註（會同步至 XMP 描述）…"
+                  onChange={(event) => {
+                    const next = event.target.value;
+                    setNoteDraft(next);
+                    if (noteTimerRef.current !== null) window.clearTimeout(noteTimerRef.current);
+                    noteTimerRef.current = window.setTimeout(() => {
+                      noteTimerRef.current = null;
+                      onSaveNote(current.relativePath, next);
+                    }, 500);
+                  }}
+                  onBlur={() => {
+                    if (noteTimerRef.current !== null) {
+                      window.clearTimeout(noteTimerRef.current);
+                      noteTimerRef.current = null;
+                    }
+                    if (noteDraft.trim() !== (current.note ?? "").trim()) {
+                      onSaveNote(current.relativePath, noteDraft);
+                    }
+                  }}
+                />
+              </label>
+            )}
+          </section>
+        )}
+        {(onRevealInFileManager || onOpenExternalEditor) && (
+          <section className="external-actions-summary" aria-label="外部檔案操作">
+            {onRevealInFileManager && (
+              <button type="button" onClick={onRevealInFileManager}>
+                {isMacPlatform() ? "在 Finder 顯示" : "在檔案總管顯示"}
+              </button>
+            )}
+            {onOpenExternalEditor && (
+              <button type="button" onClick={onOpenExternalEditor}>
+                外部編輯器開啟
+              </button>
+            )}
+          </section>
+        )}
         {history.length > 0 && (
           <section className="history-summary">
             <b>決策歷程</b>

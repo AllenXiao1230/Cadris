@@ -17,6 +17,7 @@ import { AiAnalysisBar } from "./components/layout/AiAnalysisBar";
 import { AppHeader } from "./components/layout/AppHeader";
 import { BottomDock } from "./components/layout/BottomDock";
 import { CommandPalette, type CommandItem } from "./components/layout/CommandPalette";
+import { CopyPicksDialog } from "./components/layout/CopyPicksDialog";
 import { EmptyLibraryState } from "./components/layout/EmptyLibraryState";
 import { LibraryToolbar } from "./components/layout/LibraryToolbar";
 import { ResumeSessionBanner } from "./components/layout/ResumeSessionBanner";
@@ -32,7 +33,7 @@ import { useAiAssistance } from "./hooks/useAiAssistance";
 import { usePhotoKeyboard } from "./hooks/usePhotoKeyboard";
 import { usePreferences } from "./hooks/usePreferences";
 import { useViewportPanZoom } from "./hooks/useViewportPanZoom";
-import { emptyAdvancedFilter, GRID_GAP, GRID_PADDING, labels, shortcutGroups, themeLabels } from "./lib/constants";
+import { colorLabels, emptyAdvancedFilter, GRID_GAP, GRID_PADDING, labels, shortcutGroups, themeLabels } from "./lib/constants";
 import {
   captureDateKey,
   captureTime,
@@ -59,6 +60,9 @@ import type {
   AdvancedFilter,
   BurstInfo,
   CacheStatus,
+  ColorLabel,
+  CopyPicksProgress,
+  CopyPicksResult,
   Decision,
   DecisionHistoryEntry,
   DecisionMigrationConflict,
@@ -106,6 +110,10 @@ export default function App() {
     setPreloadCount,
     rawCacheOnly,
     setRawCacheOnly,
+    autoSyncXmp,
+    setAutoSyncXmp,
+    externalEditorPath,
+    setExternalEditorPath,
     recentLibraries,
     rememberRecentLibrary,
     removeRecentLibrary,
@@ -183,6 +191,10 @@ export default function App() {
   const [showFocusPeaking, setShowFocusPeaking] = useState(false);
   const [activeFaceIndex, setActiveFaceIndex] = useState(-1);
   const [aiBatchDialogOpen, setAiBatchDialogOpen] = useState(false);
+  const [copyPicksOpen, setCopyPicksOpen] = useState(false);
+  const [copyingPicks, setCopyingPicks] = useState(false);
+  const [copyPicksProgress, setCopyPicksProgress] = useState<CopyPicksProgress | null>(null);
+  const [copyPicksResult, setCopyPicksResult] = useState<CopyPicksResult | null>(null);
   const [resumeOffer, setResumeOffer] = useState<{
     photoName: string;
     relativePath: string;
@@ -267,6 +279,7 @@ export default function App() {
         if (advancedFilter.dateTo && (!captured || captured > advancedFilter.dateTo)) return false;
       }
       if (minRatingNum && photo.rating < minRatingNum) return false;
+      if (advancedFilter.colorLabel !== "all" && (photo.colorLabel ?? "none") !== advancedFilter.colorLabel) return false;
       if (minSizeBytes && photo.size < minSizeBytes) return false;
       if (maxSizeBytes && photo.size > maxSizeBytes) return false;
       if (advancedFilter.assistance !== "all") {
@@ -878,19 +891,41 @@ export default function App() {
     return () => { cancelled = true; };
   }, [root, view, current?.relativePath, current?.decision, current?.rating]);
 
+  useEffect(() => {
+    if (!root) {
+      setCopyPicksProgress(null);
+      return;
+    }
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    void listen<CopyPicksProgress>("cadris://copy-picks-progress", (event) => {
+      if (disposed || event.payload.root !== root) return;
+      setCopyPicksProgress(event.payload);
+    }).then((stop) => {
+      if (disposed) stop();
+      else unlisten = stop;
+    }).catch(() => undefined);
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [root]);
+
+  const maybeAutoSyncXmp = useCallback((relativePaths: string[]) => {
+    if (!autoSyncXmp || !root || !relativePaths.length) return;
+    void tauriApi.syncXmpSidecars(root, relativePaths).catch(() => undefined);
+  }, [autoSyncXmp, root]);
+
   async function decision(value: Decision, fromShortcut = false) {
     const targets = selectedPhotos.length ? selectedPhotos : currentItem?.kind === "pair" ? currentItem.photos : current ? [current] : [];
     if (!root || !targets.length || saving || targets.every((photo) => photo.decision === value)) return;
     const libGen = libraryGenerationRef.current;
     setSaving(true);
     try {
-      const result = await tauriApi.saveDecisionsBatch(
-        root,
-        targets.map((photo) => photo.relativePath),
-        value,
-      );
+      const targetPathList = targets.map((photo) => photo.relativePath);
+      const result = await tauriApi.saveDecisionsBatch(root, targetPathList, value);
       if (libraryGenerationRef.current !== libGen) return;
-      const targetPaths = new Set(targets.map((photo) => photo.relativePath));
+      const targetPaths = new Set(targetPathList);
       setPhotos((all) => all.map((item) => (targetPaths.has(item.relativePath) ? { ...item, decision: value } : item)));
       const action: LastAction = {
         photos: targets.map((photo) => ({ relativePath: photo.relativePath, name: photo.name, before: photo.decision })),
@@ -898,6 +933,7 @@ export default function App() {
         after: value,
       };
       setUndoStack((stack) => [...stack.slice(-(MAX_UNDO_HISTORY - 1)), action]);
+      maybeAutoSyncXmp(targetPathList);
       const subject = targets.length > 1 ? `${targets.length} 張照片` : targets[0].name;
       setStatus(
         result.pendingNativeSync
@@ -924,9 +960,10 @@ export default function App() {
     const libGen = libraryGenerationRef.current;
     setSaving(true);
     try {
-      await tauriApi.saveRatingsBatch(root, targets.map((photo) => photo.relativePath), value);
+      const targetPathList = targets.map((photo) => photo.relativePath);
+      await tauriApi.saveRatingsBatch(root, targetPathList, value);
       if (libraryGenerationRef.current !== libGen) return;
-      const targetPaths = new Set(targets.map((photo) => photo.relativePath));
+      const targetPaths = new Set(targetPathList);
       setPhotos((all) => all.map((item) => (targetPaths.has(item.relativePath) ? { ...item, rating: value } : item)));
       const action: LastAction = {
         photos: targets.map((photo) => ({ relativePath: photo.relativePath, name: photo.name, before: photo.rating })),
@@ -934,6 +971,7 @@ export default function App() {
         after: value,
       };
       setUndoStack((stack) => [...stack.slice(-(MAX_UNDO_HISTORY - 1)), action]);
+      maybeAutoSyncXmp(targetPathList);
       const subject = targets.length > 1 ? `${targets.length} 張照片` : targets[0].name;
       setStatus(`${subject} 已設為 ${ratingLabel(value)}。`);
       if (fromShortcut) notify(`${value}　${ratingLabel(value)}`);
@@ -945,6 +983,155 @@ export default function App() {
       if (libraryGenerationRef.current === libGen) setSaving(false);
     }
   }
+
+  async function applyColorLabel(color: ColorLabel, fromShortcut = false) {
+    const targets = selectedPhotos.length ? selectedPhotos : currentItem?.kind === "pair" ? currentItem.photos : current ? [current] : [];
+    if (!root || !targets.length || saving) return;
+    const nextColor: ColorLabel = targets.every((photo) => (photo.colorLabel ?? "none") === color) ? "none" : color;
+    const libGen = libraryGenerationRef.current;
+    setSaving(true);
+    try {
+      const targetPathList = targets.map((photo) => photo.relativePath);
+      await tauriApi.saveColorLabelsBatch(root, targetPathList, nextColor);
+      if (libraryGenerationRef.current !== libGen) return;
+      const targetPaths = new Set(targetPathList);
+      setPhotos((all) => all.map((item) => (targetPaths.has(item.relativePath) ? { ...item, colorLabel: nextColor } : item)));
+      const action: LastAction = {
+        photos: targets.map((photo) => ({
+          relativePath: photo.relativePath,
+          name: photo.name,
+          before: photo.colorLabel ?? "none",
+        })),
+        field: "colorLabel",
+        after: nextColor,
+      };
+      setUndoStack((stack) => [...stack.slice(-(MAX_UNDO_HISTORY - 1)), action]);
+      maybeAutoSyncXmp(targetPathList);
+      const subject = targets.length > 1 ? `${targets.length} 張照片` : targets[0].name;
+      setStatus(`${subject} 色彩標籤已設為${colorLabels[nextColor]}。`);
+      if (fromShortcut || targets.length > 0) notify(`色標：${colorLabels[nextColor]}`, true);
+    } catch {
+      if (libraryGenerationRef.current === libGen) {
+        setStatus("色彩標籤尚未保存，請確認圖庫可寫入。");
+      }
+    } finally {
+      if (libraryGenerationRef.current === libGen) setSaving(false);
+    }
+  }
+
+  async function savePhotoNote(relativePath: string, note: string) {
+    if (!root) return;
+    const trimmed = note.trim();
+    const libGen = libraryGenerationRef.current;
+    const pairPaths = currentItem?.kind === "pair" && currentItem.photos.some((photo) => photo.relativePath === relativePath)
+      ? currentItem.photos.map((photo) => photo.relativePath)
+      : [relativePath];
+    try {
+      await Promise.all(pairPaths.map((path) => tauriApi.savePhotoNote(root, path, trimmed)));
+      if (libraryGenerationRef.current !== libGen) return;
+      const pathSet = new Set(pairPaths);
+      setPhotos((all) => all.map((photo) => (pathSet.has(photo.relativePath) ? { ...photo, note: trimmed } : photo)));
+      maybeAutoSyncXmp(pairPaths);
+      setStatus("已儲存單張備註。");
+    } catch {
+      if (libraryGenerationRef.current === libGen) setStatus("無法儲存單張備註。");
+    }
+  }
+
+  async function startCopyPicks(params: { destination: string; relativePaths: string[]; preserveStructure: boolean }) {
+    if (!root || copyingPicks) return;
+    const libGen = libraryGenerationRef.current;
+    setCopyingPicks(true);
+    setCopyPicksResult(null);
+    setCopyPicksProgress(null);
+    try {
+      const result = await tauriApi.copyPicksToFolder(root, params);
+      if (libraryGenerationRef.current !== libGen) return;
+      setCopyPicksResult(result);
+      const summary = `已複製 ${result.copied} 個檔案${result.skipped ? `、略過 ${result.skipped} 個相同檔` : ""}${result.renamed ? `、自動改名 ${result.renamed} 個` : ""}`;
+      setStatus(summary);
+      notify(summary);
+    } catch (error) {
+      if (libraryGenerationRef.current === libGen) {
+        const message = typeof error === "string" ? error : "無法複製精選照片至指定資料夾。";
+        setStatus(message);
+        notify(message);
+      }
+    } finally {
+      if (libraryGenerationRef.current === libGen) setCopyingPicks(false);
+    }
+  }
+
+  async function syncInplaceXmp() {
+    if (!root) return;
+    try {
+      const result = await tauriApi.syncXmpSidecars(root);
+      const summary = `已安全寫入／合併 ${result.written} 個同目錄 .xmp（略過 ${result.skipped} 張未修改）`;
+      setStatus(summary);
+      notify(summary);
+    } catch {
+      setStatus("無法寫入同目錄 .xmp，請確認圖庫資料夾具寫入權限。");
+    }
+  }
+
+  async function importExternalDecisions(source: "xmp" | "finder" | "json") {
+    if (!root) return;
+    let jsonPath: string | null = null;
+    if (source === "json") {
+      try {
+        const picked = await open({
+          directory: false,
+          multiple: false,
+          title: "選擇 Cadris JSON 決定清單",
+          filters: [{ name: "JSON", extensions: ["json"] }],
+        });
+        if (typeof picked !== "string") return;
+        jsonPath = picked;
+      } catch {
+        setStatus("無法開啟檔案選取對話框。");
+        return;
+      }
+    }
+    try {
+      const result = await tauriApi.importExternalDecisions({ root, source, jsonPath, onlyUnreviewed: true });
+      await scan(root);
+      const summary = `已匯入 ${result.imported} 筆既有決定（略過 ${result.skipped} 張已審照片）`;
+      setStatus(summary);
+      notify(summary);
+    } catch (error) {
+      const message = typeof error === "string" ? error : "匯入既有決定失敗。";
+      setStatus(message);
+      notify(message);
+    }
+  }
+
+  async function chooseExternalEditor() {
+    try {
+      const picked = await open({ directory: false, multiple: false, title: "選擇外部修圖應用程式" });
+      if (typeof picked === "string") {
+        setExternalEditorPath(picked);
+        notify("已設定外部編輯器");
+      }
+    } catch {
+      setStatus("無法開啟應用程式選取對話框。");
+    }
+  }
+
+  const revealCurrentPhoto = useCallback(() => {
+    if (!root || !current) return;
+    void tauriApi.revealInFileManager(root, current.relativePath).catch(() => {
+      setStatus("無法在檔案管理員顯示此照片。");
+    });
+  }, [current, root]);
+
+  const openCurrentInExternalEditor = useCallback(() => {
+    if (!root || !current) return;
+    void tauriApi.openInExternalEditor(root, current.relativePath, externalEditorPath || null).catch((error) => {
+      const message = typeof error === "string" ? error : "無法以外部編輯器開啟此照片。";
+      setStatus(message);
+      notify(message);
+    });
+  }, [current, externalEditorPath, root]);
 
   async function undo() {
     if (!root || !lastAction || saving) return;
@@ -965,6 +1152,19 @@ export default function App() {
         const before = new Map(lastAction.photos.map((photo) => [photo.relativePath, photo.before as Decision]));
         setPhotos((all) => all.map((item) => (before.has(item.relativePath) ? { ...item, decision: before.get(item.relativePath)! } : item)));
         setStatus(results.some((result) => result.pendingNativeSync) ? `已復原 ${subject} 的旗標；${nativeTagSystem}會自動重試同步。` : `已復原 ${subject} 的旗標。`);
+      } else if (lastAction.field === "colorLabel") {
+        const groups = new Map<ColorLabel, string[]>();
+        for (const photo of lastAction.photos) {
+          const prev = (photo.before as ColorLabel) ?? "none";
+          const list = groups.get(prev);
+          if (list) list.push(photo.relativePath);
+          else groups.set(prev, [photo.relativePath]);
+        }
+        await Promise.all([...groups].map(([prev, relativePaths]) => tauriApi.saveColorLabelsBatch(root, relativePaths, prev)));
+        if (libraryGenerationRef.current !== libGen) return;
+        const before = new Map(lastAction.photos.map((photo) => [photo.relativePath, (photo.before as ColorLabel) ?? "none"]));
+        setPhotos((all) => all.map((item) => (before.has(item.relativePath) ? { ...item, colorLabel: before.get(item.relativePath)! } : item)));
+        setStatus(`已復原 ${subject} 的色彩標籤。`);
       } else {
         const groups = new Map<number, string[]>();
         for (const photo of lastAction.photos) {
@@ -979,6 +1179,7 @@ export default function App() {
         setPhotos((all) => all.map((item) => (before.has(item.relativePath) ? { ...item, rating: before.get(item.relativePath)! } : item)));
         setStatus(`已復原 ${subject} 的星等。`);
       }
+      maybeAutoSyncXmp(lastAction.photos.map((photo) => photo.relativePath));
       setUndoStack((stack) => stack.slice(0, -1));
       notify("已復原上一個動作");
     } catch {
@@ -1607,6 +1808,40 @@ export default function App() {
         onSelect: () => { void saveSnapshot(); },
       },
       {
+        id: "action:copy-picks",
+        group: "操作",
+        label: "複製精選照片至資料夾…",
+        keywords: "copy picks export deliver 複製 精選 交片",
+        disabled: !root || !hasPhotos,
+        onSelect: () => { setSettings(false); setCopyPicksResult(null); setCopyPicksOpen(true); },
+      },
+      {
+        id: "action:sync-xmp-inplace",
+        group: "操作",
+        label: "寫入同目錄 .xmp Sidecar（安全合併）",
+        keywords: "xmp sidecar lightroom capture one 同步 合併",
+        disabled: !root || !hasPhotos,
+        onSelect: () => { void syncInplaceXmp(); },
+      },
+      {
+        id: "action:reveal-current",
+        group: "操作",
+        label: isMacPlatform() ? "在 Finder 中顯示目前照片" : "在檔案總管中顯示目前照片",
+        shortcut: isMacPlatform() ? "⌘R" : "Ctrl+R",
+        keywords: "reveal finder explorer show file 顯示 檔案",
+        disabled: !root || !current,
+        onSelect: revealCurrentPhoto,
+      },
+      {
+        id: "action:open-external-editor",
+        group: "操作",
+        label: "以外部修圖軟體開啟目前照片",
+        shortcut: isMacPlatform() ? "⌘E" : "Ctrl+E",
+        keywords: "edit external lightroom photoshop capture one 編輯器",
+        disabled: !root || !current,
+        onSelect: openCurrentInExternalEditor,
+      },
+      {
         id: "action:export-csv",
         group: "操作",
         label: "匯出決定清單（CSV）",
@@ -1702,7 +1937,7 @@ export default function App() {
     setShortcutStatus,
     settings,
     onCloseSettings: closeSettings,
-    commandPaletteOpen: commandPaletteOpen || aiBatchDialogOpen,
+    commandPaletteOpen: commandPaletteOpen || aiBatchDialogOpen || copyPicksOpen,
     onToggleCommandPalette: () => setCommandPaletteOpen((openState) => !openState),
     onToggleFilmstrip: toggleFilmstrip,
     onToggleClipping: () => setShowClipping((on) => {
@@ -1731,6 +1966,9 @@ export default function App() {
     toggleComparison: () => toggleComparison(),
     decision,
     rating,
+    colorLabel: applyColorLabel,
+    onRevealCurrent: revealCurrentPhoto,
+    onOpenExternalEditor: openCurrentInExternalEditor,
     undo,
     gridSize,
     setGridSize,
@@ -1814,6 +2052,7 @@ export default function App() {
                 if (comparisonPhotos.length >= 2) openComparison();
                 else notify("先將保留候選加入比較");
               }}
+              onOpenCopyPicks={() => { setCopyPicksResult(null); setCopyPicksOpen(true); }}
               onOpenExportSettings={openSettings}
               onDismiss={() => setReviewCompleteDismissed(true)}
             />
@@ -1862,6 +2101,14 @@ export default function App() {
           onDownloadAiModels={() => void downloadAiModels()}
           onDeleteAiModels={() => void deleteAiModels()}
           onRunAssistance={() => void runAssistance()}
+          autoSyncXmp={autoSyncXmp}
+          setAutoSyncXmp={setAutoSyncXmp}
+          externalEditorPath={externalEditorPath}
+          onChooseExternalEditor={() => void chooseExternalEditor()}
+          onClearExternalEditor={() => { setExternalEditorPath(""); notify("已恢復系統預設外部編輯器"); }}
+          onOpenCopyPicks={() => { setCopyPicksResult(null); setCopyPicksOpen(true); }}
+          onSyncInplaceXmp={() => void syncInplaceXmp()}
+          onImportDecisions={(source) => void importExternalDecisions(source)}
           onExport={(format) => void exportLibrary(format)}
         />
       ) : !photos.length ? (
@@ -1944,6 +2191,10 @@ export default function App() {
                 onAddBurstToComparison={addBurstToComparison}
                 onMarkBurstBest={() => void markBurstBest()}
                 onRestoreHistory={restoreHistory}
+                onColorLabel={(color) => void applyColorLabel(color)}
+                onSaveNote={(relativePath, note) => void savePhotoNote(relativePath, note)}
+                onRevealInFileManager={revealCurrentPhoto}
+                onOpenExternalEditor={openCurrentInExternalEditor}
               />
               {filmstripOpen && (
                 <LoupeFilmstrip
@@ -2032,6 +2283,17 @@ export default function App() {
         saving={saving}
         onApply={(plan) => void applyAiBatchPlan(plan)}
         onClose={() => setAiBatchDialogOpen(false)}
+      />
+
+      <CopyPicksDialog
+        open={copyPicksOpen}
+        photos={photos}
+        visiblePhotos={visible}
+        copying={copyingPicks}
+        progress={copyPicksProgress}
+        lastResult={copyPicksResult}
+        onStartCopy={(params) => void startCopyPicks(params)}
+        onClose={() => setCopyPicksOpen(false)}
       />
 
       {dragOverLibrary && (

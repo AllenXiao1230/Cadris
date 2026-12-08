@@ -1,9 +1,17 @@
-import type { AdvancedFilter, Decision, ShortcutAction, ShortcutMap, Theme } from "../types/photo";
+import type { AdvancedFilter, ColorLabel, Decision, ShortcutAction, ShortcutMap, Theme } from "../types/photo";
 
 export const labels: Record<Decision, string> = {
   unreviewed: "未審",
   keep: "保留",
   reject: "淘汰",
+};
+
+export const colorLabels: Record<ColorLabel, string> = {
+  none: "無色標",
+  red: "紅色",
+  yellow: "黃色",
+  blue: "藍色",
+  purple: "紫色",
 };
 
 export const defaultShortcuts: ShortcutMap = {
@@ -16,6 +24,10 @@ export const defaultShortcuts: ShortcutMap = {
   "rating-3": "3",
   "rating-4": "4",
   "rating-5": "5",
+  "color-red": "6",
+  "color-yellow": "7",
+  "color-blue": "8",
+  "color-purple": "9",
   previous: "ArrowLeft",
   next: "ArrowRight",
   "toggle-view": "Space",
@@ -44,6 +56,15 @@ export const shortcutGroups: { title: string; actions: { action: ShortcutAction;
       action: (`rating-${rating}`) as ShortcutAction,
       label: rating ? `${rating} 星` : "清除評等",
     })),
+  },
+  {
+    title: "色彩標籤",
+    actions: [
+      { action: "color-red", label: "紅色標籤" },
+      { action: "color-yellow", label: "黃色標籤" },
+      { action: "color-blue", label: "藍色標籤" },
+      { action: "color-purple", label: "紫色標籤" },
+    ],
   },
   {
     title: "檢視與導覽",
@@ -94,6 +115,7 @@ export const emptyAdvancedFilter: AdvancedFilter = {
   maxSize: "",
   burstOnly: false,
   pairedOnly: false,
+  colorLabel: "all",
   preview: "all",
   assistance: "all",
 };

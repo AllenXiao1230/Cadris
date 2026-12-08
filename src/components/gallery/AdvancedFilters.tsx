@@ -1,6 +1,6 @@
 import { useMemo } from "react";
-import { emptyAdvancedFilter } from "../../lib/constants";
-import type { AdvancedFilter, Photo } from "../../types/photo";
+import { colorLabels, emptyAdvancedFilter } from "../../lib/constants";
+import type { AdvancedFilter, ColorLabel, Photo } from "../../types/photo";
 
 type Props = {
   value: AdvancedFilter;
@@ -31,6 +31,7 @@ const activeFilterChips = (value: AdvancedFilter) => [
   value.maxSize && { key: "maxSize", label: `最大 ${value.maxSize} MB` },
   value.burstOnly && { key: "burstOnly", label: "連拍" },
   value.pairedOnly && { key: "pairedOnly", label: "RAW 配對" },
+  value.colorLabel !== "all" && { key: "colorLabel", label: `色標：${colorLabels[value.colorLabel]}` },
   value.preview !== "all" && { key: "preview", label: `預覽：${value.preview === "ready" ? "可用" : "失敗"}` },
   value.assistance !== "all" && {
     key: "assistance",
@@ -60,6 +61,7 @@ export function AdvancedFilters({ value, photos, analyzingAi, aiAnalyzedCount, a
       <div className="advanced-filter-row">
         <label>智慧集合<select defaultValue="" onChange={(event) => { onSmartCollection(event.target.value); event.currentTarget.value = ""; }}><option value="">套用…</option><option value="unreviewed">待審照片</option><option value="keep">保留照片</option><option value="reject">淘汰照片</option><option value="burst">連拍</option><option value="pair">RAW 配對</option><option value="rated">已評等</option><option value="ai-best">AI 推薦最佳</option><option value="assistance">AI 疑似模糊</option><option value="ai-blink">AI 疑似閉眼</option></select></label>
         <label>最低星等<select value={value.minRating} onChange={(event) => update("minRating", event.target.value)}><option value="">不限</option>{[1, 2, 3, 4, 5].map((rating) => <option key={rating} value={rating}>{rating}★</option>)}</select></label>
+        <label>色彩標籤<select value={value.colorLabel} onChange={(event) => update("colorLabel", event.target.value as "all" | ColorLabel)}><option value="all">全部</option><option value="red">紅色</option><option value="yellow">黃色</option><option value="blue">藍色</option><option value="purple">紫色</option><option value="none">無色標</option></select></label>
         <label className="compact-toggle"><input type="checkbox" checked={value.burstOnly} onChange={(event) => update("burstOnly", event.target.checked)} />連拍</label>
         <label className="compact-toggle"><input type="checkbox" checked={value.pairedOnly} onChange={(event) => update("pairedOnly", event.target.checked)} />RAW 配對</label>
       </div>

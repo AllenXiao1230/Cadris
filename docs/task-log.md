@@ -6,6 +6,16 @@
 
 ## 2026-12-09
 
+### 任務 10：Milestone 3 與 `v0.4.0` 正式版收斂、全套驗證與 macOS 封裝
+- **狀態**：已完成
+- **主要變更**：
+  - **安全複製精選檔（`CopyPicksDialog` + `copy_picks.rs`）**：非破壞複製保留／3 星以上／目前篩選結果至目的地，支援 RAW+JPEG 成對、僅 RAW 或僅已算圖格式與子目錄保留；目標已有相同檔案（size + mtime）安全略過，不同檔自動加 `_2`/`_3` 尾碼避免覆蓋，拒絕複製至來源圖庫之內。
+  - **原地標準 XMP Sidecar 安全合併**：`export.rs` 實作 `merge_xmp_content` 與 `sync_inplace_xmp_sidecars`，原子寫入同目錄 `.xmp` 更新 `xmp:Rating`、`xmp:Label` 與 `dc:description`，完整保留既有 Adobe Camera Raw / Lightroom / Capture One 調色參數與關鍵字；設定頁預設提供一鍵手動寫入並附選配「每次決定自動同步」（預設關閉）。
+  - **色彩標籤（`6`–`9`）與單張備註**：SQLite Schema 升級至 v10（`decisions.color_label`、`decisions.note`），提供紅／黃／藍／紫四色標籤（全採主題語意 token、不使用綠色）、`⌘Z` 復原、macOS 多色 Finder 標籤同步、進階篩選與單張側邊欄自動去抖備註。
+  - **外部決定匯入 ＋ Finder／外部編輯器整合 ＋ 純 Rust Canon CR3 內嵌預覽**：支援從同目錄 `.xmp`、macOS Finder 標籤或 JSON 安全匯入（預設僅補齊未審）；新增 `⌘R`（檔案總管顯示）與 `⌘E`（以系統預設或自訂外部修圖軟體開啟）；於 `thumbnails.rs` 實作純 Rust ISOBMFF 解析器擷取 Canon `.CR3` `PRVW`／JPEG 軌道內嵌預覽。
+  - **版本升級與封裝**：將 `package.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock`、`src-tauri/tauri.conf.json` 統一升版至 `0.4.0`，同步更新 `README.md` 與 `docs/architecture.md`，清理舊版 `0.3.5` 封裝並建置全新 macOS `Cadris.app` 與 `Cadris_0.4.0_aarch64.dmg`。
+- **驗證結果**：`cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、Rust `33/33`（含 Copy Picks、XMP 合併回讀、Schema v10、Canon CR3 預覽與 CoreML 3 模型實機推論）、主題對比 56 組、Vitest `26/26`、`tsc`、`vite build`、`impeccable detect`（0 缺陷）、Playwright Chrome E2E `33/33` 與 macOS `v0.4.0` 正式建置全數通過。
+
 ### 任務 9：Milestone 2（`v0.4.0-M2` — 專業攝影診斷與 AI 人像進階選片）
 - **狀態**：已完成
 - **主要變更**：

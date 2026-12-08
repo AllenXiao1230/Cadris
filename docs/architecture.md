@@ -32,9 +32,9 @@ Cadris/
 │   └── components/
 │       ├── liquid-glass/              # WebGL2 液態玻璃引擎（源自 bilalgursen/liquid-glass：engine、dom-snapshot、GlassLayer、GlassLens）
 │       ├── common/                    # 跨檢視共用元件（CachedPhotoImage、ErrorBoundary、Icon）
-│       ├── layout/                    # 殼層版面元件（Header、Toolbar、BottomDock、Empty、Progress、Banner、CommandPalette、ResumeSessionBanner）
-│       ├── gallery/                   # 虛擬化圖庫與進階篩選（GalleryView、AdvancedFilters）
-│       ├── review/                    # 單張、底片帶與多張比較檢視（LoupeView、LoupeFilmstrip、CompareView）
+│       ├── layout/                    # 殼層版面元件（Header、Toolbar、BottomDock、Empty、Progress、Banner、CommandPalette、ResumeSessionBanner、CopyPicksDialog）
+│       ├── gallery/                   # 虛擬化圖庫、進階篩選與 AI 批次預覽（GalleryView、AdvancedFilters、AiBatchApplyDialog）
+│       ├── review/                    # 單張、直方圖、底片帶與多張比較檢視（LoupeView、LoupeHistogram、LoupeFilmstrip、CompareView）
 │       └── settings/                  # 設定頁面（SettingsPage）
 ├── src-tauri/                         # Rust + Tauri 2 桌面核心
 │   ├── capabilities/default.json      # 主視窗權限設定
@@ -103,6 +103,8 @@ Cadris 採「前端管理檢視與互動狀態、Rust 負責檔案系統與持�
 | `commands::library` | `delete_ai_models` | 移除已下載的離線 ONNX 模型檔案以釋放空間 |
 | `commands::decisions` | `save_decisions_batch` | 在單一交易中批次儲存旗標、寫入歷程並排入 Finder 標籤同步 |
 | `commands::decisions` | `save_ratings_batch` | 在單一交易中批次儲存星等（0–5）與歷程 |
+| `commands::decisions` | `save_color_labels_batch` | 批次儲存色彩標籤（紅／黃／藍／紫／清除）並同步至 macOS Finder 標籤 |
+| `commands::decisions` | `save_photo_note` | 儲存單張備註至 SQLite（可同步至 XMP `dc:description`） |
 | `commands::decisions` | `decision_history` | 查詢單張照片最近 30 筆決策歷程 |
 | `commands::decisions` | `restore_history_entry` | 還原單筆決策歷程並同步更新歷程與標籤佇列 |
 | `commands::decisions` | `burst_best_frames` | 讀取圖庫內已標記的連拍最佳照片 |
@@ -115,6 +117,11 @@ Cadris 採「前端管理檢視與互動狀態、Rust 負責檔案系統與持�
 | `commands::sessions` | `decision_migration_conflicts` | 列出外部重命名導致的多候選路徑衝突 |
 | `commands::sessions` | `resolve_decision_migration` | 依使用者選擇套用（`apply`）、保留（`keep`）或捨棄（`ignore`）舊決定 |
 | `commands::tools` | `export_decisions` | 匯出全圖庫決定為 CSV、JSON 或 `Cadris XMP/` sidecar |
+| `commands::tools` | `copy_picks_to_folder` | 非破壞複製精選檔至目的地（相同檔安全略過、不同檔自動加序號尾碼） |
+| `commands::tools` | `sync_xmp_sidecars` | 原地安全合併寫入同目錄 `.xmp` Sidecar（保留既有 Lightroom／ACR 調色參數） |
+| `commands::tools` | `import_external_decisions` | 從同目錄 `.xmp`、macOS Finder 標籤或 JSON 安全匯入既有決定（預設僅補齊未審） |
+| `commands::tools` | `reveal_in_file_manager` | 在 Finder／檔案總管顯示目前照片 |
+| `commands::tools` | `open_in_external_editor` | 以系統預設或指定之外部修圖軟體開啟目前照片 |
 | `commands::tools` | `native_sync_status` | 查詢原生標籤同步可用性、待同步數與前 100 筆錯誤 |
 | `commands::tools` | `retry_native_sync` | 重試目前待同步佇列 |
 | `commands::tools` | `repair_native_sync` | 依資料庫現有決定重建同步佇列並重新寫入 Finder 標籤 |
@@ -134,7 +141,7 @@ Cadris 採「前端管理檢視與互動狀態、Rust 負責檔案系統與持�
 
 - **執行緒池隔離與前景優先**：掃描（`SCAN_POOL`，最多 8 執行緒）、前景縮圖（`THUMBNAIL_POOL`，最多 6 執行緒）、背景預熱（`WARMUP_POOL`，最多 2 執行緒）與協定回應（`PROTOCOL_POOL`，最多 4 執行緒）各自獨立；只要前景有可視縮圖或單張請求進行中，背景預熱會自動禮讓，並依圖庫順序預熱。
 - **單一快取路徑去重**：同一個快取路徑同時被前景與背景請求時，透過 in-flight 鎖避免重複解碼同一張影像。
-- **RAW 內嵌預覽加速**：Fujifilm `.RAF` 與 TIFF 結構 RAW（`.DNG`、`.NEF`、`.ARW`、`.CR2`、`.ORF`、`.RW2`）在生成 `grid`／`detail` 縮圖時，會優先擷取檔案內嵌 JPEG 預覽並依模式選用 `Bilinear`／`CatmullRom`／`Lanczos3` 縮放，避免為小縮圖呼叫完整 RAW 解馬賽克。
+- **RAW 內嵌預覽加速**：Fujifilm `.RAF`、Canon `.CR3`（ISOBMFF `PRVW`／JPEG 軌道）與 TIFF 結構 RAW（`.DNG`、`.NEF`、`.ARW`、`.CR2`、`.ORF`、`.RW2`）在生成 `grid`／`detail` 縮圖時，會優先擷取檔案內嵌 JPEG 預覽並依模式選用 `Bilinear`／`CatmullRom`／`Lanczos3` 縮放，避免為小縮圖呼叫完整 RAW 解馬賽克。
 - **快取鍵**：以 `BLAKE3(relative_path, size, modified_at, variant, profile)` 產生固定長度檔名存於 `.cadris/thumbnails/`，檔案異動時自然失效；快取命中時透過檔頭魔術位元組快速驗證，且 60 秒內不重複寫入檔案修改時間。
 - **三種預覽規格**：
   - `grid`：圖庫格點縮圖（依速度／平衡／品質模式調整長邊尺寸）。
@@ -144,7 +151,7 @@ Cadris 採「前端管理檢視與互動狀態、Rust 負責檔案系統與持�
 
 ## 資料庫與圖庫安全性
 
-- 每個照片資料夾內的 `.cadris/manifest.sqlite` 使用 SQLite WAL 模式（目前 schema 版本為 9），保存照片索引、全文搜尋表、旗標與星等、決策歷程、工作階段（含上次篩選條件 `active_filter`）、快照、連拍最佳照片、路徑遷移衝突、預覽失敗紀錄與原生同步佇列。
+- 每個照片資料夾內的 `.cadris/manifest.sqlite` 使用 SQLite WAL 模式（目前 schema 版本為 10），保存照片索引、全文搜尋表、旗標、星等、色彩標籤與單張備註、決策歷程、工作階段（含上次篩選條件 `active_filter`）、快照、連拍最佳照片、路徑遷移衝突、預覽失敗紀錄與原生同步佇列。
 - **非破壞性保證**：核心流程永不移動、重新命名或刪除原始照片檔案；清除快取只會移除 `.cadris/thumbnails/`，不會動到 `manifest.sqlite` 或原始照片。
 - **macOS Finder 標籤同步**：透過 `xattr` 讀寫 `com.apple.metadata:_kMDItemUserTags`（binary plist），只管理 `Cadris: Keep` 與 `Cadris: Reject` 兩個標籤並完整保留其他既有標籤。失敗項目留在 `native_sync_queue` 供重試或修復。
 

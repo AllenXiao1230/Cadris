@@ -1,6 +1,6 @@
 use crate::{
     core::{
-        db::{index_photos, read_decisions, read_indexed_photos, DbState},
+        db::{index_photos, read_decision_extras, read_decisions, read_indexed_photos, DbState},
         paths::{collect_photo_candidates, worker_count},
         sync::flush_native_sync_queue_detached,
         thumbnails::{
@@ -200,11 +200,16 @@ fn photo_from_exif(
     candidate: &ScanCandidate,
     exif: PhotoExif,
     decisions: &HashMap<String, (String, u8)>,
+    extras: &HashMap<String, (String, String)>,
 ) -> Photo {
     let (decision, rating) = decisions
         .get(&candidate.relative_path)
         .cloned()
         .unwrap_or_else(|| ("unreviewed".into(), 0));
+    let (color_label, note) = extras
+        .get(&candidate.relative_path)
+        .cloned()
+        .unwrap_or_else(|| ("none".into(), String::new()));
     Photo {
         name: candidate
             .path
@@ -235,6 +240,8 @@ fn photo_from_exif(
         orientation: exif.orientation,
         decision,
         rating,
+        color_label,
+        note,
     }
 }
 
@@ -243,11 +250,16 @@ fn photo_from_index(
     candidate: &ScanCandidate,
     indexed: &IndexedPhoto,
     decisions: &HashMap<String, (String, u8)>,
+    extras: &HashMap<String, (String, String)>,
 ) -> Photo {
     let (decision, rating) = decisions
         .get(&candidate.relative_path)
         .cloned()
         .unwrap_or_else(|| ("unreviewed".into(), 0));
+    let (color_label, note) = extras
+        .get(&candidate.relative_path)
+        .cloned()
+        .unwrap_or_else(|| ("none".into(), String::new()));
     Photo {
         path: root.join(&candidate.relative_path).to_string_lossy().into(),
         relative_path: candidate.relative_path.clone(),
@@ -268,6 +280,8 @@ fn photo_from_index(
         orientation: indexed.orientation.clone(),
         decision,
         rating,
+        color_label,
+        note,
     }
 }
 
@@ -769,7 +783,7 @@ pub fn scan_library_worker(
         fingerprints.insert(candidate.relative_path.clone(), fingerprint.clone());
     }
 
-    let decisions = db.with_manifest(&root, |connection, _| {
+    let (decisions, extras) = db.with_manifest(&root, |connection, _| {
         migrate_renamed_decisions(
             connection,
             &indexed,
@@ -777,7 +791,10 @@ pub fn scan_library_worker(
             &fingerprints,
             &saved_decisions,
         )?;
-        read_decisions(connection)
+        Ok((
+            read_decisions(connection)?,
+            read_decision_extras(connection)?,
+        ))
     })?;
     let _ = flush_native_sync_queue_detached(&db, &root, 64, false);
 
@@ -785,12 +802,14 @@ pub fn scan_library_worker(
     for candidate in &candidates {
         if !refresh_paths.contains(&candidate.relative_path) {
             if let Some(photo) = indexed.get(&candidate.relative_path) {
-                photos.push(photo_from_index(&root, candidate, photo, &decisions));
+                photos.push(photo_from_index(
+                    &root, candidate, photo, &decisions, &extras,
+                ));
             }
         }
     }
     for (candidate, _, exif) in changed_records {
-        photos.push(photo_from_exif(candidate, exif, &decisions));
+        photos.push(photo_from_exif(candidate, exif, &decisions, &extras));
     }
     photos.sort_by_key(|photo| photo.name.to_lowercase());
 

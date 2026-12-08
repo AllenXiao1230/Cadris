@@ -46,6 +46,69 @@ pub fn sync_native_decision(path: &Path, decision: &str) -> Result<bool, String>
     Ok(true)
 }
 
+#[cfg(target_os = "macos")]
+pub fn sync_native_color_label(path: &Path, color_label: &str) -> Result<bool, String> {
+    const ATTRIBUTE: &str = "com.apple.metadata:_kMDItemUserTags";
+    let existing = match xattr::get(path, ATTRIBUTE)
+        .map_err(|error| format!("無法讀取 Finder 標籤：{error}"))?
+    {
+        Some(bytes) => plist::from_bytes::<Vec<String>>(&bytes).map_err(|error| {
+            format!("既有的 Finder 標籤格式無法解析，為避免覆蓋已中止寫入：{error}")
+        })?,
+        None => Vec::new(),
+    };
+    let mut tags: Vec<String> = existing
+        .into_iter()
+        .filter(|tag| {
+            let name = tag.split('\n').next().unwrap_or(tag);
+            !matches!(
+                name,
+                "Cadris: Red" | "Cadris: Yellow" | "Cadris: Blue" | "Cadris: Purple"
+            )
+        })
+        .collect();
+    match color_label {
+        "red" => tags.push("Cadris: Red\n6".into()),
+        "yellow" => tags.push("Cadris: Yellow\n5".into()),
+        "blue" => tags.push("Cadris: Blue\n4".into()),
+        "purple" => tags.push("Cadris: Purple\n3".into()),
+        _ => {}
+    }
+    if tags.is_empty() {
+        match xattr::remove(path, ATTRIBUTE) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("無法移除 Finder 標籤：{error}")),
+        }
+        return Ok(true);
+    }
+    let mut bytes = Vec::new();
+    plist::to_writer_binary(&mut bytes, &tags)
+        .map_err(|error| format!("無法編碼 Finder 標籤：{error}"))?;
+    xattr::set(path, ATTRIBUTE, &bytes)
+        .map_err(|error| format!("無法寫入 Finder 標籤：{error}"))?;
+    Ok(true)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn sync_native_color_label(_: &Path, _: &str) -> Result<bool, String> {
+    Ok(false)
+}
+
+#[cfg(target_os = "macos")]
+pub fn read_native_finder_tags(path: &Path) -> Vec<String> {
+    const ATTRIBUTE: &str = "com.apple.metadata:_kMDItemUserTags";
+    let Ok(Some(bytes)) = xattr::get(path, ATTRIBUTE) else {
+        return Vec::new();
+    };
+    plist::from_bytes::<Vec<String>>(&bytes).unwrap_or_default()
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn read_native_finder_tags(_: &Path) -> Vec<String> {
+    Vec::new()
+}
+
 #[cfg(not(target_os = "macos"))]
 pub fn sync_native_decision(_: &Path, _: &str) -> Result<bool, String> {
     Ok(false)

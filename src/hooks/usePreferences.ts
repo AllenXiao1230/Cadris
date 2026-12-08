@@ -2,7 +2,9 @@ import { useCallback, useEffect, useState } from "react";
 import { defaultShortcuts } from "../lib/constants";
 import {
   loadAutoAdvance,
+  loadAutoSyncXmp,
   loadBurstGapMs,
+  loadExternalEditorPath,
   loadGridMode,
   loadGridSize,
   loadPreloadCount,
@@ -33,6 +35,8 @@ export function usePreferences() {
   const [previewProfile, setPreviewProfile] = useState<PreviewProfile>(loadPreviewProfile);
   const [preloadCount, setPreloadCount] = useState(loadPreloadCount);
   const [rawCacheOnly, setRawCacheOnly] = useState(loadRawCacheOnly);
+  const [autoSyncXmp, setAutoSyncXmp] = useState(loadAutoSyncXmp);
+  const [externalEditorPath, setExternalEditorPath] = useState(loadExternalEditorPath);
   const [recentLibraries, setRecentLibraries] = useState<RecentLibrary[]>(loadRecentLibraries);
   const [filmstripOpen, setFilmstripOpen] = useState<boolean>(() =>
     typeof window !== "undefined" ? window.innerWidth > 760 : true,
@@ -51,6 +55,8 @@ export function usePreferences() {
   useEffect(() => { writeStorage("cadris.preview-profile", previewProfile); clearThumbnailCache(); }, [previewProfile]);
   useEffect(() => { writeStorage("cadris.preload-count", String(preloadCount)); }, [preloadCount]);
   useEffect(() => { writeStorage("cadris.raw-cache-only", String(rawCacheOnly)); clearThumbnailCache(); }, [rawCacheOnly]);
+  useEffect(() => { writeStorage("cadris.auto-sync-xmp", String(autoSyncXmp)); }, [autoSyncXmp]);
+  useEffect(() => { writeStorage("cadris.external-editor", externalEditorPath); }, [externalEditorPath]);
   useEffect(() => { writeStorage("cadris.auto-advance", String(autoAdvance)); }, [autoAdvance]);
   useEffect(() => { writeStorage("cadris.grid-size", String(gridSize)); }, [gridSize]);
   useEffect(() => { writeStorage("cadris.grid-mode", gridMode); }, [gridMode]);
@@ -103,6 +109,10 @@ export function usePreferences() {
     setPreloadCount,
     rawCacheOnly,
     setRawCacheOnly,
+    autoSyncXmp,
+    setAutoSyncXmp,
+    externalEditorPath,
+    setExternalEditorPath,
     recentLibraries,
     rememberRecentLibrary,
     removeRecentLibrary,

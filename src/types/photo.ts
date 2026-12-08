@@ -1,4 +1,5 @@
 export type Decision = "unreviewed" | "keep" | "reject";
+export type ColorLabel = "none" | "red" | "yellow" | "blue" | "purple";
 export type View = "grid" | "loupe" | "compare";
 export type GridMode = "square" | "photo";
 export type PreviewProfile = "speed" | "balanced" | "quality";
@@ -13,6 +14,10 @@ export type ShortcutAction =
   | "rating-3"
   | "rating-4"
   | "rating-5"
+  | "color-red"
+  | "color-yellow"
+  | "color-blue"
+  | "color-purple"
   | "previous"
   | "next"
   | "toggle-view"
@@ -46,6 +51,8 @@ export type Photo = {
   orientation?: string;
   decision: Decision;
   rating: number;
+  colorLabel?: ColorLabel;
+  note?: string;
   ratio?: number;
 };
 
@@ -62,15 +69,16 @@ export type AdvancedFilter = {
   maxSize: string;
   burstOnly: boolean;
   pairedOnly: boolean;
+  colorLabel: "all" | ColorLabel;
   preview: "all" | "ready" | "failed";
   assistance: "all" | "best" | "blur" | "blink" | "exposure" | "similar";
 };
 
 export type BatchDecisionSaveResult = { nativeSynced: number; pendingNativeSync: number };
 export type LastAction = {
-  photos: (Pick<Photo, "relativePath" | "name"> & { before: Decision | number })[];
-  field: "decision" | "rating";
-  after: Decision | number;
+  photos: (Pick<Photo, "relativePath" | "name"> & { before: Decision | number | ColorLabel })[];
+  field: "decision" | "rating" | "colorLabel";
+  after: Decision | number | ColorLabel;
 };
 
 export type LibraryItem = {
@@ -200,3 +208,28 @@ export type ThumbnailVariant = "grid" | "detail" | "original";
 export type Theme = "midnight" | "graphite" | "warm" | "ocean" | "plum" | "amber" | "slate";
 export type SelectionModifiers = { shiftKey?: boolean; metaKey?: boolean; ctrlKey?: boolean };
 export type CompareRegion = "center" | "top-left" | "top-right" | "bottom-left" | "bottom-right";
+export type CopyPicksProgress = {
+  root: string;
+  processed: number;
+  total: number;
+  copied: number;
+  skipped: number;
+  renamed: number;
+  failed: number;
+  done: boolean;
+};
+export type CopyPicksResult = {
+  copied: number;
+  skipped: number;
+  renamed: number;
+  failed: string[];
+};
+export type XmpSyncResult = {
+  written: number;
+  skipped: number;
+  failed: string[];
+};
+export type ImportDecisionsResult = {
+  imported: number;
+  skipped: number;
+};

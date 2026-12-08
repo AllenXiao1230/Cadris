@@ -143,6 +143,9 @@ const Card = memo(function Card({
           閉眼
         </span>
       )}
+      {photo.colorLabel && photo.colorLabel !== "none" && (
+        <span className={`color-label-dot ${photo.colorLabel}`} aria-hidden="true" />
+      )}
       {square ? (
         <div className="square-info">
           <small>{item.kind === "pair" ? item.photos.map((member) => member.extension).join(" + ") : photo.extension}</small>
