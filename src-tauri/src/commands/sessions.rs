@@ -1,0 +1,389 @@
+use crate::{
+    commands::run_blocking,
+    core::{
+        db::{
+            current_decision_with_updated_at, history_batch_id, record_decision_history, DbState,
+        },
+        paths::library_photo_path,
+        sync::flush_native_sync_queue,
+    },
+    models::{
+        DecisionMigrationConflict, ReviewSession, ReviewSnapshot, SnapshotMergeResult,
+        SnapshotState,
+    },
+};
+use rusqlite::{params, Connection};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
+};
+use tauri::State;
+
+fn read_latest_session(connection: &Connection) -> Result<Option<ReviewSession>, String> {
+    match connection.query_row(
+        "SELECT id, started_at, updated_at, paused_at, active_path, reviewed_count, total_count
+         FROM review_sessions ORDER BY paused_at IS NULL DESC, updated_at DESC LIMIT 1",
+        [],
+        |row| {
+            Ok(ReviewSession {
+                id: row.get(0)?,
+                started_at: row.get(1)?,
+                updated_at: row.get(2)?,
+                paused_at: row.get(3)?,
+                active_path: row.get(4)?,
+                reviewed_count: row.get::<_, i64>(5)? as usize,
+                total_count: row.get::<_, i64>(6)? as usize,
+            })
+        },
+    ) {
+        Ok(session) => Ok(Some(session)),
+        Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+        Err(error) => Err(format!("無法讀取工作階段：{error}")),
+    }
+}
+
+#[tauri::command]
+pub async fn resume_review_session(
+    db: State<'_, DbState>,
+    root: String,
+) -> Result<Option<ReviewSession>, String> {
+    let db = db.inner().clone();
+    run_blocking(move || {
+        db.with_manifest(Path::new(&root), |connection, _| {
+            read_latest_session(connection)
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn update_review_session(
+    db: State<'_, DbState>,
+    root: String,
+    id: Option<String>,
+    active_path: Option<String>,
+    reviewed_count: usize,
+    total_count: usize,
+    paused: bool,
+) -> Result<ReviewSession, String> {
+    let db = db.inner().clone();
+    run_blocking(move || {
+        db.with_manifest(Path::new(&root), |connection, _| {
+            let id = id.unwrap_or_else(history_batch_id);
+            connection
+                .execute(
+                    "INSERT INTO review_sessions(id, started_at, updated_at, paused_at, active_path, reviewed_count, total_count)
+                     VALUES (?1, unixepoch(), unixepoch(), CASE WHEN ?6 THEN unixepoch() ELSE NULL END, ?2, ?3, ?4)
+                     ON CONFLICT(id) DO UPDATE SET updated_at = unixepoch(), paused_at = CASE WHEN ?6 THEN unixepoch() ELSE NULL END,
+                         active_path = excluded.active_path, reviewed_count = excluded.reviewed_count, total_count = excluded.total_count",
+                    params![id, active_path, reviewed_count as i64, total_count as i64, 0_i64, paused],
+                )
+                .map_err(|error| format!("無法更新工作階段：{error}"))?;
+            read_latest_session(connection)?.ok_or_else(|| "無法讀取工作階段".into())
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn create_review_snapshot(
+    db: State<'_, DbState>,
+    root: String,
+    label: String,
+) -> Result<String, String> {
+    let db = db.inner().clone();
+    run_blocking(move || {
+        let root_path = PathBuf::from(root);
+        db.with_manifest(&root_path, |connection, _| {
+            let mut statement = connection
+                .prepare_cached(
+                    "SELECT relative_path, decision, rating, updated_at FROM decisions ORDER BY relative_path",
+                )
+                .map_err(|error| format!("無法讀取決定：{error}"))?;
+            let decisions = statement
+                .query_map([], |row| {
+                    Ok(serde_json::json!({
+                        "relativePath": row.get::<_, String>(0)?,
+                        "decision": row.get::<_, String>(1)?,
+                        "rating": row.get::<_, u8>(2)?,
+                        "updatedAt": row.get::<_, i64>(3)?
+                    }))
+                })
+                .map_err(|error| format!("無法讀取決定：{error}"))?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|error| format!("無法讀取決定：{error}"))?;
+            let id = format!("snapshot-{}", history_batch_id());
+            let state = serde_json::json!({
+                "schema": 1,
+                "createdAt": SystemTime::now().duration_since(UNIX_EPOCH).map(|value| value.as_secs()).unwrap_or(0),
+                "decisions": decisions
+            });
+            let content =
+                serde_json::to_string_pretty(&state).map_err(|error| error.to_string())?;
+            let directory = root_path.join(".cadris").join("snapshots");
+            fs::create_dir_all(&directory)
+                .map_err(|error| format!("無法建立快照資料夾：{error}"))?;
+            fs::write(directory.join(format!("{id}.json")), &content)
+                .map_err(|error| format!("無法寫入快照：{error}"))?;
+            connection
+                .execute(
+                    "INSERT INTO review_snapshots(id, label, created_at, state_json) VALUES (?1, ?2, unixepoch(), ?3)",
+                    params![id, label, content],
+                )
+                .map_err(|error| format!("無法記錄快照：{error}"))?;
+            Ok(id)
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn review_snapshots(
+    db: State<'_, DbState>,
+    root: String,
+) -> Result<Vec<ReviewSnapshot>, String> {
+    let db = db.inner().clone();
+    run_blocking(move || {
+        db.with_manifest(Path::new(&root), |connection, _| {
+            let mut statement = connection
+                .prepare_cached(
+                    "SELECT id, label, created_at FROM review_snapshots ORDER BY created_at DESC LIMIT 30",
+                )
+                .map_err(|error| format!("無法讀取決定快照：{error}"))?;
+            let snapshots = statement
+                .query_map([], |row| {
+                    Ok(ReviewSnapshot {
+                        id: row.get(0)?,
+                        label: row.get(1)?,
+                        created_at: row.get(2)?,
+                    })
+                })
+                .map_err(|error| format!("無法讀取決定快照：{error}"))?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|error| format!("無法讀取決定快照：{error}"))?;
+            Ok(snapshots)
+        })
+    })
+    .await
+}
+
+pub(crate) fn merge_review_snapshot_impl(
+    db: &DbState,
+    root_path: &Path,
+    id: &str,
+) -> Result<SnapshotMergeResult, String> {
+    db.with_manifest(root_path, |connection, _| {
+        let (state_json, stored_created_at): (String, i64) = connection
+            .query_row(
+                "SELECT state_json, created_at FROM review_snapshots WHERE id = ?1",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .map_err(|error| format!("找不到決定快照：{error}"))?;
+        let snapshot: SnapshotState = serde_json::from_str(&state_json)
+            .map_err(|error| format!("決定快照格式無效：{error}"))?;
+        let snapshot_created_at = snapshot.created_at.max(stored_created_at);
+        let transaction = connection
+            .transaction()
+            .map_err(|error| format!("無法開始合併快照：{error}"))?;
+        let batch_id = history_batch_id();
+        let mut restored = 0;
+        let mut skipped_newer = 0;
+        for entry in snapshot.decisions {
+            if !matches!(entry.decision.as_str(), "unreviewed" | "keep" | "reject")
+                || entry.rating > 5
+            {
+                continue;
+            }
+            if library_photo_path(root_path, &entry.relative_path).is_err() {
+                continue;
+            }
+            let current = current_decision_with_updated_at(&transaction, &entry.relative_path)?;
+            let (previous_decision, previous_rating) = current
+                .as_ref()
+                .map(|(decision, rating, _)| (decision.clone(), *rating))
+                .unwrap_or_else(|| ("unreviewed".into(), 0));
+            if previous_decision == entry.decision && previous_rating == entry.rating {
+                continue;
+            }
+            // A snapshot is a recovery point, never authority over a decision made since it was created.
+            if current.is_some_and(|(_, _, updated_at)| updated_at >= snapshot_created_at) {
+                skipped_newer += 1;
+                continue;
+            }
+            transaction
+                .execute(
+                    "INSERT INTO decisions(relative_path, decision, rating, updated_at) VALUES (?1, ?2, ?3, unixepoch())
+                     ON CONFLICT(relative_path) DO UPDATE SET decision = excluded.decision, rating = excluded.rating, updated_at = unixepoch()",
+                    params![&entry.relative_path, &entry.decision, entry.rating],
+                )
+                .map_err(|error| format!("無法合併決定快照：{error}"))?;
+            if cfg!(target_os = "macos") {
+                transaction
+                    .execute(
+                        "INSERT INTO native_sync_queue(relative_path, decision, queued_at, attempts, last_error)
+                         VALUES (?1, ?2, unixepoch(), 0, NULL)
+                         ON CONFLICT(relative_path) DO UPDATE SET decision = excluded.decision, queued_at = excluded.queued_at, attempts = 0, last_error = NULL",
+                        params![&entry.relative_path, &entry.decision],
+                    )
+                    .map_err(|error| format!("無法排入 Finder 標籤同步：{error}"))?;
+            }
+            record_decision_history(
+                &transaction,
+                &batch_id,
+                &entry.relative_path,
+                &previous_decision,
+                &entry.decision,
+                previous_rating,
+                entry.rating,
+            )?;
+            restored += 1;
+        }
+        transaction
+            .commit()
+            .map_err(|error| format!("無法完成快照合併：{error}"))?;
+        let _ = flush_native_sync_queue(root_path, connection, 128);
+        Ok(SnapshotMergeResult {
+            restored,
+            skipped_newer,
+        })
+    })
+}
+
+#[tauri::command]
+pub async fn merge_review_snapshot(
+    db: State<'_, DbState>,
+    root: String,
+    id: String,
+) -> Result<SnapshotMergeResult, String> {
+    let db = db.inner().clone();
+    run_blocking(move || merge_review_snapshot_impl(&db, Path::new(&root), &id)).await
+}
+
+#[tauri::command]
+pub async fn decision_migration_conflicts(
+    db: State<'_, DbState>,
+    root: String,
+) -> Result<Vec<DecisionMigrationConflict>, String> {
+    let db = db.inner().clone();
+    run_blocking(move || {
+        db.with_manifest(Path::new(&root), |connection, _| {
+            let mut statement = connection
+                .prepare_cached(
+                    "SELECT old_path, fingerprint, decision, rating, candidate_paths_json
+                     FROM decision_migration_conflicts ORDER BY detected_at DESC, old_path",
+                )
+                .map_err(|error| format!("無法讀取待處理的路徑變更：{error}"))?;
+            let conflicts = statement
+                .query_map([], |row| {
+                    let candidates: String = row.get(4)?;
+                    Ok(DecisionMigrationConflict {
+                        old_path: row.get(0)?,
+                        fingerprint: row.get(1)?,
+                        decision: row.get(2)?,
+                        rating: row.get(3)?,
+                        candidate_paths: serde_json::from_str(&candidates).unwrap_or_default(),
+                    })
+                })
+                .map_err(|error| format!("無法讀取待處理的路徑變更：{error}"))?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|error| format!("無法讀取待處理的路徑變更：{error}"))?;
+            Ok(conflicts)
+        })
+    })
+    .await
+}
+
+pub(crate) fn resolve_decision_migration_impl(
+    db: &DbState,
+    root_path: &Path,
+    old_path: &str,
+    action: &str,
+    target_path: Option<String>,
+) -> Result<(), String> {
+    if !matches!(action, "keep" | "ignore" | "apply") {
+        return Err("無效的路徑變更處理方式".into());
+    }
+    db.with_manifest(root_path, |connection, _| {
+        let conflict = connection
+            .query_row(
+                "SELECT fingerprint, candidate_paths_json FROM decision_migration_conflicts WHERE old_path = ?1",
+                [old_path],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            )
+            .map_err(|_| "找不到這項待處理的路徑變更；請重新整理圖庫。".to_string())?;
+        let candidates = serde_json::from_str::<Vec<String>>(&conflict.1)
+            .map_err(|_| "這項路徑變更的候選資料無法讀取；請重新整理圖庫。".to_string())?;
+        let transaction = connection
+            .transaction()
+            .map_err(|error| format!("無法開始處理路徑變更：{error}"))?;
+        if action == "apply" {
+            let target_path = target_path.ok_or_else(|| "請選擇要套用決定的照片。".to_string())?;
+            if !candidates.contains(&target_path)
+                || !library_photo_path(root_path, &target_path)?.is_file()
+            {
+                return Err("選取的照片已不在圖庫中；請重新整理圖庫。".into());
+            }
+            let moved = transaction
+                .execute(
+                    "UPDATE decisions SET relative_path = ?1, updated_at = unixepoch()
+                     WHERE relative_path = ?2
+                       AND NOT EXISTS (SELECT 1 FROM decisions WHERE relative_path = ?1)",
+                    params![target_path, old_path],
+                )
+                .map_err(|error| format!("無法套用既有決定：{error}"))?;
+            if moved == 0 {
+                return Err("目標照片已有決定，為避免覆寫，Cadris 未做任何變更。".into());
+            }
+            transaction
+                .execute(
+                    "UPDATE native_sync_queue SET relative_path = ?1 WHERE relative_path = ?2",
+                    params![target_path, old_path],
+                )
+                .map_err(|error| format!("無法更新同步項目：{error}"))?;
+        } else if action == "ignore" {
+            transaction
+                .execute("DELETE FROM decisions WHERE relative_path = ?1", [old_path])
+                .map_err(|error| format!("無法清除遺留決定：{error}"))?;
+            transaction
+                .execute(
+                    "DELETE FROM native_sync_queue WHERE relative_path = ?1",
+                    [old_path],
+                )
+                .map_err(|error| format!("無法清除遺留同步項目：{error}"))?;
+        }
+        transaction
+            .execute(
+                "INSERT INTO decision_migration_resolutions(old_path, fingerprint, action, resolved_at)
+                 VALUES (?1, ?2, ?3, unixepoch())
+                 ON CONFLICT(old_path, fingerprint) DO UPDATE SET action = excluded.action, resolved_at = excluded.resolved_at",
+                params![old_path, conflict.0, action],
+            )
+            .map_err(|error| format!("無法記錄路徑變更處理方式：{error}"))?;
+        transaction
+            .execute(
+                "DELETE FROM decision_migration_conflicts WHERE old_path = ?1",
+                [old_path],
+            )
+            .map_err(|error| format!("無法完成路徑變更處理：{error}"))?;
+        transaction
+            .commit()
+            .map_err(|error| format!("無法完成路徑變更處理：{error}"))
+    })
+}
+
+#[tauri::command]
+pub async fn resolve_decision_migration(
+    db: State<'_, DbState>,
+    root: String,
+    old_path: String,
+    action: String,
+    target_path: Option<String>,
+) -> Result<(), String> {
+    let db = db.inner().clone();
+    run_blocking(move || {
+        resolve_decision_migration_impl(&db, Path::new(&root), &old_path, &action, target_path)
+    })
+    .await
+}

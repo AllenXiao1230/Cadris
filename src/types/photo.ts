@@ -1,0 +1,123 @@
+export type Decision = "unreviewed" | "keep" | "reject";
+export type View = "grid" | "loupe" | "compare";
+export type GridMode = "square" | "photo";
+export type PreviewProfile = "speed" | "balanced" | "quality";
+export type SortOption = "name-asc" | "name-desc" | "captured-newest" | "captured-oldest" | "rating-desc";
+export type ShortcutAction =
+  | "keep"
+  | "reject"
+  | "unreviewed"
+  | "rating-0"
+  | "rating-1"
+  | "rating-2"
+  | "rating-3"
+  | "rating-4"
+  | "rating-5"
+  | "previous"
+  | "next"
+  | "toggle-view"
+  | "grid"
+  | "compare-toggle"
+  | "zoom-out"
+  | "zoom-in";
+export type ShortcutMap = Record<ShortcutAction, string>;
+
+export type Photo = {
+  path: string;
+  relativePath: string;
+  name: string;
+  extension: string;
+  size: number;
+  modifiedAt: number;
+  camera?: string;
+  lens?: string;
+  capturedAt?: string;
+  exposure?: string;
+  aperture?: string;
+  iso?: string;
+  focalLength?: string;
+  exposureCompensation?: string;
+  dimensions?: string;
+  shooting?: string;
+  orientation?: string;
+  decision: Decision;
+  rating: number;
+  ratio?: number;
+};
+
+export type AdvancedFilter = {
+  camera: string;
+  lens: string;
+  focal: string;
+  iso: string;
+  aperture: string;
+  dateFrom: string;
+  dateTo: string;
+  minRating: string;
+  minSize: string;
+  maxSize: string;
+  burstOnly: boolean;
+  pairedOnly: boolean;
+  preview: "all" | "ready" | "failed";
+  assistance: "all" | "blur" | "exposure" | "similar";
+};
+
+export type BatchDecisionSaveResult = { nativeSynced: number; pendingNativeSync: number };
+export type LastAction = {
+  photos: (Pick<Photo, "relativePath" | "name"> & { before: Decision | number })[];
+  field: "decision" | "rating";
+  after: Decision | number;
+};
+
+export type LibraryItem = { key: string; kind: "photo" | "pair"; primary: Photo; photos: Photo[] };
+export type GalleryItem = { item: LibraryItem; index: number; ratio: number; width: number };
+export type GalleryRow = { items: GalleryItem[]; height: number; top: number };
+export type BurstGroup = { id: string; photos: Photo[] };
+export type BurstInfo = { position: number; total: number; group: BurstGroup };
+export type LibraryChange = { root: string; paths: string[] };
+export type ScanUpdate = { root: string; phase: string; processed: number; total: number };
+export type AssistanceResult = { relativePath: string; blurHint: boolean; exposureHint?: string; similarGroup?: string; eyeHint?: string };
+export type CacheStatus = {
+  bytes: number;
+  files: number;
+  limitMb: number;
+  availableBytes?: number;
+  failures: { relativePath: string; error: string; updatedAt: number }[];
+};
+export type NativeSyncStatus = {
+  available: boolean;
+  pending: number;
+  issues: { relativePath: string; decision: string; attempts: number; lastError?: string }[];
+};
+export type DecisionMigrationConflict = {
+  oldPath: string;
+  fingerprint: string;
+  decision: Decision;
+  rating: number;
+  candidatePaths: string[];
+};
+export type ReviewSession = {
+  id: string;
+  activePath?: string;
+  reviewedCount: number;
+  totalCount: number;
+  pausedAt?: number;
+};
+export type BurstBestFrame = { burstId: string; relativePath: string };
+export type DecisionHistoryEntry = {
+  id: number;
+  previousDecision: Decision;
+  nextDecision: Decision;
+  previousRating: number;
+  nextRating: number;
+  changedAt: number;
+};
+export type ReviewSnapshot = { id: string; label: string; createdAt: number };
+export type SnapshotMergeResult = { restored: number; skippedNewer: number };
+export type SessionUpdateMode = "save" | "pause" | "resume";
+export type ScanProgress = { phase: string; processed: number; total: number };
+export type Toast = { message: string; undo?: boolean };
+export type ThumbnailVariant = "grid" | "detail" | "original";
+export type Theme = "midnight" | "graphite" | "warm" | "ocean" | "plum" | "amber" | "slate";
+export type SelectionModifiers = { shiftKey?: boolean; metaKey?: boolean; ctrlKey?: boolean };
+export type CompareRegion = "center" | "top-left" | "top-right" | "bottom-left" | "bottom-right";

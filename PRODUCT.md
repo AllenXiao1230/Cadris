@@ -38,8 +38,9 @@ Users open a photo folder, inspect a grid or a single image, and use Z, X, U, 0â
 
 ## Evidence on Hand
 
-- Current UI: `src/App.tsx`, `src/App.css`.
+- Current UI: `src/App.tsx`, `src/styles/App.css`, `src/components/`.
 - Desktop configuration: `src-tauri/tauri.conf.json`.
+- Architecture and IPC reference: `docs/architecture.md`.
 - Product behavior and keyboard reference: `README.md`.
 - No user-supplied visual assets or externally verified brand imagery are available.
 

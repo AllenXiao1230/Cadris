@@ -1,13 +1,13 @@
 {
   "name": "cadris",
   "private": true,
-  "version": "0.3.3",
+  "version": "0.3.4",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
-    "test": "vitest run",
-    "test:watch": "vitest",
+    "test": "vitest run --config vitest.config.ts",
+    "test:watch": "vitest --config vitest.config.ts",
     "test:contrast": "node scripts/check-theme-contrast.mjs",
     "test:e2e": "playwright test",
     "audit:dependencies": "pnpm audit --prod --audit-level=high",

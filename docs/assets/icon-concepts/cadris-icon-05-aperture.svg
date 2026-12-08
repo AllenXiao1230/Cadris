@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" fill="none">
+  <title>Cadris — Aperture Decision</title>
+  <defs>
+    <linearGradient id="bg" x1="100" y1="122" x2="914" y2="906" gradientUnits="userSpaceOnUse"><stop stop-color="#101D35"/><stop offset="1" stop-color="#050912"/></linearGradient>
+    <linearGradient id="bladeA" x1="318" y1="270" x2="722" y2="738" gradientUnits="userSpaceOnUse"><stop stop-color="#BAEDFF"/><stop offset="1" stop-color="#5C91FF"/></linearGradient>
+    <linearGradient id="bladeB" x1="696" y1="230" x2="316" y2="782" gradientUnits="userSpaceOnUse"><stop stop-color="#BDA5FF"/><stop offset="1" stop-color="#6875F5"/></linearGradient>
+    <filter id="shadow" x="-30%" y="-30%" width="160%" height="160%"><feDropShadow dx="0" dy="26" stdDeviation="24" flood-color="#00030A" flood-opacity=".55"/></filter>
+  </defs>
+  <rect x="40" y="40" width="944" height="944" rx="218" fill="url(#bg)"/>
+  <g filter="url(#shadow)">
+    <path d="M512 176 781 332 781 643 512 800 243 643 243 332 512 176Z" fill="#151F43"/>
+    <path d="M512 512 323 253l189-77 189 77-189 259Z" fill="url(#bladeA)"/>
+    <path d="M512 512 701 253l80 179-80 211-189-131Z" fill="url(#bladeB)"/>
+    <path d="M512 512 701 643l-189 157-189-157 189-131Z" fill="url(#bladeA)"/>
+    <path d="M512 512 323 643l-80-211 80-179 189 259Z" fill="url(#bladeB)"/>
+    <path d="M512 512 512 176l189 77-189 259Z" fill="#D9F5FF" fill-opacity=".76"/>
+    <path d="M512 512 781 432l-80 211-189-131Z" fill="#A89DFF" fill-opacity=".86"/>
+  </g>
+  <circle cx="512" cy="512" r="105" fill="#09101D"/>
+  <circle cx="512" cy="512" r="45" fill="#DDF6FF"/>
+  <rect x="41" y="41" width="942" height="942" rx="217" stroke="#E3F5FF" stroke-opacity=".14" stroke-width="2"/>
+</svg>

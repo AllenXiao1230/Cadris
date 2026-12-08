@@ -1,0 +1,114 @@
+use std::{
+    collections::BTreeSet,
+    fs,
+    path::{Component, Path, PathBuf},
+    thread,
+    time::UNIX_EPOCH,
+};
+use walkdir::{DirEntry, WalkDir};
+
+pub const IMAGE_EXTENSIONS: &[&str] = &[
+    "jpg", "jpeg", "png", "heic", "heif", "tif", "tiff", "webp", "dng", "raf", "cr3", "cr2", "nef",
+    "arw", "orf", "rw2",
+];
+
+pub fn worker_count(maximum: usize) -> usize {
+    thread::available_parallelism()
+        .map(|count| count.get())
+        .unwrap_or(2)
+        .clamp(2, maximum)
+}
+
+pub fn image_extension(path: &Path) -> Option<String> {
+    let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+    IMAGE_EXTENSIONS
+        .contains(&extension.as_str())
+        .then_some(extension)
+}
+
+pub fn modified_at(metadata: &fs::Metadata) -> u64 {
+    metadata
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map(|value| value.as_secs())
+        .unwrap_or(0)
+}
+
+pub fn cache_directory(root: &Path) -> PathBuf {
+    root.join(".cadris").join("thumbnails")
+}
+
+pub fn visible_library_path(root: &Path, path: &Path) -> Option<String> {
+    let relative = path.strip_prefix(root).ok()?;
+    if relative.components().any(|component| match component {
+        Component::Normal(name) => name.to_string_lossy().starts_with('.'),
+        Component::CurDir => false,
+        _ => true,
+    }) {
+        return None;
+    }
+    image_extension(path)?;
+    Some(relative.to_string_lossy().replace('\\', "/"))
+}
+
+fn allow_walk_entry(entry: &DirEntry) -> bool {
+    entry.depth() == 0 || !entry.file_name().to_string_lossy().starts_with('.')
+}
+
+pub fn collect_photos(root: &Path) -> Result<Vec<(PathBuf, String)>, String> {
+    let mut files = Vec::new();
+    for entry in WalkDir::new(root)
+        .follow_links(false)
+        .sort_by_file_name()
+        .into_iter()
+        .filter_entry(allow_walk_entry)
+    {
+        let entry = entry.map_err(|error| format!("無法讀取資料夾：{error}"))?;
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        let path = entry.into_path();
+        if let Some(relative_path) = visible_library_path(root, &path) {
+            files.push((path, relative_path));
+        }
+    }
+    Ok(files)
+}
+
+pub fn library_photo_path(root: &Path, relative_path: &str) -> Result<PathBuf, String> {
+    let relative = Path::new(relative_path);
+    if relative.is_absolute()
+        || relative.components().any(|component| {
+            matches!(
+                component,
+                Component::ParentDir | Component::RootDir | Component::Prefix(_)
+            )
+        })
+    {
+        return Err("影像路徑必須位於目前圖庫內".into());
+    }
+    let path = root.join(relative);
+    visible_library_path(root, &path).ok_or_else(|| String::from("不是可管理的圖庫影像"))?;
+    let symlink_meta =
+        fs::symlink_metadata(&path).map_err(|_| "找不到目前圖庫中的影像".to_string())?;
+    if !symlink_meta.file_type().is_file() {
+        return Err("不是可管理的圖庫影像".into());
+    }
+    let canonical_root = fs::canonicalize(root).map_err(|_| "找不到目前圖庫資料夾".to_string())?;
+    let canonical_path =
+        fs::canonicalize(&path).map_err(|_| "找不到目前圖庫中的影像".to_string())?;
+    if !canonical_path.starts_with(&canonical_root) {
+        return Err("影像路徑必須位於目前圖庫內".into());
+    }
+    Ok(path)
+}
+
+pub fn unique_library_paths(root: &Path, paths: Vec<String>) -> Result<Vec<String>, String> {
+    let mut unique = BTreeSet::new();
+    for path in paths {
+        library_photo_path(root, &path)?;
+        unique.insert(path);
+    }
+    Ok(unique.into_iter().collect())
+}

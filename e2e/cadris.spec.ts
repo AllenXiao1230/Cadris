@@ -4,31 +4,72 @@ test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => {
     const root = "/library";
     const photos = [
-      { path: `${root}/one.JPG`, relativePath: "one.JPG", name: "one.JPG", extension: "JPG", size: 1000, modifiedAt: 1, decision: "unreviewed", rating: 0 },
+      { path: `${root}/one.JPG`, relativePath: "one.JPG", name: "one.JPG", extension: "JPG", size: 1000, modifiedAt: 1, decision: "unreviewed", rating: 5 },
       { path: `${root}/two.RAF`, relativePath: "two.RAF", name: "two.RAF", extension: "RAF", size: 1000, modifiedAt: 1, decision: "unreviewed", rating: 0 },
       { path: `${root}/three.JPG`, relativePath: "three.JPG", name: "three.JPG", extension: "JPG", size: 1000, modifiedAt: 1, decision: "unreviewed", rating: 0 },
     ];
     let callbackId = 0;
-    const host = window as unknown as { __TAURI_INTERNALS__: { invoke: (command: string, args?: { variant?: string }) => Promise<unknown>; transformCallback: () => number; unregisterCallback: () => void }; __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener: () => void } };
-    host.__TAURI_INTERNALS__ = {
+    const callbacks = new Map<number, (event: { event: string; payload: unknown }) => void>();
+    const eventListeners = new Map<string, number[]>();
+    const state = { failDecisionSave: false, scanDelay: false, thumbnailFails: false, originalPreviewDelay: false, fullSizeOriginalPreview: false, thumbnailVariants: [] as string[], decisionWrites: [] as string[][], ratingWrites: [] as { paths: string[]; rating: number }[], sessionWrites: [] as boolean[] };
+    const testHost = window as unknown as {
+      __CADRIS_TEST__: { failDecisionSave: boolean; scanDelay: boolean; thumbnailFails: boolean; originalPreviewDelay: boolean; fullSizeOriginalPreview: boolean; thumbnailVariants: string[]; decisionWrites: string[][]; ratingWrites: { paths: string[]; rating: number }[]; sessionWrites: boolean[]; emit: (event: string, payload: unknown) => void };
+      __TAURI_INTERNALS__: { invoke: (command: string, args?: { root?: string; variant?: string; event?: string; handler?: number; relativePaths?: string[]; rating?: number; paused?: boolean }) => Promise<unknown>; transformCallback: (callback: (event: { event: string; payload: unknown }) => void) => number; unregisterCallback: () => void };
+      __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener: () => void };
+    };
+    testHost.__CADRIS_TEST__ = {
+      get failDecisionSave() { return state.failDecisionSave; },
+      set failDecisionSave(value: boolean) { state.failDecisionSave = value; },
+      get scanDelay() { return state.scanDelay; },
+      set scanDelay(value: boolean) { state.scanDelay = value; },
+      get thumbnailFails() { return state.thumbnailFails; },
+      set thumbnailFails(value: boolean) { state.thumbnailFails = value; },
+      get originalPreviewDelay() { return state.originalPreviewDelay; },
+      set originalPreviewDelay(value: boolean) { state.originalPreviewDelay = value; },
+      get fullSizeOriginalPreview() { return state.fullSizeOriginalPreview; },
+      set fullSizeOriginalPreview(value: boolean) { state.fullSizeOriginalPreview = value; },
+      get thumbnailVariants() { return state.thumbnailVariants; },
+      get decisionWrites() { return state.decisionWrites; },
+      get ratingWrites() { return state.ratingWrites; },
+      get sessionWrites() { return state.sessionWrites; },
+      emit: (event, payload) => eventListeners.get(event)?.forEach((id) => callbacks.get(id)?.({ event, payload })),
+    };
+    testHost.__TAURI_INTERNALS__ = {
       invoke: async (command, args) => {
         if (command === "plugin:dialog|open") return root;
-        if (command === "scan_library") return photos;
-        if (command === "thumbnail_for") return `cadris-photo://localhost/${args?.variant ?? "grid"}`;
-        if (command === "save_decisions_batch") return { nativeSynced: 0, pendingNativeSync: 1 };
-        if (command === "cache_status") return { bytes: 0, files: 0, limitMb: 2048, failures: [] };
+        if (command === "scan_library") {
+          if (state.scanDelay) {
+            testHost.__CADRIS_TEST__.emit("cadris://scan-progress", { root: args?.root ?? root, phase: "解析新增與變動照片", processed: 1, total: photos.length, photos: [] });
+            await new Promise((resolve) => window.setTimeout(resolve, 800));
+          }
+          return photos;
+        }
+        if (command === "thumbnail_for") { state.thumbnailVariants.push(args?.variant ?? ""); if (args?.variant === "original" && state.originalPreviewDelay) await new Promise((resolve) => window.setTimeout(resolve, 350)); return state.thumbnailFails ? null : args?.variant === "original" && state.fullSizeOriginalPreview ? "data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%27%20width%3D%272400%27%20height%3D%271600%27%3E%3Crect%20width%3D%272400%27%20height%3D%271600%27%20fill%3D%27%236b7cff%27%2F%3E%3C%2Fsvg%3E" : "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="; }
+        if (command === "save_decisions_batch") {
+          if (state.failDecisionSave) throw new Error("write failed");
+          state.decisionWrites.push(args?.relativePaths ?? []);
+          return { nativeSynced: 0, pendingNativeSync: 1 };
+        }
+        if (command === "cache_status") return { bytes: 128 * 1024 * 1024, files: 12, limitMb: 2048, availableBytes: 240 * 1024 * 1024 * 1024, failures: [] };
+        if (command === "clear_thumbnail_cache") return { bytes: 0, files: 0, limitMb: 2048, availableBytes: 240 * 1024 * 1024 * 1024, failures: [] };
         if (command === "native_sync_status") return { available: true, pending: 0, issues: [] };
         if (command === "resume_review_session") return null;
-        if (command === "burst_best_frames" || command === "decision_history" || command === "review_snapshots") return [];
-        if (command === "update_review_session") return { id: "session", reviewedCount: 0, totalCount: photos.length };
-        if (command === "save_ratings_batch" || command === "watch_library") return undefined;
-        if (command === "plugin:event|listen") return ++callbackId;
+        if (command === "burst_best_frames" || command === "decision_history" || command === "review_snapshots" || command === "decision_migration_conflicts") return [];
+        if (command === "update_review_session") { state.sessionWrites.push(Boolean(args?.paused)); return { id: "session", reviewedCount: 0, totalCount: photos.length, pausedAt: args?.paused ? 1 : undefined }; }
+        if (command === "save_ratings_batch") { state.ratingWrites.push({ paths: args?.relativePaths ?? [], rating: args?.rating ?? 0 }); return undefined; }
+        if (command === "watch_library") return undefined;
+        if (command === "plugin:event|listen") {
+          const event = args?.event ?? "";
+          const handler = args?.handler;
+          if (typeof handler === "number") eventListeners.set(event, [...(eventListeners.get(event) ?? []), handler]);
+          return handler;
+        }
         return undefined;
       },
-      transformCallback: () => ++callbackId,
+      transformCallback: (callback) => { const id = ++callbackId; callbacks.set(id, callback); return id; },
       unregisterCallback: () => undefined,
     };
-    host.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: () => undefined };
+    testHost.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: () => undefined };
   });
 });
 
@@ -40,10 +81,303 @@ test("selects photos with keyboard workflow and opens a RAW original preview", a
   await expect(photos).toHaveCount(3);
   await photos.nth(0).click();
   await photos.nth(1).click({ modifiers: ["Meta"] });
+  await photos.nth(2).click({ modifiers: ["Meta", "Shift"] });
   await expect(photos.nth(0)).toHaveAttribute("aria-selected", "true");
   await expect(photos.nth(1)).toHaveAttribute("aria-selected", "true");
+  await expect(photos.nth(2)).toHaveAttribute("aria-selected", "true");
+  await expect(gallery).toHaveAttribute("aria-multiselectable", "true");
   await page.keyboard.press("z");
   await expect(page.getByText(/Finder 標籤會自動重試同步/)).toBeVisible();
   await page.getByRole("option", { name: /two\.RAF/ }).dblclick();
   await expect(page.getByRole("heading", { name: "two.RAF" })).toBeVisible();
+  await expect(page.locator(".loupe-image")).toHaveAttribute("data-preview-variant", "original");
+  await expect(page.locator(".stage")).toBeFocused();
+  await expect(page.getByRole("button", { name: "適合" })).toBeVisible();
+  await expect.poll(() => page.evaluate(() => (window as unknown as { __CADRIS_TEST__: { thumbnailVariants: string[] } }).__CADRIS_TEST__.thumbnailVariants.includes("original"))).toBe(true);
+});
+
+test("shows an accessible loading state for a full-size preview", async ({ page }) => {
+  await page.addInitScript(() => { (window as unknown as { __CADRIS_TEST__: { originalPreviewDelay: boolean } }).__CADRIS_TEST__.originalPreviewDelay = true; });
+  await page.goto("/");
+  await page.getByRole("button", { name: "開啟照片資料夾" }).click();
+  await page.getByRole("option", { name: /one\.JPG/ }).dblclick();
+  const loading = page.getByRole("status", { name: "one.JPG 的完整尺寸預覽正在載入" });
+  await expect(loading).toBeVisible();
+  await expect(loading).toBeHidden();
+});
+
+test("fits a full-size photo first, then switches to exact 1:1 pixels", async ({ page }) => {
+  await page.addInitScript(() => { (window as unknown as { __CADRIS_TEST__: { fullSizeOriginalPreview: boolean } }).__CADRIS_TEST__.fullSizeOriginalPreview = true; });
+  await page.goto("/");
+  await page.getByRole("button", { name: "開啟照片資料夾" }).click();
+  await page.getByRole("option", { name: /one\.JPG/ }).dblclick();
+  await expect(page.locator(".loupe-image")).toHaveAttribute("data-preview-variant", "original");
+  await expect.poll(async () => Number((await page.locator(".loupe-controls output").textContent())?.replace("%", ""))).toBeLessThan(100);
+  await expect(page.locator(".stage")).not.toHaveClass(/zoomed/);
+  await page.keyboard.press("Space");
+  await expect(page.locator(".stage")).toHaveClass(/zoomed/);
+  await expect(page.locator(".loupe-controls output")).toHaveText("100%");
+  await expect.poll(() => page.locator(".loupe-image").evaluate((image) => {
+    const transform = getComputedStyle(image).transform;
+    const scale = Number(transform.match(/^matrix\(([^,]+)/)?.[1] ?? 1);
+    return scale * image.clientWidth / image.naturalWidth;
+  })).toBeCloseTo(1, 2);
+  await page.keyboard.press("Space");
+  await expect(page.locator(".stage")).not.toHaveClass(/zoomed/);
+});
+
+test("keeps mobile single-photo controls between the photo and its metadata", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/");
+  await page.getByRole("button", { name: "開啟照片資料夾" }).click();
+  await page.getByRole("option", { name: /one\.JPG/ }).dblclick();
+  const positions = await page.evaluate(() => {
+    const box = (selector: string) => {
+      const { top, bottom } = document.querySelector(selector)!.getBoundingClientRect();
+      return { top, bottom };
+    };
+    return { stage: box(".stage"), dock: box(".bottom-dock"), details: box("aside") };
+  });
+  expect(positions.dock.top).toBeGreaterThanOrEqual(positions.stage.bottom);
+  expect(positions.details.top).toBeGreaterThanOrEqual(positions.dock.bottom);
+});
+
+test("reports loading progress without a modal dialog", async ({ page }) => {
+  await page.addInitScript(() => { (window as unknown as { __CADRIS_TEST__: { scanDelay: boolean } }).__CADRIS_TEST__.scanDelay = true; });
+  await page.goto("/");
+  await page.getByRole("button", { name: "開啟照片資料夾" }).click();
+  await expect(page.locator("main.app")).toHaveAttribute("aria-busy", "true");
+  await expect(page.getByRole("heading", { name: "正在載入圖庫" })).toBeVisible();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page.getByRole("status", { name: /解析新增與變動照片 1 \/ 3/ })).toBeVisible();
+  await expect(page.getByRole("listbox", { name: "照片選取清單" }).getByRole("option")).toHaveCount(3);
+  await expect(page.locator("main.app")).not.toHaveAttribute("aria-busy");
+  await expect(page.getByRole("status", { name: /解析新增與變動照片/ })).toHaveCount(0);
+});
+
+test("places review progress in the toolbar and keeps decision controls ordered", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "開啟照片資料夾" }).click();
+  await expect(page.getByLabel("審查進度 0 / 3")).toBeVisible();
+  await expect(page.locator("footer")).toHaveCount(0);
+  await expect(page.getByRole("group", { name: "檢視方式" })).toBeVisible();
+  await expect(page.getByRole("group", { name: "目前選取照片的旗標與星等" })).toBeVisible();
+  await expect(await page.locator(".decision-controls > button").evaluateAll((buttons) => buttons.map((button) => button.getAttribute("aria-label")))).toEqual(["保留", "清除旗標", "淘汰"]);
+  await expect(await page.locator(".comparison-open-button").evaluate((button) => getComputedStyle(button).flexDirection)).toBe("row");
+});
+
+test("keeps the first-use screen focused on opening a library", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.getByRole("navigation", { name: "圖庫工具列" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "開啟照片資料夾" })).toBeVisible();
+});
+
+test("keeps the mobile decision dock in flow so it never covers grid photos", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/");
+  await page.getByRole("button", { name: "開啟照片資料夾" }).click();
+  await expect(page.locator(".bottom-dock")).toHaveCSS("position", "static");
+  const initialLayout = await page.evaluate(() => {
+    const rect = (selector: string) => {
+      const { top, bottom } = document.querySelector(selector)!.getBoundingClientRect();
+      return { top, bottom };
+    };
+    return { grid: rect(".grid-viewport"), dock: rect(".bottom-dock"), gridOverflow: getComputedStyle(document.querySelector(".grid-viewport")!).overflowY };
+  });
+  expect(initialLayout.dock.top).toBeGreaterThanOrEqual(initialLayout.grid.bottom);
+  expect(initialLayout.dock.bottom - initialLayout.dock.top).toBeLessThanOrEqual(200);
+  expect(initialLayout.gridOverflow).toBe("auto");
+  const app = page.locator("main.app");
+  const filter = page.getByRole("button", { name: "進階篩選" });
+  await filter.click();
+  await expect(app).toHaveAttribute("data-advanced-filters-open", "true");
+  await expect(page.locator(".bottom-dock")).toHaveCSS("position", "static");
+  await filter.click();
+  await expect(app).not.toHaveAttribute("data-advanced-filters-open");
+  await expect(page.locator(".bottom-dock")).toHaveCSS("position", "static");
+});
+
+test("retires the first-pass shortcut hint after the first decision", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "開啟照片資料夾" }).click();
+  await expect(page.getByLabel("第一輪篩選提示")).toBeVisible();
+  await page.getByTitle("保留 (Z)").click();
+  await expect(page.getByLabel("第一輪篩選提示")).toHaveCount(0);
+  await expect(page.evaluate(() => window.localStorage.getItem("cadris.review-hint-dismissed"))).resolves.toBe("1");
+});
+
+test("offers a visible undo after a mouse decision", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "開啟照片資料夾" }).click();
+  await page.getByTitle("保留 (Z)").click();
+  const undo = page.getByRole("button", { name: /復原/ });
+  await expect(undo).toBeVisible();
+  await undo.click();
+  await expect.poll(() => page.evaluate(() => (window as unknown as { __CADRIS_TEST__: { decisionWrites: string[][] } }).__CADRIS_TEST__.decisionWrites)).toEqual([["one.JPG"], ["one.JPG"]]);
+});
+
+test("keeps a failed batch save out of the visible curation state", async ({ page }) => {
+  await page.addInitScript(() => { (window as unknown as { __CADRIS_TEST__: { failDecisionSave: boolean } }).__CADRIS_TEST__.failDecisionSave = true; });
+  await page.goto("/");
+  await page.getByRole("button", { name: "開啟照片資料夾" }).click();
+  await page.getByTitle("保留 (Z)").click();
+  await expect(page.getByText("旗標尚未保存。請確認圖庫與照片可寫入，然後再試一次。")).toBeVisible();
+});
+
+test("limits a batch decision to photos that remain visible after filtering", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "開啟照片資料夾" }).click();
+  const photos = page.getByRole("listbox", { name: "照片選取清單" }).getByRole("option");
+  await photos.nth(0).click();
+  await photos.nth(1).click({ modifiers: ["Meta"] });
+  await page.getByLabel("搜尋").fill("one");
+  await expect(photos).toHaveCount(1);
+  await page.getByTitle("保留 (Z)").click();
+  await expect.poll(() => page.evaluate(() => (window as unknown as { __CADRIS_TEST__: { decisionWrites: string[][] } }).__CADRIS_TEST__.decisionWrites)).toEqual([["one.JPG"]]);
+});
+
+test("applies a selected star value without clearing a multi-selection", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "開啟照片資料夾" }).click();
+  const photos = page.getByRole("listbox", { name: "照片選取清單" }).getByRole("option");
+  await photos.nth(0).click();
+  await photos.nth(1).click({ modifiers: ["Meta"] });
+  await photos.nth(2).click({ modifiers: ["Meta", "Shift"] });
+  await page.getByRole("button", { name: /星等/ }).click();
+  await page.getByTitle("套用 5 星到選取照片").click();
+  await expect.poll(() => page.evaluate(() => (window as unknown as { __CADRIS_TEST__: { ratingWrites: { paths: string[]; rating: number }[] } }).__CADRIS_TEST__.ratingWrites)).toEqual([{ paths: ["one.JPG", "two.RAF", "three.JPG"], rating: 5 }]);
+});
+
+test("focuses the rating menu and returns focus after Escape", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "開啟照片資料夾" }).click();
+  const photos = page.getByRole("listbox", { name: "照片選取清單" }).getByRole("option");
+  await photos.nth(0).click();
+  await photos.nth(1).click({ modifiers: ["Meta"] });
+  const trigger = page.getByRole("button", { name: /星等/ });
+  await trigger.focus();
+  await page.keyboard.press("Enter");
+  const firstRating = page.getByRole("button", { name: "套用 1 星到 2 張選取照片" });
+  await expect(firstRating).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("group", { name: "設定星等" })).toHaveCount(0);
+  await expect(trigger).toBeFocused();
+  await expect(photos.nth(1)).toHaveAttribute("aria-selected", "true");
+});
+
+test("offers next actions when the first review pass is complete", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "開啟照片資料夾" }).click();
+  const photos = page.getByRole("listbox", { name: "照片選取清單" }).getByRole("option");
+  for (let index = 0; index < 3; index += 1) {
+    await photos.nth(index).click();
+    await page.getByTitle("保留 (Z)").click();
+  }
+  await expect(page.getByRole("region", { name: "第一輪篩選完成" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "檢查保留" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "比較候選" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "開啟匯出設定" })).toBeVisible();
+});
+
+test("keeps a paused session paused while automatic saving runs", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "開啟照片資料夾" }).click();
+  await page.getByRole("button", { name: "設定" }).click();
+  await page.getByRole("button", { name: "暫停" }).click();
+  await expect(page.getByText("工作階段已暫停，可從相同圖庫繼續。")).toBeVisible();
+  const writesAfterPause = await page.evaluate(() => (window as unknown as { __CADRIS_TEST__: { sessionWrites: boolean[] } }).__CADRIS_TEST__.sessionWrites.length);
+  await page.waitForTimeout(1400);
+  await expect.poll(() => page.evaluate(() => (window as unknown as { __CADRIS_TEST__: { sessionWrites: boolean[] } }).__CADRIS_TEST__.sessionWrites.length)).toBe(writesAfterPause);
+});
+
+test("offers an explicit refresh after an external library change", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "開啟照片資料夾" }).click();
+  const photos = page.getByRole("listbox", { name: "照片選取清單" }).getByRole("option");
+  await photos.nth(0).click();
+  await photos.nth(1).click({ modifiers: ["Meta"] });
+  await photos.nth(2).click({ modifiers: ["Meta", "Shift"] });
+  await page.evaluate(() => (window as unknown as { __CADRIS_TEST__: { emit: (event: string, payload: unknown) => void } }).__CADRIS_TEST__.emit("cadris://library-changed", { root: "/library", paths: ["one.JPG"] }));
+  const refresh = page.getByRole("button", { name: "1 項外部更新，重新整理" });
+  await expect(refresh).toBeVisible();
+  await refresh.click();
+  await expect(photos.nth(0)).toHaveAttribute("aria-selected", "true");
+  await expect(photos.nth(1)).toHaveAttribute("aria-selected", "true");
+  await expect(photos.nth(2)).toHaveAttribute("aria-selected", "true");
+});
+
+test("applies each additional theme through settings", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "設定" }).click();
+  const theme = page.getByLabel("主題");
+  for (const value of ["ocean", "plum", "amber", "slate"]) {
+    await theme.selectOption(value);
+    await expect(page.locator("main.app")).toHaveAttribute("data-theme", value);
+  }
+});
+
+test("shows cache occupancy and available storage in settings", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "開啟照片資料夾" }).click();
+  await page.getByRole("button", { name: "設定" }).click();
+  await expect(page.getByText("快取佔用")).toBeVisible();
+  await expect(page.getByText("128 MB")).toBeVisible();
+  await expect(page.getByText("可用空間")).toBeVisible();
+  await expect(page.getByText("240.0 GB")).toBeVisible();
+  await expect(page.getByRole("button", { name: "清除縮圖快取" })).toBeEnabled();
+});
+
+test("keeps Space on a focused rating button local to that control", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "開啟照片資料夾" }).click();
+  const rating = page.getByRole("button", { name: "星等", exact: true });
+  await rating.focus();
+  await page.keyboard.press("Space");
+  await expect(rating).toHaveAttribute("aria-expanded", "true");
+  await expect(page.getByRole("heading", { name: "one.JPG" })).toHaveCount(0);
+});
+
+test("keeps Space on an advanced-filter disclosure local to that control", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "開啟照片資料夾" }).click();
+  await page.getByRole("button", { name: "進階篩選" }).click();
+  const disclosure = page.locator(".advanced-filter-disclosure").first();
+  await disclosure.locator("summary").focus();
+  await page.keyboard.press("Space");
+  await expect(disclosure).toHaveAttribute("open", "");
+  await expect(page.getByRole("heading", { name: "one.JPG" })).toHaveCount(0);
+});
+
+test("shows a recoverable message when preview generation fails", async ({ page }) => {
+  await page.addInitScript(() => { (window as unknown as { __CADRIS_TEST__: { thumbnailFails: boolean } }).__CADRIS_TEST__.thumbnailFails = true; });
+  await page.goto("/");
+  await page.getByRole("button", { name: "開啟照片資料夾" }).click();
+  await expect(page.getByRole("img", { name: "one.JPG 的預覽無法載入" })).toBeVisible();
+  await expect(page.getByText("重新開啟照片即可重試").first()).toBeVisible();
+});
+
+test("pans a zoomed photo with arrow keys without changing the active photo", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "開啟照片資料夾" }).click();
+  await page.getByRole("option", { name: /one\.JPG/ }).dblclick();
+  await page.getByRole("button", { name: "放大" }).click();
+  const stage = page.locator(".stage");
+  await stage.focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(page.locator(".loupe-image")).toHaveAttribute("style", /translate3d\(-48px, 0px, 0px\) scale\(1\.2\)/);
+  await expect(page.getByRole("heading", { name: "one.JPG" })).toBeVisible();
+});
+
+test("pans a zoomed comparison with arrow keys", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "開啟照片資料夾" }).click();
+  await page.keyboard.press("C");
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("C");
+  await page.locator(".comparison-open-button").click();
+  await page.getByRole("button", { name: "100% 細節" }).click();
+  const stage = page.locator(".compare-stage").first();
+  await stage.focus();
+  await page.keyboard.press("ArrowDown");
+  await expect(page.locator(".compare-stage img").first()).toHaveAttribute("style", /translate3d\(0px, -48px, 0px\) scale\(1\.8\)/);
 });

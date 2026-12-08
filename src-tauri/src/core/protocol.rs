@@ -1,0 +1,124 @@
+use crate::{core::paths::worker_count, models::PreviewSource};
+use rayon::{ThreadPool, ThreadPoolBuilder};
+use std::{
+    collections::{HashMap, VecDeque},
+    fs,
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, LazyLock, Mutex,
+    },
+};
+use tauri::http;
+
+pub const PREVIEW_SOURCE_LIMIT: usize = 2048;
+static PREVIEW_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+pub static PROTOCOL_POOL: LazyLock<ThreadPool> = LazyLock::new(|| {
+    ThreadPoolBuilder::new()
+        .num_threads(worker_count(4))
+        .thread_name(|index| format!("cadris-protocol-{index}"))
+        .build()
+        .expect("建立 Cadris 預覽協定工作池失敗")
+});
+
+#[derive(Clone, Default)]
+pub struct PreviewState {
+    entries: Arc<Mutex<PreviewEntries>>,
+}
+
+#[derive(Default)]
+struct PreviewEntries {
+    sources: HashMap<String, PreviewSource>,
+    by_source: HashMap<(PathBuf, &'static str), String>,
+    order: VecDeque<String>,
+}
+
+pub fn preview_url(token: &str) -> String {
+    #[cfg(target_os = "windows")]
+    {
+        format!("http://cadris-photo.localhost/{token}")
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        format!("cadris-photo://localhost/{token}")
+    }
+}
+
+pub fn register_preview_source(
+    state: &PreviewState,
+    source: PreviewSource,
+) -> Result<String, String> {
+    if !source.path.is_file() {
+        return Err("預覽影像已不存在".into());
+    }
+    let mut entries = state
+        .entries
+        .lock()
+        .map_err(|_| "無法更新預覽來源".to_string())?;
+    let source_key = (source.path.clone(), source.mime);
+    if let Some(existing) = entries.by_source.get(&source_key).cloned() {
+        entries.order.retain(|token| token != &existing);
+        entries.order.push_back(existing.clone());
+        return Ok(preview_url(&existing));
+    }
+    let token = format!(
+        "{:x}-{:016x}",
+        std::process::id(),
+        PREVIEW_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+    );
+    entries.sources.insert(token.clone(), source);
+    entries.by_source.insert(source_key, token.clone());
+    entries.order.push_back(token.clone());
+    while entries.order.len() > PREVIEW_SOURCE_LIMIT {
+        if let Some(expired) = entries.order.pop_front() {
+            if let Some(removed) = entries.sources.remove(&expired) {
+                entries.by_source.remove(&(removed.path, removed.mime));
+            }
+        }
+    }
+    Ok(preview_url(&token))
+}
+
+pub fn preview_source_for_token(state: &PreviewState, token: &str) -> Option<PreviewSource> {
+    state.entries.lock().ok()?.sources.get(token).cloned()
+}
+
+pub fn clear_preview_sources(state: &PreviewState) {
+    if let Ok(mut entries) = state.entries.lock() {
+        entries.sources.clear();
+        entries.by_source.clear();
+        entries.order.clear();
+    }
+}
+
+pub fn preview_response(
+    status: http::StatusCode,
+    mime: &'static str,
+    body: Vec<u8>,
+) -> http::Response<Vec<u8>> {
+    http::Response::builder()
+        .status(status)
+        .header(http::header::CONTENT_TYPE, mime)
+        .header(http::header::CACHE_CONTROL, "private, max-age=300")
+        .body(body)
+        .expect("建立影像預覽回應失敗")
+}
+
+pub fn read_preview_response(source: Option<PreviewSource>) -> http::Response<Vec<u8>> {
+    match source {
+        Some(source) => match fs::read(&source.path) {
+            Ok(bytes) => preview_response(http::StatusCode::OK, source.mime, bytes),
+            Err(_) => preview_response(
+                http::StatusCode::NOT_FOUND,
+                "text/plain; charset=utf-8",
+                "影像已不存在".as_bytes().to_vec(),
+            ),
+        },
+        None => preview_response(
+            http::StatusCode::NOT_FOUND,
+            "text/plain; charset=utf-8",
+            "找不到受控預覽來源".as_bytes().to_vec(),
+        ),
+    }
+}

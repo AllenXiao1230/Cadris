@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" fill="none">
+  <title>Cadris — Contact Sheet</title>
+  <defs>
+    <linearGradient id="paper" x1="120" y1="118" x2="900" y2="920" gradientUnits="userSpaceOnUse"><stop stop-color="#FFF9EB"/><stop offset="1" stop-color="#EADCC2"/></linearGradient>
+    <filter id="shadow" x="-30%" y="-30%" width="160%" height="160%"><feDropShadow dx="0" dy="24" stdDeviation="22" flood-color="#3A230B" flood-opacity=".28"/></filter>
+  </defs>
+  <rect x="40" y="40" width="944" height="944" rx="218" fill="url(#paper)"/>
+  <g filter="url(#shadow)">
+    <rect x="194" y="194" width="276" height="276" rx="58" fill="#123B77"/>
+    <rect x="554" y="194" width="276" height="276" rx="58" fill="#446CB0"/>
+    <rect x="194" y="554" width="276" height="276" rx="58" fill="#6A8FD0"/>
+    <rect x="554" y="554" width="276" height="276" rx="58" fill="#F06A58"/>
+  </g>
+  <path d="M637 689l64 64 116-142" stroke="#FFF9EB" stroke-width="52" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="326" cy="326" r="38" fill="#BEE8FF"/>
+  <circle cx="686" cy="326" r="38" fill="#DCE8FF"/>
+  <circle cx="326" cy="686" r="38" fill="#E4F2FF"/>
+  <rect x="41" y="41" width="942" height="942" rx="217" stroke="#6C4B24" stroke-opacity=".18" stroke-width="2"/>
+</svg>

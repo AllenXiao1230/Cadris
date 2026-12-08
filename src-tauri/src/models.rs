@@ -1,0 +1,291 @@
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+pub const GRID_THUMBNAIL_EDGE: u32 = 560;
+pub const DETAIL_THUMBNAIL_EDGE: u32 = 1600;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ThumbnailVariant {
+    Grid,
+    Detail,
+    Original,
+}
+
+impl ThumbnailVariant {
+    pub fn parse(value: &str) -> Result<Self, String> {
+        match value {
+            "grid" => Ok(Self::Grid),
+            "detail" => Ok(Self::Detail),
+            "original" => Ok(Self::Original),
+            _ => Err("不支援的縮圖尺寸".into()),
+        }
+    }
+
+    pub fn edge(self, profile: &str) -> Option<u32> {
+        match (self, profile) {
+            (Self::Grid, "speed") => Some(360),
+            (Self::Grid, "quality") => Some(760),
+            (Self::Grid, _) => Some(GRID_THUMBNAIL_EDGE),
+            (Self::Detail, "speed") => Some(1100),
+            (Self::Detail, "quality") => Some(2400),
+            (Self::Detail, _) => Some(DETAIL_THUMBNAIL_EDGE),
+            (Self::Original, _) => None,
+        }
+    }
+
+    pub fn jpeg_quality(self, profile: &str) -> u8 {
+        match (self, profile) {
+            (Self::Grid, "speed") => 70,
+            (Self::Grid, "quality") => 84,
+            (Self::Grid, _) => 76,
+            (Self::Detail, "speed") => 78,
+            (Self::Detail, "quality") => 92,
+            (Self::Detail, _) => 84,
+            (Self::Original, _) => 96,
+        }
+    }
+
+    pub fn cache_key(self) -> &'static str {
+        match self {
+            Self::Grid => "grid-v2",
+            Self::Detail => "detail-v2",
+            Self::Original => "original-v2",
+        }
+    }
+
+    pub fn cache_extension(self) -> &'static str {
+        match self {
+            Self::Original => "png",
+            Self::Grid | Self::Detail => "jpg",
+        }
+    }
+
+    pub fn cache_mime(self) -> &'static str {
+        match self {
+            Self::Original => "image/png",
+            Self::Grid | Self::Detail => "image/jpeg",
+        }
+    }
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Photo {
+    pub path: String,
+    pub relative_path: String,
+    pub name: String,
+    pub extension: String,
+    pub size: u64,
+    pub modified_at: u64,
+    pub camera: Option<String>,
+    pub lens: Option<String>,
+    pub captured_at: Option<String>,
+    pub exposure: Option<String>,
+    pub aperture: Option<String>,
+    pub iso: Option<String>,
+    pub focal_length: Option<String>,
+    pub exposure_compensation: Option<String>,
+    pub dimensions: Option<String>,
+    pub shooting: Option<String>,
+    pub orientation: Option<String>,
+    pub decision: String,
+    pub rating: u8,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchDecisionSaveResult {
+    pub native_synced: usize,
+    pub pending_native_sync: usize,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DecisionHistoryEntry {
+    pub id: i64,
+    pub batch_id: String,
+    pub relative_path: String,
+    pub previous_decision: String,
+    pub next_decision: String,
+    pub previous_rating: u8,
+    pub next_rating: u8,
+    pub changed_at: i64,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewSession {
+    pub id: String,
+    pub started_at: i64,
+    pub updated_at: i64,
+    pub paused_at: Option<i64>,
+    pub active_path: Option<String>,
+    pub reviewed_count: usize,
+    pub total_count: usize,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewSnapshot {
+    pub id: String,
+    pub label: String,
+    pub created_at: i64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SnapshotDecision {
+    pub relative_path: String,
+    pub decision: String,
+    pub rating: u8,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SnapshotState {
+    #[serde(default)]
+    pub created_at: i64,
+    pub decisions: Vec<SnapshotDecision>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SnapshotMergeResult {
+    pub restored: usize,
+    pub skipped_newer: usize,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncIssue {
+    pub relative_path: String,
+    pub decision: String,
+    pub queued_at: i64,
+    pub attempts: u32,
+    pub last_error: Option<String>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeSyncStatus {
+    pub available: bool,
+    pub pending: usize,
+    pub issues: Vec<SyncIssue>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CacheStatus {
+    pub bytes: u64,
+    pub files: usize,
+    pub limit_mb: u64,
+    pub available_bytes: Option<u64>,
+    pub failures: Vec<PreviewFailure>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewFailure {
+    pub relative_path: String,
+    pub error: String,
+    pub updated_at: i64,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DecisionMigrationConflict {
+    pub old_path: String,
+    pub fingerprint: String,
+    pub decision: String,
+    pub rating: u8,
+    pub candidate_paths: Vec<String>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AssistanceResult {
+    pub relative_path: String,
+    pub blur_hint: bool,
+    pub exposure_hint: Option<String>,
+    pub similar_group: Option<String>,
+    pub eye_hint: Option<String>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BurstBestFrame {
+    pub burst_id: String,
+    pub relative_path: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportRequest {
+    pub format: String,
+    pub destination: String,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryChange {
+    pub root: String,
+    pub paths: Vec<String>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanUpdate {
+    pub root: String,
+    pub phase: String,
+    pub processed: usize,
+    pub total: usize,
+}
+
+#[derive(Clone)]
+pub struct PreviewSource {
+    pub path: PathBuf,
+    pub mime: &'static str,
+}
+
+#[derive(Clone)]
+pub struct IndexedPhoto {
+    pub name: String,
+    pub extension: String,
+    pub size: u64,
+    pub modified_at: u64,
+    pub camera: Option<String>,
+    pub lens: Option<String>,
+    pub captured_at: Option<String>,
+    pub exposure: Option<String>,
+    pub aperture: Option<String>,
+    pub iso: Option<String>,
+    pub focal_length: Option<String>,
+    pub exposure_compensation: Option<String>,
+    pub dimensions: Option<String>,
+    pub shooting: Option<String>,
+    pub orientation: Option<String>,
+    pub fingerprint: Option<String>,
+}
+
+#[derive(Clone)]
+pub struct ScanCandidate {
+    pub path: PathBuf,
+    pub relative_path: String,
+    pub size: u64,
+    pub modified_at: u64,
+}
+
+#[derive(Default)]
+pub struct PhotoExif {
+    pub camera: Option<String>,
+    pub lens: Option<String>,
+    pub captured_at: Option<String>,
+    pub exposure: Option<String>,
+    pub aperture: Option<String>,
+    pub iso: Option<String>,
+    pub focal_length: Option<String>,
+    pub exposure_compensation: Option<String>,
+    pub dimensions: Option<String>,
+    pub shooting: Option<String>,
+    pub orientation: Option<String>,
+}

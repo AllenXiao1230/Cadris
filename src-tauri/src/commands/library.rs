@@ -1,0 +1,122 @@
+use crate::{
+    commands::run_blocking,
+    core::{
+        assistance::analyze_library_assistance,
+        db::{search_index, DbState},
+        protocol::{register_preview_source, PreviewState},
+        scan::scan_library_worker,
+        thumbnails::{build_thumbnail, original_image_source, THUMBNAIL_POOL},
+        watcher::{start_watching, LibraryWatchState},
+    },
+    models::{AssistanceResult, Photo, PreviewSource, ThumbnailVariant},
+};
+use std::path::{Path, PathBuf};
+use tauri::State;
+
+#[tauri::command]
+pub async fn thumbnail_for(
+    preview_state: State<'_, PreviewState>,
+    db: State<'_, DbState>,
+    root: String,
+    relative_path: String,
+    variant: String,
+    profile: Option<String>,
+    cache_only: Option<bool>,
+) -> Result<Option<String>, String> {
+    let preview_state = preview_state.inner().clone();
+    let db = db.inner().clone();
+    run_blocking(move || {
+        let root = PathBuf::from(root);
+        let variant = ThumbnailVariant::parse(&variant)?;
+        let profile = profile
+            .as_deref()
+            .filter(|value| matches!(*value, "speed" | "balanced" | "quality"))
+            .unwrap_or("balanced");
+        THUMBNAIL_POOL.install(|| {
+            if matches!(variant, ThumbnailVariant::Original) {
+                if let Some(source) = original_image_source(&root, &relative_path)? {
+                    return register_preview_source(&preview_state, source).map(Some);
+                }
+            }
+            let path = match build_thumbnail(
+                &root,
+                &relative_path,
+                variant,
+                profile,
+                cache_only.unwrap_or(false),
+                Some(&db),
+            ) {
+                Ok(Some(path)) => {
+                    db.clear_preview_failure(&root, &relative_path);
+                    path
+                }
+                Ok(None) => {
+                    if !cache_only.unwrap_or(false) {
+                        db.record_preview_failure(&root, &relative_path, "沒有可用的本機預覽來源");
+                    }
+                    return Ok(None);
+                }
+                Err(error) => {
+                    db.record_preview_failure(&root, &relative_path, &error);
+                    return Err(error);
+                }
+            };
+            register_preview_source(
+                &preview_state,
+                PreviewSource {
+                    path: PathBuf::from(path),
+                    mime: variant.cache_mime(),
+                },
+            )
+            .map(Some)
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn scan_library(
+    app: tauri::AppHandle,
+    db: State<'_, DbState>,
+    root: String,
+    profile: Option<String>,
+) -> Result<Vec<Photo>, String> {
+    let db = db.inner().clone();
+    let profile = match profile.as_deref() {
+        Some("speed") => "speed",
+        Some("quality") => "quality",
+        _ => "balanced",
+    };
+    run_blocking(move || scan_library_worker(app, db, root, profile)).await
+}
+
+#[tauri::command]
+pub async fn search_library(
+    db: State<'_, DbState>,
+    root: String,
+    query: String,
+) -> Result<Vec<String>, String> {
+    let db = db.inner().clone();
+    run_blocking(move || {
+        let root = PathBuf::from(root);
+        db.with_manifest(&root, |connection, _| search_index(connection, &query))
+    })
+    .await
+}
+
+#[tauri::command]
+pub fn watch_library(
+    app: tauri::AppHandle,
+    watch_state: State<'_, LibraryWatchState>,
+    root: String,
+) -> Result<(), String> {
+    start_watching(app, watch_state.inner(), &root)
+}
+
+#[tauri::command]
+pub async fn analyze_assistance(
+    root: String,
+    relative_paths: Vec<String>,
+) -> Result<Vec<AssistanceResult>, String> {
+    run_blocking(move || analyze_library_assistance(Path::new(&root), relative_paths)).await
+}

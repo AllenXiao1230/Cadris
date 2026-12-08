@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" fill="none">
+  <title>Cadris — Review Stack</title>
+  <defs>
+    <linearGradient id="bg" x1="140" y1="100" x2="880" y2="936" gradientUnits="userSpaceOnUse"><stop stop-color="#291D45"/><stop offset="1" stop-color="#100C1E"/></linearGradient>
+    <linearGradient id="top" x1="282" y1="224" x2="760" y2="800" gradientUnits="userSpaceOnUse"><stop stop-color="#C7EEFF"/><stop offset=".56" stop-color="#83C6F6"/><stop offset="1" stop-color="#8477EF"/></linearGradient>
+    <filter id="shadow" x="-30%" y="-30%" width="160%" height="160%"><feDropShadow dx="0" dy="28" stdDeviation="26" flood-color="#05020A" flood-opacity=".62"/></filter>
+  </defs>
+  <rect x="40" y="40" width="944" height="944" rx="218" fill="url(#bg)"/>
+  <g filter="url(#shadow)">
+    <rect x="226" y="307" width="532" height="438" rx="78" fill="#4B3D8C" transform="rotate(-13 226 307)"/>
+    <rect x="277" y="249" width="532" height="438" rx="78" fill="#6C5ACB" transform="rotate(8 277 249)"/>
+    <rect x="246" y="270" width="532" height="438" rx="78" fill="url(#top)"/>
+  </g>
+  <path d="M350 603l105-106 75 75 118-139 128 170H350Z" fill="#162747" fill-opacity=".84"/>
+  <circle cx="632" cy="398" r="42" fill="#FFF7E5"/>
+  <rect x="41" y="41" width="942" height="942" rx="217" stroke="#E7DDFF" stroke-opacity=".16" stroke-width="2"/>
+</svg>

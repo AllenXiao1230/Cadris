@@ -2,125 +2,303 @@
 
 > Find the frames worth keeping.
 
-Cadris 是一個以鍵盤為中心的 macOS／Windows 照片篩圖工具。它參考 Lightroom CC 的旗標與星等操作，讓你在圖庫或單張檢視中快速選出值得留下的畫面。
+Cadris 是以鍵盤為中心的本機照片篩選工具，使用同一套 React／Rust 核心支援 macOS 與 Windows。透過圖庫、單張與多張比較檢視，搭配 Lightroom CC 風格的旗標與星等快捷鍵，快速完成拍攝後的第一輪選片。
 
-目前的 MVP 以本機、離線使用為原則：不匯入、不移動、不刪除原始照片。
+篩圖操作不需要匯入照片，也不會移動或刪除原始檔案。決定與星等保存在照片資料夾內；macOS 另外會將保留／淘汰旗標寫入 Finder 標籤。照片檢視與本機分析不需要帳號、API 金鑰或雲端服務。
 
-## 現有功能
+目前為持續開發中的桌面應用程式。Windows 原生標籤、RAW 解碼與部分匯出流程仍有限制，詳見下方說明。
 
-- 選擇照片資料夾並以背景工作池遞迴掃描 JPEG、HEIC、PNG、TIFF、WebP 與常見 RAW 副檔名；隱藏資料夾與 `.cadris` 狀態資料會安全略過。
-- 圖庫檢視、單張檢視、檔名搜尋、排序、旗標篩選與星等；正方形格點會完整顯示照片比例，並將檔名與格式放在左／右上方的小標籤；另可切換依比例自適應的照片格點。
-- 單張細節檢視：可用滑桿、按鈕或滾輪調整 100–400% 縮放，放大後可直接拖曳平移，並可隨時置中。
-- 多張比較：以 `C` 將最多 4 張照片放入比較清單，在同步縮放／平移的 2–4 格檢視中檢查細節。
-- 同檔名 RAW 與 JPEG／HEIC 會以一個配對項目呈現，旗標與星等會同步套用；連拍會自動標示，並可一鍵加入比較。
-- JPEG、PNG、TIFF 與 WebP 使用 SIMD 縮放建立本機縮圖快取；macOS 的 HEIC 與常見 RAW（含 RAF、ARW、CR3、DNG、NEF）會改用系統影像預覽生成快取。單張與比較檢視同樣使用這個安全的預覽來源。
-- 圖庫縮放：可用頂端滑桿、設定頁面，或 `-`／`=` 快速調整縮圖大小。
-- 液態玻璃深色介面：以藍色作為 UI 強調色，保留 Finder 綠／紅標籤的原生同步語意。
-- 設定頁面：集中管理圖庫縮放、「設定旗標後自動前往下一張」，以及可持久保存的快捷鍵配置。
-- 常駐篩選列：隨時可見 `Z`／`X`／`U` 旗標與 `0`–`5` 星等，並反映目前照片狀態。
-- 每次以快捷鍵操作時，會顯示提示；最近一次旗標或星等可用 `⌘Z`／`Ctrl+Z` 回復。
-- 圖庫使用可視範圍渲染，長圖庫不會一次建立所有縮圖卡片。
-- 圖庫卡片支援單張、`Shift` 範圍、`Command`／`Control` 加選，以及 `Command`／`Control` + `Shift` 延伸選取；選取區使用可存取的多選清單語意與鍵盤焦點循環。
-- 底部顯示已審／待審進度；完成一輪後可直接檢查淘汰或檢視保留照片。
-- EXIF 資訊：拍攝時間、相機、鏡頭、光圈／快門／ISO；缺失資料會顯示為 `—`。
-- 在單張檢視使用左右鍵，依目前篩選結果切換上一張／下一張。
-- 將篩選決定安全保存於所選圖庫內的 `.cadris/manifest.sqlite`；資料庫使用 WAL、版本遷移與 FTS5 索引，可搜尋檔名、相機與鏡頭。
-- 外部建立、刪除、重新命名或改寫照片時，會顯示「重新整理」提示；Cadris 不會在選片中途自動重掃。
-- macOS：保留、淘汰與取消旗標會同步 Finder 標籤，且保留使用者既有的其他標籤。
-- 介面主題可在設定中切換「午夜藍／石墨／暖灰」；三套主題使用同一組語義色彩 token，主要文字與控制項已加入 4.5:1 對比檢查。
+[開始使用](#開始使用) · [功能](#功能) · [快捷鍵](#快捷鍵) · [資料與備份](#資料與備份) · [開發](#開發) · [建置桌面程式](#建置桌面程式) · [專案結構](#專案結構) · [疑難排解](#疑難排解)
+
+## 開始使用
+
+已有 `Cadris.app` 或 Windows 執行檔時，可直接開啟程式。若從原始碼開始，請先完成[開發環境設定](#開發)，再執行 `pnpm tauri dev`。
+
+1. 按「開啟照片資料夾」，選擇可讀寫的本機照片資料夾；子資料夾也會一起掃描。
+2. 點選照片，使用 `Z` 保留、`X` 淘汰、`U` 清除旗標，或按 `0`–`5` 設定星等。多選時，操作會套用到整個選取範圍。
+3. 按 `Space` 開啟單張檢視；程式會先完整呈現構圖，再按 `Space` 或「1:1」以原始像素檢查細節。可用左右鍵換張、滑桿／滾輪縮放與拖曳或方向鍵平移；按 `G` 回到圖庫。
+4. 遇到相近畫面時，以 `C` 加入比較清單，再按「比較」同時檢視 2–8 張照片。
+5. 使用「未審／保留／淘汰」篩選與上方審查進度完成一輪選片。旗標與星等會在每次操作時保存，無須另按存檔。
+
+「設定 → 旗標後自動下一張」可讓旗標快捷鍵操作後接續換張；星等操作不會自動換張。未審篩選中的照片一旦設為保留或淘汰，會從目前清單移除。
+
+## 功能
+
+### 圖庫與篩選
+
+- 遞迴掃描照片，分批回報索引進度，重用未變更檔案的索引資料；略過以 `.` 開頭的檔案／資料夾與符號連結。
+- 正方形與依照片比例排列的圖庫；正方形格點完整呈現照片，不裁切畫面。可調整縮圖大小，並只渲染可視範圍附近的卡片。
+- 搜尋檔名、相機與鏡頭；依檔名、拍攝時間或星等排序。
+- 依旗標、最低星等、相機、鏡頭、日期、焦段、ISO、光圈、檔案大小、連拍、RAW 配對與預覽失敗紀錄篩選。
+- 內建待審、保留、淘汰、連拍、RAW 配對、已評等與需要人工確認等智慧集合；這些是篩選預設，不會搬動檔案。
+- 支援單張選取、範圍選取、加選與批次設定旗標／星等。
+
+### 單張、比較與連拍
+
+- 單張檢視會先完整呈現整張照片，並提供「1:1」原始像素檢查、滑桿／滾輪縮放、拖曳或方向鍵平移與 EXIF 資訊。缺少的拍攝時間、相機、鏡頭或曝光資料會顯示為 `—`。
+- 最多 8 張同步比較，可同步縮放、拖曳或方向鍵平移，以及切換中央或四角檢查區域。
+- 同一資料夾內，同主檔名的 RAW 與 JPEG／HEIC 等已算圖格式會合併為配對項目；配對操作會一起更新其旗標與星等。
+- 依拍攝時間將同一資料夾內至少 3 張相鄰照片歸為連拍組。預設間隔為 1.5 秒，可在設定中調整為 0.5–5 秒；可加入比較並手動指定最佳照片。
+
+單張檢視的縮放百分比表示目前顯示像素相對於預覽來源像素的比例；按「1:1」才是該預覽來源的原始像素檢查。比較檢視使用衍生預覽，不能將其「100% 細節」視為已驗證的原始相片像素 1:1 顯示。
+
+### 審片紀錄與本機工具
+
+- 支援最多 50 步的旗標與星等復原堆疊（`⌘Z`／`Ctrl+Z`）；單張檢視另提供已保存的決策歷程與單筆還原入口。
+- 設定頁可保存／暫停／繼續工作階段、建立決定快照，以及將快照中較舊的旗標與星等安全合併回仍存在的照片。
+- 監看外部新增、刪除、重新命名或改寫照片，顯示重新整理提示；由使用者決定何時重掃。外部重命名若出現多個相同檔案指紋的候選，會在「設定 → 路徑變更」交由使用者手動決定套用、保留舊記錄或捨棄。
+- 速度優先、平衡、品質優先三種預覽模式；可調整預載數量、快取容量上限（預設 2 GB）與清除縮圖快取，並顯示快取佔用與磁碟可用空間。
+- 本機技術提示提供簡易模糊、曝光與相似畫面分析，結果只供人工參考，不會自動設定旗標；人臉與閉眼辨識未啟用。
+- 午夜藍、石墨、暖灰、深海、梅影、琥珀、銀墨七套主題，以及可自訂、檢查衝突與還原預設值的快捷鍵。
+
+## 支援格式與平台差異
+
+| 格式／能力 | macOS | Windows |
+|---|---|---|
+| JPEG、PNG、TIFF、WebP 預覽 | Rust 影像解碼與本機快取 | 相同 Rust 解碼流程 |
+| HEIC／HEIF 預覽 | 使用 macOS 系統影像工具，支援程度依檔案與系統而定 | 目前沒有原生解碼後備流程 |
+| RAW 預覽 | 使用 macOS 系統影像工具，依相機格式與系統支援而定 | 可掃描列入圖庫，但尚無完整 RAW 解碼流程 |
+| 旗標與星等保存 | 圖庫內的 SQLite | 相同 SQLite 資料格式 |
+| 原生檔案標籤 | 同步 Finder 保留／淘汰標籤 | Explorer keywords 尚未啟用 |
+
+掃描接受的副檔名（不分大小寫）：
+
+```text
+jpg jpeg png heic heif tif tiff webp
+dng raf cr3 cr2 nef arw orf rw2
+```
+
+「可掃描」不代表「一定能顯示預覽」。單張檢視會優先取得完整尺寸預覽：JPEG、PNG、WebP 直接讀取原始影像；TIFF、HEIC／HEIF 與 RAW 則取決於目前平台能否解碼出可用的最高解析度預覽。RAW 配對通常以已算圖檔案作為主要畫面，不代表兩種格式都已成功解碼。
+
+Linux 目前用於部分 CI 檢查，尚未列入桌面交付平台。
 
 ## 快捷鍵
 
 | 按鍵 | 行為 |
 |---|---|
-| `Z` | 保留（綠色旗標） |
-| `X` | 淘汰（紅色旗標） |
-| `U` | 清除旗標，回到未審 |
-| `0`–`5` | 清除／設定星等 |
-| `←` / `→` | 上一張／下一張 |
-| `G` | 切換至圖庫檢視 |
+| `Z` | 保留 |
+| `X` | 淘汰 |
+| `U` | 清除旗標，回到未審；保留星等 |
+| `1`–`5` | 設定星等 |
+| `0` | 清除星等；保留旗標 |
+| `←`／`→` | 依目前篩選與排序切換上一張／下一張 |
+| `↑`／`↓`（圖庫） | 在圖庫格點中上下跨列移動 |
+| `↑`／`↓`／`←`／`→`（放大焦點在畫面時） | 在已放大的單張或比較畫面中平移檢視區域 |
+| `G` | 回到圖庫檢視 |
 | `C` | 將目前照片加入／移出比較清單 |
 | `Space`（圖庫） | 開啟目前照片的單張檢視 |
-| `Space`（單張） | 切換整張／200% 細節縮放 |
-| `-` / `=`（圖庫） | 縮小／放大縮圖 |
-| `⌘Z`／`Ctrl+Z` | 復原最近一次旗標或星等（固定） |
+| `Space`（單張） | 在整張構圖與目前預覽來源的原始像素 1:1 檢視之間切換 |
+| `Space`（比較） | 切換同步細節縮放 |
+| `-`／`=`（圖庫） | 縮小／放大縮圖 |
+| `Esc` | 清除目前選取；開啟星等選單或設定快捷鍵時則取消 |
+| `⌘Z`／`Ctrl+Z` | 復原上一步旗標或星等操作（最多 50 步，含批次操作） |
 
-除復原外，所有列出的快捷鍵均可在「設定 → 快捷鍵」中改為任一未使用的單一按鍵；可隨時還原 Lightroom CC 預設值，設定會保存在這台電腦上。
+點選照片可選取單張，`Shift` + 點選可選取範圍，`⌘`／`Ctrl` + 點選可加選或取消選取；搭配 `Shift` 可將範圍加入既有選取。雙擊照片可開啟單張檢視。
 
-## Finder 標籤同步（macOS）
+除了固定的 `Esc`、方向鍵跨列／平移與復原組合鍵，其餘表列操作可在「設定 → 快捷鍵」改為未使用的單一按鍵。自訂快捷鍵保存在這台電腦的應用程式設定中。輸入搜尋文字、操作表單欄位或焦點位於按鈕／展開區塊上時，不會誤觸篩圖快捷鍵。
+
+## 資料與備份
+
+每個選取的照片資料夾都是獨立圖庫。第一次開啟時，Cadris 會在該資料夾建立 `.cadris`：
+
+```text
+照片資料夾/
+├── DSCF0001.RAF
+├── DSCF0001.JPG
+└── .cadris/
+    ├── manifest.sqlite       旗標、星等、索引、歷程、工作階段與設定
+    ├── manifest.sqlite-wal   SQLite 運作時可能出現的日誌
+    ├── manifest.sqlite-shm   SQLite 運作時可能出現的共享記憶體檔案
+    ├── thumbnails/           可重新產生的衍生預覽
+    └── snapshots/            手動建立的決定快照 JSON
+```
+
+`manifest.sqlite` 是篩圖決定的主要資料來源，使用相對路徑對應照片。Finder 標籤只是旗標的同步呈現，不能取代資料庫，也不會反向匯入為 Cadris 決定。
+
+備份或搬移圖庫時，先關閉 Cadris，再把照片與完整的 `.cadris` 資料夾一起複製，保留內部相對路徑。不要只複製仍在使用中的 `manifest.sqlite` 而漏掉其日誌。快捷鍵、主題與部分預覽偏好存於應用程式的本機設定，不會隨圖庫搬移。
+
+`thumbnails/` 只包含衍生預覽，可透過「設定 → 縮圖快取 → 清除縮圖快取」重新建立；`manifest.sqlite` 則包含無法由照片重建的選片紀錄，不應當作快取刪除。
+
+決定快照保留建立當時已有的旗標與星等。介面的「合併快照」只會補回早於該快照建立時間的決定，不會覆寫快照建立之後的新變更；但仍不是跨裝置衝突合併，且快照不包含完整圖庫資料，不能取代整份 `.cadris` 備份。
+
+照片檢視、索引、預覽與技術提示均在本機執行。安裝開發相依套件及執行套件稽核需要網路；應用程式內沒有照片上傳流程。
+
+## Finder 標籤同步
+
+macOS 設定旗標時會自動寫入對應照片的 Finder 延伸屬性；星等只保存在 Cadris 資料庫中。
 
 | Cadris 決定 | Finder 標籤 |
 |---|---|
 | 保留 | `Cadris: Keep`（綠色） |
 | 淘汰 | `Cadris: Reject`（紅色） |
-| 未審 | 移除上述 Cadris 標籤 |
+| 未審 | 移除上述兩個 Cadris 標籤 |
 
-Cadris 僅管理 `Cadris:` 前綴的兩個標籤；婚禮、客戶、地點或其他既有 Finder 標籤都會原樣保留。
+Cadris 只管理這兩個完整標籤名稱，其他既有標籤會保留。同步失敗時，決定仍先保存在 SQLite，待同步項目會留在佇列，可從「設定 → 同步」查看問題、重試等待中的同步，或重新同步所有照片。
 
-Windows 目前保存相同的 portable SQLite 決定資料，但尚未寫入 Explorer keywords。Windows 原生標籤功能須經實機驗證後才會開啟，避免意外改寫影像 metadata。
+Windows 尚未寫入 Explorer `System.Keywords`；原生中繼資料同步仍需按影像格式完成實機驗證。
+
+## 匯出決定
+
+開啟圖庫後，可在「設定 → 非破壞式匯出」使用以下入口：
+
+| 格式 | 輸出內容 |
+|---|---|
+| CSV | 每個索引檔案的相對路徑、檔名、格式、相機、鏡頭、拍攝時間、旗標與星等 |
+| JSON | 帶有 `schema` 與 `decisions` 的結構化決定清單 |
+| XMP | 在所選資料夾下建立 `Cadris XMP/`，保留子目錄結構並產生 sidecar 檔案 |
+
+匯出範圍是整個已索引圖庫，不只目前篩選結果或已選取照片。CSV／JSON 會開啟「另存檔案」對話框（預設檔名 `cadris-decisions.csv`／`.json`）。
+
+目前匯出仍有以下限制：
+
+- XMP 應選擇一個尚未包含 `Cadris XMP` 的既有父資料夾；若輸出資料夾已存在，程式會拒絕再次輸出。
+- 同一路徑主檔名的 RAW + JPEG 會合併輸出為單一 `.xmp` 檔（優先保留已審核或較高星等的決定）。目前的 XMP 寫出 `xmp:Rating` 與 `xmp:Label`（`Cadris Keep`／`Cadris Reject`），尚未驗證 Lightroom 各版本的實際讀取結果，不能視為完整旗標同步。
+- 尚未提供從外部 CSV、JSON、XMP 或其他圖庫快照匯入決定的介面。
 
 ## 開發
 
-### 需求
+### 環境需求
 
-- Node.js 26 或更新版本
-- pnpm 11 或更新版本
-- Rust stable toolchain
-- macOS 開發需安裝 Xcode Command Line Tools
-- Windows 開發需安裝 Visual Studio C++ Build Tools 與 Windows SDK
+- Git 與此 repository 的存取權限。
+- Node.js 22.x 的最新修補版本，或較新的相容版本；目前 CI 使用 Node.js 22。請使用符合 pnpm 與鎖定相依套件需求的版本。
+- pnpm 11.x，與目前 CI 一致。安裝方式可參考 [pnpm 官方文件](https://pnpm.io/installation)。
+- Rust stable 與 Cargo；執行品質檢查另需 `rustfmt` 與 `clippy`。
+- macOS：Xcode Command Line Tools。
+- Windows：Microsoft C++ Build Tools 的「使用 C++ 的桌面開發」工作負載、Windows SDK、Microsoft Edge WebView2 Runtime，以及 Rust MSVC 工具鏈。
 
-### 安裝與啟動
+平台套件安裝與 Rust 設定請參考 [Tauri 官方環境需求](https://v2.tauri.app/start/prerequisites/)。Rust 端使用隨套件編譯的 SQLite，不需要另外架設資料庫服務。
+
+### 取得與啟動
 
 ```sh
-pnpm install
+git clone https://github.com/AllenXiao1230/Cadris.git
+cd Cadris
+pnpm install --frozen-lockfile
 pnpm tauri dev
 ```
 
+第一次啟動會編譯 Rust 相依套件，通常比後續啟動久。Tauri 會自動啟動前端開發伺服器並開啟桌面視窗；不需要另外執行 `pnpm dev`。
+
+若只需調整前端，可以執行：
+
+```sh
+pnpm dev
+```
+
+前端網址為 `http://127.0.0.1:1420`。一般瀏覽器沒有 Tauri 的資料夾對話框、照片讀取或 SQLite 功能；完整選片流程請使用 `pnpm tauri dev`。
+
 ### 驗證
+
+前端檢查與瀏覽器流程測試：
 
 ```sh
 pnpm test:contrast
 pnpm build
 pnpm test
+pnpm exec playwright install chromium
 pnpm test:e2e
+```
+
+`pnpm test` 使用 Node 環境驗證照片模型與縮圖排程佇列；不使用 DOM 模擬器。含 React、鍵盤、選取、錯誤回報與 Tauri 事件的操作流程由 `pnpm test:e2e` 在 Chromium 執行。Playwright 第一次執行前需安裝 Chromium；Linux CI 使用 `pnpm exec playwright install --with-deps chromium` 補齊系統相依套件。測試會自動啟動開發伺服器。`pnpm test:watch` 可在修改核心邏輯時持續執行單元測試。
+
+Rust 檢查與套件稽核：
+
+```sh
 cargo fmt --manifest-path src-tauri/Cargo.toml --check
 cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 cargo test --manifest-path src-tauri/Cargo.toml
 pnpm audit:dependencies
 ```
 
-GitHub Actions 會在每次 push 與 pull request 執行前端測試、Playwright 流程、Rust fmt／Clippy／測試、相依套件稽核，以及 macOS／Windows 原生建置。Windows 的 Explorer 關鍵字同步仍保持關閉，必須經 Windows 實機與影像格式測試後才能開啟。
+[Quality 工作流程](.github/workflows/quality.yml) 設定於 push 與 pull request 執行前端、Rust、相依套件稽核，以及 macOS／Windows 的 `--no-bundle` 原生建置；目前沒有自動上傳安裝包或建立 GitHub Release 的步驟。最新執行結果可查看 [GitHub Actions](https://github.com/AllenXiao1230/Cadris/actions/workflows/quality.yml)。
 
-## 專案結構
+Playwright 流程使用模擬的 Tauri 回應，不能取代真實桌面環境的照片預覽、Finder 標籤與格式相容性測試。原生驗證應使用測試用照片副本，確認開啟、預覽、批次決定、重新開啟後保留資料，以及平台標籤同步。每個候選版依照[發行前實機驗收清單](docs/release-smoke-test.md)記錄 JPEG、HEIC、RAW 與封裝程式的結果。
 
-```text
-src/                 React 使用介面
-src/components/      圖庫、單張、比較、設定與共用影像元件
-src/hooks/            鍵盤流程與互動 hook
-src/lib/              照片模型、配對、連拍與選取規則
-src/cache/            預覽來源快取與請求合併
-src-tauri/src/       Rust 掃描、SQLite、EXIF 與平台同步邏輯
-src-tauri/icons/     桌面應用程式圖示
-.github/workflows/   CI 品質與雙平台原生建置
-```
+## 建置桌面程式
 
-## 已知限制與下一步
+請在對應作業系統完成開發環境安裝後建置。以下指令會自動先執行前端建置；輸出位置以未指定額外 target 或 Cargo 輸出目錄為準。
 
-- macOS 的 RAW／HEIC 預覽由系統 ImageIO 提供；相機格式支援仍以實機預覽結果為準。Windows 目前會安全回退到 WebView 可顯示的格式。
-- EXIF 排序與進階篩選仍在開發中；目前已提供拍攝時間、相機、鏡頭、曝光與星等資訊。
-- Windows Explorer `System.Keywords`、外部修改的進階衝突處理與跨裝置 manifest 合併尚未完成。
-- Cadris 不會提供「直接刪除原始照片」作為 MVP 功能。
-
-## 資料與隱私
-
-照片不會上傳到任何服務。Cadris 只會讀取使用者選擇的圖庫資料夾，並在其中建立 `.cadris/manifest.sqlite` 來保存決定與星等。macOS 啟用旗標時，Cadris 會寫入對應的 Finder 標籤。
-
-縮圖快取會儲存在同一個 `.cadris/thumbnails/` 資料夾；它只包含衍生的預覽影像，可隨時安全刪除，Cadris 會在需要時重新建立。
-
-## 打包 macOS 原生執行檔
+### macOS 原生應用程式
 
 ```sh
 pnpm tauri build --bundles app
 ```
 
-完成後的 `.app` 位於 `src-tauri/target/release/bundle/macos/Cadris.app`。本專案目前只產生原生 `.app`，不產生 `.dmg`；未簽署版本首次在其他 Mac 開啟時，macOS 可能要求使用者在系統設定中明確允許。
+輸出：`src-tauri/target/release/bundle/macos/Cadris.app`。
+
+此指令只產生 `.app`，不產生 `.dmg`。建置完成後可直接開啟，或將 `.app` 複製至「應用程式」。
+
+### Windows 原生執行檔
+
+```sh
+pnpm tauri build --no-bundle
+```
+
+輸出：`src-tauri/target/release/cadris.exe`。執行電腦需要 WebView2 Runtime；此指令不產生安裝程式。
+
+目前 repository 沒有設定正式發行簽署與 macOS 公證流程。上述指令產生本機建置產物，不代表已完成跨電腦安裝與原生功能驗證。
+
+## 專案結構
+
+```text
+src/
+├── main.tsx                React 掛載入口
+├── App.tsx                 圖庫狀態、操作流程與桌面命令整合
+├── styles/App.css          版面、七套主題 token 與互動樣式
+├── types/photo.ts          領域模型、篩選與 IPC 型別
+├── lib/                    常數、格式化、偏好讀寫、圖庫規則、縮圖排程快取與單元測試
+├── hooks/                  偏好設定、鍵盤流程與縮放平移 hooks
+└── components/
+    ├── common/             共用元件（CachedPhotoImage、Icon）
+    ├── layout/             頂部列、工具列、底部操作列、空白與進度狀態
+    ├── gallery/            虛擬化圖庫與進階篩選
+    ├── review/             單張檢視與多張比較檢視
+    └── settings/           設定頁面
+src-tauri/
+├── src/
+│   ├── main.rs             桌面程式入口
+│   ├── lib.rs              Tauri Builder、cadris-photo 協定註冊與命令總匯
+│   ├── models.rs           跨 IPC 序列化型別
+│   ├── commands/           依領域拆分的 Tauri 命令層（library、decisions、sessions、tools）
+│   ├── core/               核心模組（db、paths、scan、thumbnails、protocol、sync、watcher、assistance、export）
+│   └── tests.rs            Rust 單元與整合測試
+├── capabilities/           Tauri 權限設定
+├── icons/                  macOS／Windows 桌面應用程式圖示
+└── tauri.conf.json         視窗、安全與打包設定
+docs/
+├── architecture.md         前後端分層、IPC 命令表與快取／資料流架構說明
+├── release-smoke-test.md   發行前實機驗收清單
+└── assets/icon-concepts/   圖示設計草稿（不參與打包）
+public/                     靜態資源（應用程式標誌）
+e2e/                        Playwright 瀏覽器流程測試
+scripts/                    主題對比與 CSS token 檢查
+.github/workflows/          CI 品質檢查與雙平台建置
+```
+
+前端透過 Tauri 命令與 Rust 核心互動，影像經由本機 `cadris-photo` 自訂協定提供給介面。更完整的分層與 IPC 命令清單請見 [docs/architecture.md](docs/architecture.md)；產品定位與互動原則見 [PRODUCT.md](PRODUCT.md)。
+
+## 疑難排解
+
+| 狀況 | 處理方式 |
+|---|---|
+| 瀏覽器能看到介面，但無法選擇照片資料夾 | 使用 `pnpm tauri dev` 開啟桌面視窗。 |
+| 圖庫無法開啟或決定無法保存 | 確認資料夾與照片仍存在，且圖庫可讀寫，允許建立 `.cadris`。 |
+| 照片沒有出現在圖庫 | 檢查副檔名；以 `.` 開頭的路徑與符號連結會被略過。 |
+| RAW／HEIC 空白或預覽失敗 | 查看「設定 → 縮圖快取」的失敗紀錄與平台格式限制；如果啟用了「RAW 僅使用已建立的預覽」，關閉後再開啟照片，允許生成所需預覽。 |
+| 預覽停留在舊內容 | 先處理外部更新的重新整理提示；仍有問題時執行「設定 → 縮圖快取 → 清除縮圖快取」，再重新開啟圖庫。 |
+| 已設旗標但 Finder 標籤未變更 | 查看「設定 → 同步」，確認檔案允許寫入延伸屬性後重試；SQLite 內的決定與同步狀態分開保存。 |
+| 外部重命名後旗標未自動跟著移動 | 開啟「設定 → 路徑變更」，檢查是否有多個相同指紋的候選並手動套用或處理。 |
+| 搬移圖庫後旗標或星等消失 | 確認一併搬移原有 `.cadris`，保留相對路徑，並開啟相同層級的圖庫根目錄。 |
+| 開發啟動提示 1420 埠被占用 | 關閉先前的開發伺服器或占用該埠的程序，再啟動；此專案固定使用 1420。 |
+| Playwright 找不到瀏覽器 | 先執行 `pnpm exec playwright install chromium`。 |
+| XMP 匯出顯示資料夾已存在 | 選擇另一個尚未包含 `Cadris XMP` 的父資料夾。 |
+
+## 已知限制
+
+- 工作階段可保存位置與進度，但目前重新掃描／開啟圖庫會回到第一張，尚未接上自動回到上次照片的流程；旗標與星等仍會保留。
+- 重新命名後自動保留決定只涵蓋指紋能唯一對應、且新路徑沒有既存決定的情況；若出現多個候選則需至「設定 → 路徑變更」手動處理。跨圖庫搬移與跨裝置衝突仍需另外處理。
+- 本機技術提示使用簡易影像統計與相似度，可能誤判，且只處理 Rust 解碼器能直接讀取的照片；不會因 macOS 能顯示 RAW 預覽就自動具備 RAW 分析能力。
+- 預覽「可用」篩選目前表示沒有已記錄的失敗，不代表每張照片都已成功預先解碼。
+- 匯出目的地、同名 XMP 與 Lightroom 相容性限制見[匯出決定](#匯出決定)。跨裝置自動同步、外部決定匯入與自動刪除原始照片尚未提供。
+
+回報問題時，請附上 Cadris 版本、作業系統、影像格式／相機型號、重現步驟與相關錯誤訊息。涉及照片預覽時，可使用可分享的測試照片說明；問題追蹤入口為 [GitHub Issues](https://github.com/AllenXiao1230/Cadris/issues)。

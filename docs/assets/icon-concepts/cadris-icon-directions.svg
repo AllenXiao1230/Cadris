@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="2048" height="2048" viewBox="0 0 2048 2048" fill="none">
+  <title>Cadris icon directions</title>
+  <rect width="2048" height="2048" fill="#09101D"/>
+  <text x="112" y="126" fill="#F5F7FF" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="62" font-weight="700">Cadris icon directions</text>
+  <text x="112" y="188" fill="#A7B3C9" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="32">Six ways to express fast, deliberate photo culling.</text>
+  <g font-family="-apple-system, BlinkMacSystemFont, sans-serif">
+    <image href="cadris-icon-01-frames.svg" x="112" y="320" width="460" height="460"/>
+    <text x="112" y="840" fill="#F5F7FF" font-size="36" font-weight="700">01 — Focus frames</text>
+    <text x="112" y="890" fill="#A7B3C9" font-size="28">Compare, align, decide.</text>
+    <image href="cadris-icon-02-contact-sheet.svg" x="794" y="320" width="460" height="460"/>
+    <text x="794" y="840" fill="#F5F7FF" font-size="36" font-weight="700">02 — Contact sheet</text>
+    <text x="794" y="890" fill="#A7B3C9" font-size="28">One image moves forward.</text>
+    <image href="cadris-icon-03-c-slit.svg" x="1476" y="320" width="460" height="460"/>
+    <text x="1476" y="840" fill="#F5F7FF" font-size="36" font-weight="700">03 — C slit</text>
+    <text x="1476" y="890" fill="#A7B3C9" font-size="28">A bold ownable initial.</text>
+    <image href="cadris-icon-04-stack.svg" x="112" y="1110" width="460" height="460"/>
+    <text x="112" y="1630" fill="#F5F7FF" font-size="36" font-weight="700">04 — Review stack</text>
+    <text x="112" y="1680" fill="#A7B3C9" font-size="28">The shoot stays in motion.</text>
+    <image href="cadris-icon-05-aperture.svg" x="794" y="1110" width="460" height="460"/>
+    <text x="794" y="1630" fill="#F5F7FF" font-size="36" font-weight="700">05 — Aperture decision</text>
+    <text x="794" y="1680" fill="#A7B3C9" font-size="28">Turn a review into a choice.</text>
+    <image href="cadris-icon-06-selector.svg" x="1476" y="1110" width="460" height="460"/>
+    <text x="1476" y="1630" fill="#F5F7FF" font-size="36" font-weight="700">06 — Select one</text>
+    <text x="1476" y="1680" fill="#A7B3C9" font-size="28">A clear final selection.</text>
+  </g>
+</svg>

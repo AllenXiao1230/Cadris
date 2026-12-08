@@ -1,0 +1,144 @@
+# Cadris 架構說明
+
+本文件說明 Cadris 的目錄分層、前後端邊界、Tauri IPC 命令、影像預覽管線、本機資料庫模型與測試策略。
+
+## 目錄分層
+
+```text
+Cadris/
+├── src/                               # React 19 + TypeScript 前端
+│   ├── main.tsx                       # React 掛載入口
+│   ├── App.tsx                        # 應用程式主殼、圖庫狀態與工作流編排
+│   ├── styles/
+│   │   └── App.css                    # 介面版面與七套主題 CSS tokens
+│   ├── types/
+│   │   └── photo.ts                   # 領域模型、篩選與 IPC 型別定義
+│   ├── lib/
+│   │   ├── constants.ts               # 格點尺寸、副檔名、主題與預設快捷鍵
+│   │   ├── format.ts                  # 檔案大小、星等、時間、排序與快捷鍵格式化
+│   │   ├── preferences.ts             # localStorage 偏好讀寫與範圍驗證
+│   │   ├── library.ts                 # RAW 配對、連拍分組、多選、快取鍵與格點導覽
+│   │   ├── library.test.ts            # 圖庫規則 Node 單元測試
+│   │   ├── thumbnailCache.ts          # 預覽來源 LRU 快取與優先權排程佇列
+│   │   └── thumbnailCache.test.ts     # 排程佇列與併發上限測試
+│   ├── hooks/
+│   │   ├── usePreferences.ts          # 偏好設定狀態與持久化同步
+│   │   ├── useViewportPanZoom.ts      # 單張／比較檢視縮放與平移控制
+│   │   └── usePhotoKeyboard.ts        # 全域鍵盤操作與快捷鍵錄製
+│   └── components/
+│       ├── common/                    # 跨檢視共用元件（CachedPhotoImage、Icon）
+│       ├── layout/                    # 殼層版面元件（Header、Toolbar、BottomDock、Empty、Progress、Banner）
+│       ├── gallery/                   # 虛擬化圖庫與進階篩選（GalleryView、AdvancedFilters）
+│       ├── review/                    # 單張與多張比較檢視（LoupeView、CompareView）
+│       └── settings/                  # 設定頁面（SettingsPage）
+├── src-tauri/                         # Rust + Tauri 2 桌面核心
+│   ├── capabilities/default.json      # 主視窗權限設定
+│   ├── icons/                         # macOS / Windows 桌面打包圖示
+│   ├── tauri.conf.json                # 視窗、CSP 與打包設定
+│   └── src/
+│       ├── main.rs                    # 桌面執行檔入口
+│       ├── lib.rs                     # Tauri Builder、協定註冊與命令總匯
+│       ├── models.rs                  # 跨 IPC 序列化資料結構
+│       ├── commands/                  # Tauri 命令層（依領域拆分）
+│       │   ├── mod.rs                 # 命令匯出與背景阻塞執行輔助函式
+│       │   ├── library.rs             # 掃描、搜尋、監看、預覽與技術提示命令
+│       │   ├── decisions.rs           # 批次旗標／星等、歷程與連拍最佳照片命令
+│       │   ├── sessions.rs            # 工作階段、決定快照與路徑遷移衝突命令
+│       │   └── tools.rs               # 匯出、原生標籤同步與快取管理命令
+│       ├── core/                      # 核心領域邏輯與系統整合
+│       │   ├── mod.rs
+│       │   ├── db.rs                  # SQLite manifest 開啟、遷移與全文索引
+│       │   ├── paths.rs               # 路徑邊界檢查、副檔名過濾與安全枚舉
+│       │   ├── scan.rs                # 並行掃描、EXIF 解析、BLAKE3 指紋與重命名遷移
+│       │   ├── thumbnails.rs          # 影像解碼、縮圖生成與 LRU 磁碟快取修剪
+│       │   ├── protocol.rs            # 自訂 cadris-photo URI 協定與 token 映射
+│       │   ├── sync.rs                # macOS Finder xattr 標籤寫入與重試佇列
+│       │   ├── watcher.rs             # 外部資料夾變更監看與事件節流
+│       │   ├── assistance.rs          # 離線模糊、曝光與感知雜湊相似度分析
+│       │   └── export.rs              # CSV / JSON / XMP 非破壞式匯出
+│       └── tests.rs                   # Rust 單元與整合測試
+├── docs/
+│   ├── architecture.md                # 本文件
+│   ├── release-smoke-test.md          # 發行前實機驗收清單
+│   └── assets/icon-concepts/          # 應用程式圖示設計草稿（不參與打包）
+├── e2e/cadris.spec.ts                 # Playwright 瀏覽器端對端流程測試
+├── scripts/check-theme-contrast.mjs   # WCAG 對比度與 CSS token 檢查腳本
+└── public/cadris-logo.svg             # 介面標誌
+```
+
+## 前後端職責與資料流
+
+Cadris 採「前端管理檢視與互動狀態、Rust 負責檔案系統與持久化真相來源」的分層：
+
+- **前端（React / TypeScript）**
+  - 管理篩選、排序、選取、比較清單、最多 50 步復原堆疊、單張縮放／平移與虛擬化捲動。
+  - 透過 `src/lib/thumbnailCache.ts` 限制同時預覽請求上限（最多 4 個併發），依 `original > detail > grid` 優先排程，並在元件卸載時取消尚未啟動的佇列項目。
+  - 僅將使用者介面偏好（主題、快捷鍵、格點大小／模式、預覽設定等）儲存在 `localStorage`；所有照片決定一律經由 Tauri 命令寫入圖庫資料庫。
+- **後端（Rust / Tauri 2）**
+  - 所有檔案 I/O、SQLite 讀寫、影像解碼與分析都透過 `commands::run_blocking` 移交至背景執行緒，避免阻塞 UI 執行緒。
+  - 透過 `core::paths::library_photo_path` 嚴格驗證相對路徑，防止路徑穿越（`..`）與指向圖庫外部的符號連結。
+  - 透過自訂非同步 URI 協定 `cadris-photo://`（Windows 為 `http://cadris-photo.localhost/`）串流本機影像，避免將大量二進位圖片轉成 Base64 `data:` URL。
+
+## Tauri IPC 介面
+
+### 命令清單
+
+| 模組 | 命令 | 說明 |
+|---|---|---|
+| `commands::library` | `scan_library` | 遞迴掃描圖庫、重用未變更索引、遷移唯一重命名決定並回傳 `Photo[]` |
+| `commands::library` | `search_library` | 使用 SQLite FTS 索引搜尋檔名、相機、鏡頭等中繼資料 |
+| `commands::library` | `thumbnail_for` | 取得或生成 `grid` / `detail` / `original` 預覽並註冊 `cadris-photo` URL |
+| `commands::library` | `watch_library` | 啟動目前圖庫資料夾的外部檔案變更監看 |
+| `commands::library` | `analyze_assistance` | 離線分析可解碼影像的模糊、曝光與相似畫面提示 |
+| `commands::decisions` | `save_decisions_batch` | 在單一交易中批次儲存旗標、寫入歷程並排入 Finder 標籤同步 |
+| `commands::decisions` | `save_ratings_batch` | 在單一交易中批次儲存星等（0–5）與歷程 |
+| `commands::decisions` | `decision_history` | 查詢單張照片最近 30 筆決策歷程 |
+| `commands::decisions` | `restore_history_entry` | 還原單筆決策歷程並同步更新歷程與標籤佇列 |
+| `commands::decisions` | `burst_best_frames` | 讀取圖庫內已標記的連拍最佳照片 |
+| `commands::decisions` | `save_burst_best_frame` | 儲存特定連拍組的最佳照片 |
+| `commands::sessions` | `resume_review_session` | 讀取最新審片工作階段 |
+| `commands::sessions` | `update_review_session` | 儲存、暫停或繼續工作階段進度 |
+| `commands::sessions` | `create_review_snapshot` | 將目前決定匯出至 `.cadris/snapshots/` 並寫入資料庫 |
+| `commands::sessions` | `review_snapshots` | 列出最近 30 份決定快照 |
+| `commands::sessions` | `merge_review_snapshot` | 安全合併快照，僅補回早於快照建立時間的決定 |
+| `commands::sessions` | `decision_migration_conflicts` | 列出外部重命名導致的多候選路徑衝突 |
+| `commands::sessions` | `resolve_decision_migration` | 依使用者選擇套用（`apply`）、保留（`keep`）或捨棄（`ignore`）舊決定 |
+| `commands::tools` | `export_decisions` | 匯出全圖庫決定為 CSV、JSON 或 `Cadris XMP/` sidecar |
+| `commands::tools` | `native_sync_status` | 查詢原生標籤同步可用性、待同步數與前 100 筆錯誤 |
+| `commands::tools` | `retry_native_sync` | 重試目前待同步佇列 |
+| `commands::tools` | `repair_native_sync` | 依資料庫現有決定重建同步佇列並重新寫入 Finder 標籤 |
+| `commands::tools` | `cache_status` | 查詢衍生快取佔用空間、磁碟可用空間、上限與失敗紀錄 |
+| `commands::tools` | `set_cache_limit` | 調整快取上限（256 MB–16 GB）並立即修剪超額檔案 |
+| `commands::tools` | `clear_thumbnail_cache` | 清除記憶體預覽 token 與 `.cadris/thumbnails/` 衍生快取 |
+
+### 後端事件
+
+- `cadris://scan-progress`：掃描階段、已處理數與總數更新。
+- `cadris://library-changed`：檔案系統監看器偵測到圖庫內照片新增、刪除、改名或寫入時發送，由使用者決定何時重掃。
+
+## 影像解碼與快取管線
+
+- **執行緒池隔離**：掃描（`SCAN_POOL`，最多 6 執行緒）、縮圖生成（`THUMBNAIL_POOL`，最多 4 執行緒）與協定回應（`PROTOCOL_POOL`，最多 4 執行緒）各自獨立，避免批次掃描卡住前景單張檢視。
+- **快取鍵**：以 `BLAKE3(relative_path, size, modified_at, variant, profile)` 產生固定長度檔名存於 `.cadris/thumbnails/`，檔案異動時自然失效。
+- **三種預覽規格**：
+  - `grid`：圖庫格點縮圖（依速度／平衡／品質模式調整長邊尺寸）。
+  - `detail`：比較檢視用中大型衍生預覽。
+  - `original`：單張檢視優先直接提供 JPEG / PNG / WebP 原檔；TIFF、HEIC 與 RAW 則產出最高可用解析度的衍生預覽。
+- **LRU 修剪**：超過容量上限（預設 2 GB）時，依檔案最後存取／修改時間移除最舊項目，略過進行中的暫存檔與剛生成的受保護檔案。
+
+## 資料庫與圖庫安全性
+
+- 每個照片資料夾內的 `.cadris/manifest.sqlite` 使用 SQLite WAL 模式（目前 schema 版本為 8），保存照片索引、全文搜尋表、旗標與星等、決策歷程、工作階段、快照、連拍最佳照片、路徑遷移衝突、預覽失敗紀錄與原生同步佇列。
+- **非破壞性保證**：核心流程永不移動、重新命名或刪除原始照片檔案；清除快取只會移除 `.cadris/thumbnails/`，不會動到 `manifest.sqlite` 或原始照片。
+- **macOS Finder 標籤同步**：透過 `xattr` 讀寫 `com.apple.metadata:_kMDItemUserTags`（binary plist），只管理 `Cadris: Keep` 與 `Cadris: Reject` 兩個標籤並完整保留其他既有標籤。失敗項目留在 `native_sync_queue` 供重試或修復。
+
+## 測試與品質把關
+
+| 層級 | 指令 | 驗證範圍 |
+|---|---|---|
+| 主題與樣式檢查 | `pnpm test:contrast` | 驗證七套主題文字／強調色對比度 ≥ 4.5:1、無未定義 CSS 變數與主題外硬編碼色碼 |
+| 前端型別與打包 | `pnpm build` | TypeScript strict 檢查與 Vite 正式建置 |
+| 前端單元測試 | `pnpm test` | Vitest（Node 環境）驗證 RAW 配對、連拍分組、多選、快取鍵、格點導覽與縮圖排程器 |
+| 瀏覽器流程測試 | `pnpm test:e2e` | Playwright 模擬 Tauri IPC 驗證鍵盤工作流、單張 1:1 縮放、無障礙焦點、錯誤態與響應式版面 |
+| Rust 靜態與單元測試 | `cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test` | SQLite WAL 與索引、路徑安全與符號連結防護、快取修剪、重命名遷移、快照合併、XMP 匯出、相似度索引與 Finder 標籤同步 |
+| 發行前實機驗收 | 見 [release-smoke-test.md](release-smoke-test.md) | 實體 macOS／Windows 封裝程式與真實 JPEG / HEIC / RAW 測試圖庫驗證 |

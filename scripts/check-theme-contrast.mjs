@@ -1,10 +1,14 @@
 import { readFileSync } from "node:fs";
 
-const css = readFileSync(new URL("../src/App.css", import.meta.url), "utf8");
+const css = readFileSync(new URL("../src/styles/App.css", import.meta.url), "utf8");
 const themes = [
   ["midnight", /:root\s*\{([\s\S]*?)\n\}/],
   ["graphite", /\.app\[data-theme="graphite"\]\s*\{([^}]*)\}/],
   ["warm", /\.app\[data-theme="warm"\]\s*\{([^}]*)\}/],
+  ["ocean", /\.app\[data-theme="ocean"\]\s*\{([^}]*)\}/],
+  ["plum", /\.app\[data-theme="plum"\]\s*\{([^}]*)\}/],
+  ["amber", /\.app\[data-theme="amber"\]\s*\{([^}]*)\}/],
+  ["slate", /\.app\[data-theme="slate"\]\s*\{([^}]*)\}/],
 ];
 
 function readTokens(block) {
@@ -30,5 +34,17 @@ for (const [name, pattern] of themes) {
     if (ratio < 4.5) { console.error(`${name}: ${foreground} / ${background} is ${ratio.toFixed(2)}:1`); failed = true; }
     else console.log(`${name}: ${foreground} / ${background} is ${ratio.toFixed(2)}:1`);
   }
+}
+const withoutThemeDeclarations = themes.reduce((output, [, pattern]) => output.replace(pattern, ""), css);
+const hardcodedColors = [...withoutThemeDeclarations.matchAll(/#[0-9a-fA-F]{3,8}\b|(?<![-\w])(?:black|white|transparent)(?![-\w])/gi)].map((match) => match[0]);
+if (hardcodedColors.length) {
+  console.error(`Theme tokens must own every color literal outside their declarations: ${hardcodedColors.join(", ")}`);
+  failed = true;
+}
+const definedVars = new Set([...css.matchAll(/(--[\w-]+)\s*:/g)].map((match) => match[1]));
+const undefinedVars = [...new Set([...css.matchAll(/var\((--[\w-]+)\)/g)].map((match) => match[1]).filter((name) => !definedVars.has(name)))];
+if (undefinedVars.length) {
+  console.error(`Undefined CSS custom properties referenced: ${undefinedVars.join(", ")}`);
+  failed = true;
 }
 if (failed) process.exitCode = 1;

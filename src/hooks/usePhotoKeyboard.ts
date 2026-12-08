@@ -1,5 +1,7 @@
 import { useEffect, useRef, type Dispatch, type SetStateAction } from "react";
-import { LOUPE_MIN_SCALE, normalizeShortcut, shortcutGroups, shortcutLabel, type Decision, type ShortcutAction, type ShortcutMap, type View } from "../lib/photos";
+import { shortcutGroups } from "../lib/constants";
+import { normalizeShortcut, shortcutLabel } from "../lib/format";
+import type { Decision, ShortcutAction, ShortcutMap, View } from "../types/photo";
 
 type UsePhotoKeyboardOptions = {
   editingShortcut: ShortcutAction | null;
@@ -14,12 +16,13 @@ type UsePhotoKeyboardOptions = {
   view: View;
   setView: Dispatch<SetStateAction<View>>;
   hasCurrent: boolean;
-  loupeScale: number;
   resetLoupe: () => void;
+  toggleLoupeDetail: () => void;
   updateLoupeScale: (scale: number) => void;
   setCompareZoom: Dispatch<SetStateAction<boolean>>;
   setComparePan: Dispatch<SetStateAction<{ x: number; y: number }>>;
   move: (direction: number) => void;
+  moveVertical: (rows: number) => void;
   toggleComparison: () => void;
   decision: (decision: Decision, fromShortcut?: boolean) => Promise<void>;
   rating: (rating: number, fromShortcut?: boolean) => Promise<void>;
@@ -54,17 +57,29 @@ export function usePhotoKeyboard(initialOptions: UsePhotoKeyboardOptions) {
         options.setEditingShortcut(null);
         return;
       }
-      if (target instanceof HTMLElement && target.matches("input,textarea,select")) return;
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "z") { event.preventDefault(); void options.undo(); return; }
+      if (
+        target instanceof HTMLElement &&
+        target.closest("input,textarea,select,summary,button:not([role='option']),a,[contenteditable]")
+      ) {
+        return;
+      }
+      if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "z") {
+        event.preventDefault();
+        void options.undo();
+        return;
+      }
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
       if (options.settings) return;
       const pressed = normalizeShortcut(event.key);
       if (pressed === "Escape" && options.selection.length) { event.preventDefault(); options.setSelection([]); options.setSelectionAnchor(null); options.notify("已清除選取"); return; }
       if (pressed === options.shortcuts.previous) { event.preventDefault(); options.move(-1); options.notify(`${shortcutLabel(pressed)}　上一張`); }
       if (pressed === options.shortcuts.next) { event.preventDefault(); options.move(1); options.notify(`${shortcutLabel(pressed)}　下一張`); }
+      if (options.view === "grid" && pressed === "ArrowUp") { event.preventDefault(); options.moveVertical(-1); }
+      if (options.view === "grid" && pressed === "ArrowDown") { event.preventDefault(); options.moveVertical(1); }
       if (pressed === options.shortcuts["toggle-view"]) {
         event.preventDefault();
         if (options.view === "grid" && options.hasCurrent) { options.setView("loupe"); options.notify(`${shortcutLabel(pressed)}　單張檢視`); }
-        else if (options.view === "loupe") { if (options.loupeScale > LOUPE_MIN_SCALE) options.resetLoupe(); else options.updateLoupeScale(2); options.notify(`${shortcutLabel(pressed)}　切換細節縮放`); }
+        else if (options.view === "loupe") { options.toggleLoupeDetail(); options.notify(`${shortcutLabel(pressed)}　切換原始像素細節`); }
         else if (options.view === "compare") { options.setCompareZoom((value) => !value); options.setComparePan({ x: 0, y: 0 }); options.notify(`${shortcutLabel(pressed)}　同步細節縮放`); }
       }
       if (pressed === options.shortcuts.grid) { event.preventDefault(); options.setView("grid"); options.resetLoupe(); options.notify(`${shortcutLabel(pressed)}　圖庫檢視`); }

@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" fill="none">
+  <title>Cadris — Select One</title>
+  <defs>
+    <linearGradient id="bg" x1="120" y1="108" x2="900" y2="916" gradientUnits="userSpaceOnUse"><stop stop-color="#E75E50"/><stop offset="1" stop-color="#8F2031"/></linearGradient>
+    <linearGradient id="tile" x1="230" y1="230" x2="794" y2="790" gradientUnits="userSpaceOnUse"><stop stop-color="#FFF4E8"/><stop offset="1" stop-color="#FFCCAB"/></linearGradient>
+    <filter id="shadow" x="-30%" y="-30%" width="160%" height="160%"><feDropShadow dx="0" dy="24" stdDeviation="26" flood-color="#4B0B18" flood-opacity=".42"/></filter>
+  </defs>
+  <rect x="40" y="40" width="944" height="944" rx="218" fill="url(#bg)"/>
+  <g filter="url(#shadow)">
+    <rect x="204" y="204" width="250" height="250" rx="58" fill="#B62942"/>
+    <rect x="570" y="204" width="250" height="250" rx="58" fill="#B62942"/>
+    <rect x="204" y="570" width="250" height="250" rx="58" fill="#B62942"/>
+    <rect x="570" y="570" width="250" height="250" rx="58" fill="url(#tile)"/>
+  </g>
+  <path d="M638 697l53 54 107-125" stroke="#8F2031" stroke-width="44" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="41" y="41" width="942" height="942" rx="217" stroke="#FFF2ED" stroke-opacity=".22" stroke-width="2"/>
+</svg>
