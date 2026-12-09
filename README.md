@@ -57,10 +57,10 @@ Cadris 是以鍵盤為中心的本機照片篩選工具，使用同一套 React�
 | 格式／能力 | macOS | Windows |
 |---|---|---|
 | JPEG、PNG、TIFF、WebP 預覽 | Rust 影像解碼與本機快取 | 相同 Rust 解碼流程 |
-| HEIC／HEIF 預覽 | 使用 macOS 系統影像工具，支援程度依檔案與系統而定 | 目前沒有原生解碼後備流程 |
-| RAW 預覽 | 使用 macOS 系統影像工具，依相機格式與系統支援而定 | 可掃描列入圖庫，但尚無完整 RAW 解碼流程 |
-| 旗標與星等保存 | 圖庫內的 SQLite | 相同 SQLite 資料格式 |
-| 原生檔案標籤 | 同步 Finder 保留／淘汰標籤 | Explorer keywords 尚未啟用 |
+| HEIC／HEIF 預覽 | 原生 macOS `ImageIO` FFI 硬體解碼（`/usr/bin/sips` 為退路） | 目前沒有原生解碼後備流程（規劃於 `v1.0.0` 透過 WIC 補齊） |
+| RAW 預覽 | 純 Rust 內嵌預覽（CR3 / RAF / DNG / NEF / ARW / CR2 / ORF / RW2）＋ 原生 `ImageIO` 完整解碼 | 純 Rust 內嵌預覽加速 `grid`／`detail`；完整 RAW 解碼規劃於 `v1.0.0`（WIC） |
+| 旗標、星等、色標與 AI 快取 | 圖庫內的 SQLite（Schema v11） | 相同 SQLite 資料格式 |
+| 原生檔案標籤 | 非同步佇列單次合併寫入 Finder 旗標與色彩標籤 | Explorer keywords 尚未啟用 |
 
 掃描接受的副檔名（不分大小寫）：
 
@@ -82,6 +82,7 @@ Linux 目前用於部分 CI 檢查，尚未列入桌面交付平台。
 | `U` | 清除旗標，回到未審；保留星等 |
 | `1`–`5` | 設定星等 |
 | `0` | 清除星等；保留旗標 |
+| `6`–`9` | 設定色彩標籤（紅／黃／藍／紫；再按一次清除） |
 | `←`／`→` | 依目前篩選與排序切換上一張／下一張 |
 | `↑`／`↓`（圖庫） | 在圖庫格點中上下跨列移動 |
 | `↑`／`↓`／`←`／`→`（放大焦點在畫面時） | 在已放大的單張或比較畫面中平移檢視區域 |
@@ -90,9 +91,18 @@ Linux 目前用於部分 CI 檢查，尚未列入桌面交付平台。
 | `Space`（圖庫） | 開啟目前照片的單張檢視 |
 | `Space`（單張） | 在整張構圖與目前預覽來源的原始像素 1:1 檢視之間切換 |
 | `Space`（比較） | 切換同步細節縮放 |
+| `F` | 切換單張檢視底部底片帶 |
+| `J` | 切換過曝／死黑曝光溢位警示（單張檢視） |
+| `P` | 切換對焦峰值疊層（單張檢視） |
+| `E` | 人臉 1:1 自動巡檢（多人連按依序跳臉） |
+| `Enter` | 展開目前折疊的連拍堆疊 |
 | `-`／`=`（圖庫） | 縮小／放大縮圖 |
-| `Esc` | 清除目前選取；開啟星等選單或設定快捷鍵時則取消 |
-| `⌘Z`／`Ctrl+Z` | 復原上一步旗標或星等操作（最多 50 步，含批次操作） |
+| `⌘K`／`Ctrl+K` | 開啟液態玻璃命令面板（搜尋所有操作、篩選、主題與最近圖庫） |
+| `⌘R`／`Ctrl+R` | 在 Finder／檔案總管顯示目前照片 |
+| `⌘E`／`Ctrl+E` | 以外部修圖軟體開啟目前照片 |
+| `⌘A`／`Ctrl+A` | 全選目前可見照片 |
+| `Esc` | 清除目前選取；開啟彈窗、星等選單或設定頁時則關閉／取消 |
+| `⌘Z`／`Ctrl+Z` | 復原上一步旗標、星等或色彩標籤操作（最多 50 步，含批次操作） |
 
 點選照片可選取單張，`Shift` + 點選可選取範圍，`⌘`／`Ctrl` + 點選可加選或取消選取；搭配 `Shift` 可將範圍加入既有選取。雙擊照片可開啟單張檢視。
 
@@ -107,14 +117,14 @@ Linux 目前用於部分 CI 檢查，尚未列入桌面交付平台。
 ├── DSCF0001.RAF
 ├── DSCF0001.JPG
 └── .cadris/
-    ├── manifest.sqlite       旗標、星等、索引、歷程、工作階段與設定
+    ├── manifest.sqlite       旗標、星等、色標、備註、索引、AI 分析快取、歷程與工作階段
     ├── manifest.sqlite-wal   SQLite 運作時可能出現的日誌
     ├── manifest.sqlite-shm   SQLite 運作時可能出現的共享記憶體檔案
     ├── thumbnails/           可重新產生的衍生預覽
     └── snapshots/            手動建立的決定快照 JSON
 ```
 
-`manifest.sqlite` 是篩圖決定的主要資料來源，使用相對路徑對應照片。Finder 標籤只是旗標的同步呈現，不能取代資料庫，也不會反向匯入為 Cadris 決定。
+`manifest.sqlite`（目前 Schema v11）是篩圖決定的主要資料來源，使用相對路徑對應照片，同時持久化 AI 分析結果（`ai_assistance_cache`）讓重開圖庫秒級還原評分與人臉框。Finder 標籤與 `.xmp` sidecar 為外部相容同步呈現；如需從既有工作帶回決定，可在「設定 → 匯入既有決定」手動選擇從 `.xmp`、Finder 標籤或 JSON 安全匯入（預設僅補齊未審照片）。
 
 備份或搬移圖庫時，先關閉 Cadris，再把照片與完整的 `.cadris` 資料夾一起複製，保留內部相對路徑。不要只複製仍在使用中的 `manifest.sqlite` 而漏掉其日誌。快捷鍵、主題與部分預覽偏好存於應用程式的本機設定，不會隨圖庫搬移。
 
@@ -126,35 +136,35 @@ Linux 目前用於部分 CI 檢查，尚未列入桌面交付平台。
 
 ## Finder 標籤同步
 
-macOS 設定旗標時會自動寫入對應照片的 Finder 延伸屬性；星等只保存在 Cadris 資料庫中。
+macOS 設定旗標或色彩標籤時，會透過 `native_sync_queue` 非同步佇列在單次 `xattr` 讀寫中合併更新對應照片的 Finder 延伸屬性；星等與備註保存在 Cadris 資料庫與 XMP 中。
 
-| Cadris 決定 | Finder 標籤 |
+| Cadris 狀態 | Finder 標籤 |
 |---|---|
 | 保留 | `Cadris: Keep`（綠色） |
 | 淘汰 | `Cadris: Reject`（紅色） |
-| 未審 | 移除上述兩個 Cadris 標籤 |
+| 未審 | 移除上述旗標標籤 |
+| 色彩標籤（`6`–`9`） | `Cadris: Red` / `Cadris: Yellow` / `Cadris: Blue` / `Cadris: Purple` |
 
-Cadris 只管理這兩個完整標籤名稱，其他既有標籤會保留。同步失敗時，決定仍先保存在 SQLite，待同步項目會留在佇列，可從「設定 → 同步」查看問題、重試等待中的同步，或重新同步所有照片。
+Cadris 只管理上述完整標籤名稱，其他既有 Finder 標籤會完整保留。同步失敗時，決定仍先保存在 SQLite，待同步項目會留在佇列，可從「設定 → 同步」查看問題、重試等待中的同步，或重新同步所有照片。
 
 Windows 尚未寫入 Explorer `System.Keywords`；原生中繼資料同步仍需按影像格式完成實機驗證。
 
-## 匯出決定
+## 匯出、交片與外部決定匯入
 
-開啟圖庫後，可在「設定 → 非破壞式匯出」使用以下入口：
+開啟圖庫後，可在設定頁或命令面板（`⌘K`／`Ctrl+K`）使用以下非破壞式交付工具：
 
-| 格式 | 輸出內容 |
+| 功能／格式 | 輸出與行為說明 |
 |---|---|
-| CSV | 每個索引檔案的相對路徑、檔名、格式、相機、鏡頭、拍攝時間、旗標與星等 |
-| JSON | 帶有 `schema` 與 `decisions` 的結構化決定清單 |
-| XMP | 在所選資料夾下建立 `Cadris XMP/`，保留子目錄結構並產生 sidecar 檔案 |
+| **複製精選檔（Copy Picks）** | 依「保留／3 星以上／目前篩選」非破壞複製至指定資料夾；支援 RAW+JPEG 成對／僅 RAW／僅已算圖、可選保留子目錄結構；目標已有相同檔安全略過，不同檔自動加 `_2`/`_3` 尾碼避免覆蓋 |
+| **原地 `.xmp` Sidecar 合併** | 使用 `quick-xml` 標準 XML 解析器安全合併寫入同目錄 `.xmp`（更新 `xmp:Rating`、`xmp:Label`、`dc:description`），完整保留既有 Adobe Camera Raw／Lightroom／Capture One 調色參數與關鍵字；提供手動一鍵寫入與選配自動同步開關（預設關閉） |
+| **CSV 匯出** | 每個索引檔案的相對路徑、檔名、格式、相機、鏡頭、拍攝時間、旗標、星等、色彩標籤與備註（自動中和試算表公式注入） |
+| **JSON 匯出** | 帶有 `schema: 2` 與 `decisions` 的結構化決定清單 |
+| **獨立 XMP 匯出** | 在所選父資料夾下建立全新 `Cadris XMP/`，保留子目錄結構輸出 sidecar 檔案 |
+| **外部決定匯入** | 支援從同目錄 `.xmp`、macOS Finder 標籤或 Cadris JSON 匯入旗標、星等、色標與備註（預設僅補齊未審照片，不覆蓋已審項目） |
 
-匯出範圍是整個已索引圖庫，不只目前篩選結果或已選取照片。CSV／JSON 會開啟「另存檔案」對話框（預設檔名 `cadris-decisions.csv`／`.json`）。
-
-目前匯出仍有以下限制：
-
-- XMP 應選擇一個尚未包含 `Cadris XMP` 的既有父資料夾；若輸出資料夾已存在，程式會拒絕再次輸出。
-- 同一路徑主檔名的 RAW + JPEG 會合併輸出為單一 `.xmp` 檔（優先保留已審核或較高星等的決定）。目前的 XMP 寫出 `xmp:Rating` 與 `xmp:Label`（`Cadris Keep`／`Cadris Reject`），尚未驗證 Lightroom 各版本的實際讀取結果，不能視為完整旗標同步。
-- 尚未提供從外部 CSV、JSON、XMP 或其他圖庫快照匯入決定的介面。
+限制說明：
+- 獨立 XMP 匯出應選擇尚未包含 `Cadris XMP` 的父資料夾；若目標資料夾已存在會拒絕覆寫。
+- 同一路徑主檔名的 RAW + JPEG 會合併寫入單一 `.xmp` 檔（優先保留已審核或較高星等的決定）。
 
 ## 開發
 
@@ -200,7 +210,7 @@ pnpm exec playwright install chromium
 pnpm test:e2e
 ```
 
-`pnpm test` 使用 Node 環境驗證照片模型與縮圖排程佇列；不使用 DOM 模擬器。含 React、鍵盤、選取、錯誤回報與 Tauri 事件的操作流程由 `pnpm test:e2e` 在 Chromium 執行。Playwright 第一次執行前需安裝 Chromium；Linux CI 使用 `pnpm exec playwright install --with-deps chromium` 補齊系統相依套件。測試會自動啟動開發伺服器。`pnpm test:watch` 可在修改核心邏輯時持續執行單元測試。
+`pnpm test` 透過 Vitest 執行核心邏輯（Node 環境）與關鍵元件（jsdom 環境）單元測試。含 React 整合、鍵盤工作流、單張診斷、AI 批次套用、交付對話框與 Tauri 事件的操作流程由 `pnpm test:e2e` 在 Chromium 執行。Playwright 第一次執行前需安裝 Chromium；Linux CI 使用 `pnpm exec playwright install --with-deps chromium` 補齊系統相依套件。測試會自動啟動開發伺服器。`pnpm test:watch` 可在修改核心邏輯時持續執行單元測試。
 
 Rust 檢查與套件稽核：
 
@@ -210,6 +220,8 @@ cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 cargo test --manifest-path src-tauri/Cargo.toml
 pnpm audit:dependencies
 ```
+
+> 選配實機測試環境變數：設定 `CADRIS_TEST_ONNX_MODELS_DIR=<模型目錄>` 可加測本機 CoreML／DirectML 3 模型端對端推論；設定 `CADRIS_TEST_LIVE_DOWNLOAD=1` 可加測真實 HTTPS 模型下載與 BLAKE3 驗證。
 
 [Quality 工作流程](.github/workflows/quality.yml) 設定於 push 與 pull request 執行前端、Rust、相依套件稽核，以及 macOS／Windows 的 `--no-bundle` 原生建置；目前沒有自動上傳安裝包或建立 GitHub Release 的步驟。最新執行結果可查看 [GitHub Actions](https://github.com/AllenXiao1230/Cadris/actions/workflows/quality.yml)。
 
@@ -244,30 +256,33 @@ pnpm tauri build --no-bundle
 ```text
 src/
 ├── main.tsx                React 掛載入口
-├── App.tsx                 圖庫狀態、操作流程與桌面命令整合
+├── App.tsx                 應用程式主殼、圖庫狀態與延遲載入（React.lazy）編排
 ├── styles/App.css          版面、七套主題 token 與互動樣式
 ├── types/photo.ts          領域模型、篩選與 IPC 型別
-├── lib/                    常數、格式化、偏好讀寫、圖庫規則、縮圖排程快取與單元測試
-├── hooks/                  偏好設定、鍵盤流程與縮放平移 hooks
+├── lib/                    常數、格式化、偏好讀寫、圖庫規則、縮圖排程、影像診斷與單元測試
+├── workers/                背景 Web Worker（diagnostics.worker.ts 計算直方圖／溢位／對焦峰值）
+├── hooks/                  偏好、鍵盤、縮放平移、AI 輔助、審片動作、交片工具與命令面板 hooks
 └── components/
-    ├── common/             共用元件（CachedPhotoImage、Icon）
-    ├── layout/             頂部列、工具列、底部操作列、空白與進度狀態
-    ├── gallery/            虛擬化圖庫與進階篩選
-    ├── review/             單張檢視與多張比較檢視
-    └── settings/           設定頁面
+    ├── liquid-glass/       WebGL2 液態玻璃引擎（engine、dom-snapshot、GlassLayer、GlassLens）
+    ├── common/             共用元件（CachedPhotoImage、ErrorBoundary、Icon）
+    ├── layout/             標頭、工具列、底部列、空白態、進度列、續接橫幅、命令面板與複製精選彈窗
+    ├── gallery/            虛擬化圖庫、進階篩選與 AI 建議批次套用預覽彈窗
+    ├── review/             單張檢視、直方圖、底片帶與多張比較檢視
+    └── settings/           設定頁面（延遲載入 chunk）
 src-tauri/
 ├── src/
 │   ├── main.rs             桌面程式入口
 │   ├── lib.rs              Tauri Builder、cadris-photo 協定註冊與命令總匯
 │   ├── models.rs           跨 IPC 序列化型別
 │   ├── commands/           依領域拆分的 Tauri 命令層（library、decisions、sessions、tools）
-│   ├── core/               核心模組（db、paths、scan、thumbnails、protocol、sync、watcher、assistance、export）
+│   ├── core/               核心模組（db、paths、scan、thumbnails/、protocol、sync、watcher、ai、assistance、copy_picks、export）
 │   └── tests.rs            Rust 單元與整合測試
 ├── capabilities/           Tauri 權限設定
 ├── icons/                  macOS／Windows 桌面應用程式圖示
 └── tauri.conf.json         視窗、安全與打包設定
 docs/
 ├── architecture.md         前後端分層、IPC 命令表與快取／資料流架構說明
+├── task-log.md             專案任務完成紀錄
 ├── release-smoke-test.md   發行前實機驗收清單
 └── assets/icon-concepts/   圖示設計草稿（不參與打包）
 public/                     靜態資源（應用程式標誌）
@@ -296,10 +311,9 @@ scripts/                    主題對比與 CSS token 檢查
 
 ## 已知限制
 
-- 工作階段可保存位置與進度，但目前重新掃描／開啟圖庫會回到第一張，尚未接上自動回到上次照片的流程；旗標與星等仍會保留。
 - 重新命名後自動保留決定只涵蓋指紋能唯一對應、且新路徑沒有既存決定的情況；若出現多個候選則需至「設定 → 路徑變更」手動處理。跨圖庫搬移與跨裝置衝突仍需另外處理。
-- 本機 AI 品質分析結果僅供人工輔助參考，不會自動淘汰或修改旗標；對於尚未產生預覽快取或無內嵌 JPEG 預覽的特殊 RAW 檔案，需先開啟或建立預覽後才能納入分析。閉眼／表情細部辨識尚未納入。
+- 本機 AI 品質分析結果僅供人工輔助參考，不會未經確認自動淘汰或修改旗標（可透過「依 AI 建議套用」預覽彈窗手動確認批次套用並單步復原）；對於尚未產生預覽快取或無內嵌 JPEG 預覽的特殊 RAW 檔案，需先開啟或建立預覽後才能納入分析。
 - 預覽「可用」篩選目前表示沒有已記錄的失敗，不代表每張照片都已成功預先解碼。
-- 匯出目的地、同名 XMP 與 Lightroom 相容性限制見[匯出決定](#匯出決定)。跨裝置自動同步、外部決定匯入與自動刪除原始照片尚未提供。
+- Windows 端原生 HEIC／完整 RAW 解碼（WIC）、Windows 原生檔案屬性同步與跨平台自動簽署發行管線規劃於 `v1.0.0` 交付；跨裝置自動同步與自動刪除原始照片不在產品設計範圍內。
 
 回報問題時，請附上 Cadris 版本、作業系統、影像格式／相機型號、重現步驟與相關錯誤訊息。涉及照片預覽時，可使用可分享的測試照片說明；問題追蹤入口為 [GitHub Issues](https://github.com/AllenXiao1230/Cadris/issues)。

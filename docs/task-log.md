@@ -6,6 +6,14 @@
 
 ## 2026-12-09
 
+### 任務 13：全面同步專案文件（`README.md`、`docs/architecture.md`、`docs/release-smoke-test.md`）並推送
+- **狀態**：已完成
+- **主要變更**：
+  - 更新 [README.md](file:///Users/xuan/Code/Cadris/README.md)：同步 `v0.4.0` 與 Schema v11 實況（macOS 原生 `ImageIO` FFI 與純 Rust CR3/RAF/TIFF 內嵌預覽、完整快捷鍵表含 `6`–`9`/`F`/`J`/`P`/`E`/`⌘K`/`⌘R`/`⌘E`/`⌘A`/`Enter`、AI 分析 SQLite 快取、Finder 旗標與色標合併非同步同步、Copy Picks / `quick-xml` 原地 XMP 合併 / 外部決定匯入、最新前後端專案結構與更新後的已知限制）。
+  - 更新 [docs/architecture.md](file:///Users/xuan/Code/Cadris/docs/architecture.md)：補齊 `copy_picks.rs`、`cadris://copy-picks-progress` 事件與最新前後端／Rust 測試覆蓋範圍。
+  - 更新 [docs/release-smoke-test.md](file:///Users/xuan/Code/Cadris/docs/release-smoke-test.md)：補齊 `v0.4.0` 離線 AI 模型下載與 SQLite 快取還原、單張診斷（`J`/`P`/`E`/`F`）、Copy Picks、原地 XMP 合併與外部編輯器實機驗收項目。
+- **驗證結果**：所有變更僅為 Markdown 文件，已檢視連結與表格格式並推送至 `origin/master`。
+
 ### 任務 12：完成 4 大方向系統性效能、架構與標準化優化（Schema v11 + ImageIO + Web Worker + Code Splitting + `quick-xml`）與 `v1.0.0` 規劃更新
 - **狀態**：已完成
 - **主要變更**：

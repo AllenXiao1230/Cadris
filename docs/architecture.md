@@ -72,6 +72,7 @@ Cadris/
 │       │   ├── watcher.rs             # 外部資料夾變更監看與事件節流
 │       │   ├── ai.rs                  # ONNX Runtime（CoreML / DirectML / CPU）與離線模型管理（含 OCEC 批次推論）
 │       │   ├── assistance.rs          # 多尺度清晰度、人像對焦、美學評分、SQLite 增量快取與最佳推薦
+│       │   ├── copy_picks.rs          # 非破壞精選照片複製、同檔略過與衝突自動改名
 │       │   └── export.rs              # CSV / JSON 與 quick-xml 標準 XMP Sidecar 讀寫合併
 │       └── tests.rs                   # Rust 單元與整合測試
 ├── docs/
@@ -147,6 +148,7 @@ Cadris 採「前端管理檢視與互動狀態、Rust 負責檔案系統與持�
 - `cadris://thumbnail-progress`：首次開啟或有未快取照片時，回報背景縮圖預熱的已完成張數、總數與完成狀態。
 - `cadris://ai-download-progress`：下載離線 ONNX 模型時的即時位元組進度與完成狀態。
 - `cadris://ai-analysis-progress`：執行 AI 品質分析時的逐張進度、使用引擎與完成狀態。
+- `cadris://copy-picks-progress`：複製精選照片至目的地時的逐檔進度與完成狀態。
 - `cadris://library-changed`：檔案系統監看器偵測到圖庫內照片新增、刪除、改名或寫入時發送，由使用者決定何時重掃。
 
 ## 影像解碼與快取管線
@@ -173,7 +175,7 @@ Cadris 採「前端管理檢視與互動狀態、Rust 負責檔案系統與持�
 |---|---|---|
 | 主題與樣式檢查 | `pnpm test:contrast` | 驗證七套主題文字／強調色對比度 ≥ 4.5:1、無未定義 CSS 變數與主題外硬編碼色碼 |
 | 前端型別與打包 | `pnpm build` | TypeScript strict 檢查與 Vite 正式建置 |
-| 前端單元測試 | `pnpm test` | Vitest（Node 環境）驗證 RAW 配對、連拍分組、多選、快取鍵、格點導覽與縮圖排程器 |
-| 瀏覽器流程測試 | `pnpm test:e2e` | Playwright 模擬 Tauri IPC 驗證鍵盤工作流、單張 1:1 縮放、無障礙焦點、錯誤態與響應式版面 |
-| Rust 靜態與單元測試 | `cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test` | SQLite WAL 與索引、路徑安全與符號連結防護、快取修剪、重命名遷移、快照合併、XMP 匯出、相似度索引與 Finder 標籤同步 |
+| 前端單元測試 | `pnpm test` | Vitest（Node 與 jsdom 環境）驗證 RAW 配對、連拍分組、多選、快取鍵、影像診斷、縮圖排程器與關鍵元件 |
+| 瀏覽器流程測試 | `pnpm test:e2e` | Playwright 模擬 Tauri IPC 驗證鍵盤工作流、單張 1:1 縮放、曝光／峰值疊層、AI 批次預覽、交付對話框與響應式版面 |
+| Rust 靜態與單元測試 | `cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test` | SQLite Schema v11（含 AI 快取與色標佇列）、路徑安全、快取修剪、Canon CR3／RAF／TIFF 預覽、macOS `ImageIO`、`quick-xml` XMP 合併、Copy Picks、CoreML ONNX 與 Finder 標籤同步 |
 | 發行前實機驗收 | 見 [release-smoke-test.md](release-smoke-test.md) | 實體 macOS／Windows 封裝程式與真實 JPEG / HEIC / RAW 測試圖庫驗證 |
