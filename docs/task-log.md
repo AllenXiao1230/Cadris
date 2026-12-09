@@ -6,6 +6,16 @@
 
 ## 2026-12-09
 
+### 任務 16：實作 Windows 原生 WIC 解碼、雙平台 GitHub Release 發行管線、`ort 2.0` GA 查核與 macOS 最新封裝重建
+- **狀態**：已完成
+- **主要變更**：
+  - **Milestone 4.1 — Windows 原生影像解碼（WIC）**：於 [src-tauri/Cargo.toml](file:///Users/xuan/Code/Cadris/src-tauri/Cargo.toml) `[target.'cfg(target_os = "windows")'.dependencies]` 複用既有 `windows = "0.61"`（僅啟用 `Win32_Foundation`、`Win32_Graphics_Imaging`、`Win32_System_Com`、`Win32_System_Com_StructuredStorage`、`Win32_System_Variant`，無新增鎖定 crate）；於 [src-tauri/src/core/thumbnails/decode.rs](file:///Users/xuan/Code/Cadris/src-tauri/src/core/thumbnails/decode.rs) 新增 `#[cfg(target_os = "windows")] mod windows_wic`，以 `thread_local!` RAII `ComGuard` 管理 `CoInitializeEx(COINIT_MULTITHREADED)`（相容既有 STA `RPC_E_CHANGED_MODE`）、透過 `IWICImagingFactory` 解碼 HEIC／HEIF／RAW、透過 `IWICMetadataQueryReader` 讀取統一 `System.Photo.Orientation`（含 HEIF `irot` 與 EXIF 274）、串接 `IWICBitmapScaler`（`Fant`／`HighQualityCubic`）與 `IWICFormatConverter`（`24bppRGB`／`32bppRGBA`）並接入 `create_platform_thumbnail`；於 [src-tauri/src/tests.rs](file:///Users/xuan/Code/Cadris/src-tauri/src/tests.rs) 新增 `#[cfg(target_os = "windows")] windows_wic_decodes_jpeg_png_and_exif_orientation` 驗證 PNG Grid 縮放、RGBA Original、EXIF Orientation=6 旋轉與損毀檔案退路。
+  - **Milestone 4.2 — `ort 2.0` 正式版狀態查核**：確認 crates.io 上游最新版本仍為 `2.0.0-rc.15`（本專案已釘選最新 RC），尚無 `2.0.0` GA 釋出，待上游發布正式版後再行遷移。
+  - **Milestone 4.3 — 雙平台自動化發行管線**：新增 [.github/workflows/release.yml](file:///Users/xuan/Code/Cadris/.github/workflows/release.yml)，於推送 `v*.*.*` 標籤（或手動觸發）時先驗證標籤與 `package.json`／`tauri.conf.json`／`Cargo.toml` 版本一致並執行全套品質與安全審計關卡，再於 `macos-latest`（`aarch64-apple-darwin` 產出 `.dmg` + `.app.tar.gz`，支援選配 Apple 簽署與公證 secrets）與 `windows-latest`（`x86_64-pc-windows-msvc` 產出 `.msi` + NSIS `.exe`）建置安裝包，彙整產出 `SHA256SUMS.txt` 並建立草稿 GitHub Release。
+  - **文件同步與非破壞原則確認**：同步更新 [README.md](file:///Users/xuan/Code/Cadris/README.md)、[docs/architecture.md](file:///Users/xuan/Code/Cadris/docs/architecture.md) 與版本藍圖，並明載 Windows 不使用 `IPropertyStore` 直接改寫照片原檔位元組，改以標準 `.xmp` Sidecar 維持非破壞式互通。
+  - **重建最新 macOS 發行產物**：重新建置納入全部安全相依升級與最新修正之 `Cadris.app`（28 MB）與 `Cadris_0.4.0_aarch64.dmg`（12 MB）。
+- **驗證結果**：`cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、Rust `38/38`（含 CoreML 3 模型端對端推論）、主題對比 `56/56`、Vitest `26/26`、`tsc`、`vite build`、Playwright Chrome E2E（`CI=1 --workers=2`）`34/34`（13.2s）、`.github/workflows/release.yml` YAML 語法檢查與 macOS LTO 正式建置全數通過（Windows WIC 編譯與單元測試將於推送後由 `windows-latest` CI 自動驗證）。
+
 ### 任務 15：修復第二輪 GitHub Actions 問題（RustSec 漏洞與相依升級、Windows 檔案鎖與 CI E2E SwiftShader 競態）
 - **狀態**：已完成
 - **主要變更**：

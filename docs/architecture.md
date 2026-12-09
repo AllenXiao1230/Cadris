@@ -65,7 +65,7 @@ Cadris/
 │       │   ├── thumbnails/            # 模組化影像解碼與快取子系統
 │       │   │   ├── mod.rs             # 執行緒池、in-flight 鎖與縮圖生成入口
 │       │   │   ├── raw_preview.rs     # TIFF / RAF / Canon CR3 內嵌 JPEG 預覽擷取
-│       │   │   ├── decode.rs          # Rust 解碼、macOS ImageIO FFI 與 sips 退路
+│       │   │   ├── decode.rs          # Rust 解碼、macOS ImageIO FFI（含 sips 退路）與 Windows WIC COM 解碼
 │       │   │   └── cache.rs           # BLAKE3 快取鍵、魔術位元組驗證與 LRU 修剪
 │       │   ├── protocol.rs            # 自訂 cadris-photo URI 協定與 token 映射
 │       │   ├── sync.rs                # macOS Finder xattr 旗標／色標合併寫入與非同步重試佇列
@@ -155,7 +155,7 @@ Cadris 採「前端管理檢視與互動狀態、Rust 負責檔案系統與持�
 
 - **執行緒池隔離與前景優先**：掃描（`SCAN_POOL`，最多 8 執行緒）、前景縮圖（`THUMBNAIL_POOL`，最多 6 執行緒）、背景預熱（`WARMUP_POOL`，最多 2 執行緒）與協定回應（`PROTOCOL_POOL`，最多 4 執行緒）各自獨立；只要前景有可視縮圖或單張請求進行中，背景預熱會自動禮讓，並依圖庫順序預熱。
 - **單一快取路徑去重**：同一個快取路徑同時被前景與背景請求時，透過 in-flight 鎖避免重複解碼同一張影像。
-- **RAW 內嵌預覽加速**：Fujifilm `.RAF`、Canon `.CR3`（ISOBMFF `PRVW`／JPEG 軌道）與 TIFF 結構 RAW（`.DNG`、`.NEF`、`.ARW`、`.CR2`、`.ORF`、`.RW2`）在生成 `grid`／`detail` 縮圖時，會優先擷取檔案內嵌 JPEG 預覽並依模式選用 `Bilinear`／`CatmullRom`／`Lanczos3` 縮放，避免為小縮圖呼叫完整 RAW 解馬賽克。
+- **RAW 內嵌預覽加速與平台原生解碼**：Fujifilm `.RAF`、Canon `.CR3`（ISOBMFF `PRVW`／JPEG 軌道）與 TIFF 結構 RAW（`.DNG`、`.NEF`、`.ARW`、`.CR2`、`.ORF`、`.RW2`）在生成 `grid`／`detail` 縮圖時，會優先擷取檔案內嵌 JPEG 預覽並依模式選用 `Bilinear`／`CatmullRom`／`Lanczos3` 縮放，避免為小縮圖呼叫完整 RAW 解馬賽克。對於 HEIC／HEIF、RAW `original` 或純 Rust 無法直接解碼的格式，macOS 走行程內 `ImageIO` FFI（`/usr/bin/sips` 為退路），Windows 走 COM `IWICImagingFactory`（WIC，含 `System.Photo.Orientation` 旋轉、`IWICBitmapScaler` 縮放與 `IWICFormatConverter` 格式轉換）。
 - **快取鍵**：以 `BLAKE3(relative_path, size, modified_at, variant, profile)` 產生固定長度檔名存於 `.cadris/thumbnails/`，檔案異動時自然失效；快取命中時透過檔頭魔術位元組快速驗證，且 60 秒內不重複寫入檔案修改時間。
 - **三種預覽規格**：
   - `grid`：圖庫格點縮圖（依速度／平衡／品質模式調整長邊尺寸）。
@@ -177,5 +177,6 @@ Cadris 採「前端管理檢視與互動狀態、Rust 負責檔案系統與持�
 | 前端型別與打包 | `pnpm build` | TypeScript strict 檢查與 Vite 正式建置 |
 | 前端單元測試 | `pnpm test` | Vitest（Node 與 jsdom 環境）驗證 RAW 配對、連拍分組、多選、快取鍵、影像診斷、縮圖排程器與關鍵元件 |
 | 瀏覽器流程測試 | `pnpm test:e2e` | Playwright 模擬 Tauri IPC 驗證鍵盤工作流、單張 1:1 縮放、曝光／峰值疊層、AI 批次預覽、交付對話框與響應式版面 |
-| Rust 靜態與單元測試 | `cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test` | SQLite Schema v11（含 AI 快取與色標佇列）、路徑安全、快取修剪、Canon CR3／RAF／TIFF 預覽、macOS `ImageIO`、`quick-xml` XMP 合併、Copy Picks、CoreML ONNX 與 Finder 標籤同步 |
+| Rust 靜態與單元測試 | `cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test` | SQLite Schema v11（含 AI 快取與色標佇列）、路徑安全、快取修剪、Canon CR3／RAF／TIFF 預覽、macOS `ImageIO`、Windows WIC（含 EXIF 旋轉）、`quick-xml` XMP 合併、Copy Picks、CoreML ONNX 與 Finder 標籤同步 |
+| 雙平台發行管線 | `.github/workflows/release.yml` | 標籤 `v*.*.*` 觸發版本一致性與全套品質關卡、原生建置 macOS（`.dmg`／`.app.tar.gz`）與 Windows（`.msi`／NSIS `.exe`）、產出 `SHA256SUMS.txt` 與草稿 GitHub Release |
 | 發行前實機驗收 | 見 [release-smoke-test.md](release-smoke-test.md) | 實體 macOS／Windows 封裝程式與真實 JPEG / HEIC / RAW 測試圖庫驗證 |

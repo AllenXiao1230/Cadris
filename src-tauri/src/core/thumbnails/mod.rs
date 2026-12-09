@@ -9,6 +9,9 @@ pub use cache::{
 #[cfg(target_os = "macos")]
 #[cfg(test)]
 pub(crate) use decode::create_macos_imageio_thumbnail;
+#[cfg(target_os = "windows")]
+#[cfg(test)]
+pub(crate) use decode::create_windows_wic_thumbnail;
 pub use raw_preview::extract_embedded_jpeg_preview;
 pub(crate) use raw_preview::read_raw_exif_orientation;
 

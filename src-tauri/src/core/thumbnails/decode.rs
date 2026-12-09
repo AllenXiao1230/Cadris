@@ -548,7 +548,257 @@ fn create_platform_thumbnail(
     create_sips_thumbnail(photo_path, temporary_path, variant, profile)
 }
 
-#[cfg(not(target_os = "macos"))]
+/// Native Windows Imaging Component (WIC) decoder via COM (HEIC/HEIF/RAW/WebP/TIFF/JPEG/PNG).
+#[cfg(target_os = "windows")]
+mod windows_wic {
+    use super::{read_raw_exif_orientation, thumbnail_dimensions, write_preview_image};
+    use crate::models::ThumbnailVariant;
+    use std::{os::windows::ffi::OsStrExt, path::Path, ptr};
+    use windows::{
+        core::{w, Interface, PCWSTR},
+        Win32::{
+            Foundation::{GENERIC_READ, RPC_E_CHANGED_MODE},
+            Graphics::Imaging::{
+                CLSID_WICImagingFactory, GUID_WICPixelFormat24bppRGB, GUID_WICPixelFormat32bppRGBA,
+                IWICBitmapFrameDecode, IWICBitmapSource, IWICImagingFactory,
+                WICBitmapDitherTypeNone, WICBitmapInterpolationModeFant,
+                WICBitmapInterpolationModeHighQualityCubic, WICBitmapPaletteTypeCustom,
+                WICDecodeMetadataCacheOnDemand,
+            },
+            System::Com::{
+                CoCreateInstance, CoInitializeEx, CoUninitialize,
+                StructuredStorage::{PropVariantClear, PropVariantToUInt16, PROPVARIANT},
+                CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
+            },
+        },
+    };
+
+    const ORIGINAL_MAX_EDGE: u32 = 16_384;
+    const MAX_WIC_BUFFER_BYTES: usize = 256 * 1024 * 1024;
+
+    struct ComGuard {
+        should_uninitialize: bool,
+    }
+
+    impl Drop for ComGuard {
+        fn drop(&mut self) {
+            if self.should_uninitialize {
+                unsafe {
+                    CoUninitialize();
+                }
+            }
+        }
+    }
+
+    thread_local! {
+        static WIC_COM_INIT: Option<ComGuard> = {
+            let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+            if hr.ok().is_ok() {
+                Some(ComGuard {
+                    should_uninitialize: true,
+                })
+            } else if hr == RPC_E_CHANGED_MODE {
+                // Thread already initialized COM in another apartment model (e.g. STA).
+                // WIC still works, and we must not call CoUninitialize on someone else's init.
+                Some(ComGuard {
+                    should_uninitialize: false,
+                })
+            } else {
+                None
+            }
+        };
+    }
+
+    fn ensure_com_initialized() -> bool {
+        WIC_COM_INIT.with(Option::is_some)
+    }
+
+    fn read_wic_orientation(frame: &IWICBitmapFrameDecode) -> Option<image::metadata::Orientation> {
+        let reader = unsafe { frame.GetMetadataQueryReader() }.ok()?;
+        for query in [
+            w!("System.Photo.Orientation"),
+            w!("/app1/ifd/{ushort=274}"),
+            w!("/ifd/{ushort=274}"),
+        ] {
+            let mut value = PROPVARIANT::default();
+            let got = unsafe { reader.GetMetadataByName(query, &mut value) }.is_ok();
+            let parsed = if got {
+                unsafe { PropVariantToUInt16(&value) }.ok()
+            } else {
+                None
+            };
+            let _ = unsafe { PropVariantClear(&mut value) };
+            if let Some(orientation) = parsed
+                .and_then(|code| u8::try_from(code).ok())
+                .and_then(image::metadata::Orientation::from_exif)
+            {
+                return Some(orientation);
+            }
+        }
+        None
+    }
+
+    fn copy_wic_pixels(
+        factory: &IWICImagingFactory,
+        source: &IWICBitmapSource,
+        width: u32,
+        height: u32,
+        preserve_alpha: bool,
+    ) -> Option<image::DynamicImage> {
+        let (target_format, channels) = if preserve_alpha {
+            (GUID_WICPixelFormat32bppRGBA, 4_usize)
+        } else {
+            (GUID_WICPixelFormat24bppRGB, 3_usize)
+        };
+        let stride_usize = (width as usize).checked_mul(channels)?;
+        let stride = u32::try_from(stride_usize).ok()?;
+        let buffer_len = stride_usize.checked_mul(height as usize)?;
+        if buffer_len == 0 || buffer_len > MAX_WIC_BUFFER_BYTES {
+            return None;
+        }
+
+        let converter = unsafe { factory.CreateFormatConverter() }.ok()?;
+        unsafe {
+            converter.Initialize(
+                source,
+                &target_format,
+                WICBitmapDitherTypeNone,
+                None,
+                0.0,
+                WICBitmapPaletteTypeCustom,
+            )
+        }
+        .ok()?;
+
+        let mut pixels = vec![0_u8; buffer_len];
+        unsafe { converter.CopyPixels(ptr::null(), stride, &mut pixels) }.ok()?;
+
+        if preserve_alpha {
+            image::RgbaImage::from_raw(width, height, pixels).map(image::DynamicImage::ImageRgba8)
+        } else {
+            image::RgbImage::from_raw(width, height, pixels).map(image::DynamicImage::ImageRgb8)
+        }
+    }
+
+    fn decode_wic_image(
+        photo_path: &Path,
+        variant: ThumbnailVariant,
+        profile: &str,
+    ) -> Option<image::DynamicImage> {
+        if !ensure_com_initialized() {
+            return None;
+        }
+        let factory: IWICImagingFactory =
+            unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }
+                .ok()?;
+
+        let wide_path: Vec<u16> = photo_path
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let decoder = unsafe {
+            factory.CreateDecoderFromFilename(
+                PCWSTR::from_raw(wide_path.as_ptr()),
+                None,
+                GENERIC_READ,
+                WICDecodeMetadataCacheOnDemand,
+            )
+        }
+        .ok()?;
+        let frame = unsafe { decoder.GetFrame(0) }.ok()?;
+        let orientation = read_wic_orientation(&frame)
+            .or_else(|| read_raw_exif_orientation(photo_path))
+            .unwrap_or(image::metadata::Orientation::NoTransforms);
+
+        let frame_source: IWICBitmapSource = frame.cast().ok()?;
+        let mut src_width = 0_u32;
+        let mut src_height = 0_u32;
+        unsafe { frame_source.GetSize(&mut src_width, &mut src_height) }.ok()?;
+        if src_width == 0 || src_height == 0 {
+            return None;
+        }
+
+        let max_edge = variant
+            .edge(profile)
+            .map(|edge| edge.min(ORIGINAL_MAX_EDGE))
+            .unwrap_or(ORIGINAL_MAX_EDGE);
+        let (dst_width, dst_height) = thumbnail_dimensions(src_width, src_height, max_edge);
+        let preserve_alpha = matches!(variant, ThumbnailVariant::Original);
+
+        let scaled_image = if (dst_width, dst_height) != (src_width, src_height) {
+            let interpolation = match (variant, profile) {
+                (ThumbnailVariant::Grid, "speed" | "balanced") => WICBitmapInterpolationModeFant,
+                _ => WICBitmapInterpolationModeHighQualityCubic,
+            };
+            unsafe { factory.CreateBitmapScaler() }
+                .and_then(|scaler| {
+                    unsafe {
+                        scaler.Initialize(&frame_source, dst_width, dst_height, interpolation)
+                    }?;
+                    scaler.cast::<IWICBitmapSource>()
+                })
+                .ok()
+                .and_then(|scaled_source| {
+                    copy_wic_pixels(
+                        &factory,
+                        &scaled_source,
+                        dst_width,
+                        dst_height,
+                        preserve_alpha,
+                    )
+                })
+        } else {
+            None
+        };
+
+        let mut decoded = scaled_image.or_else(|| {
+            copy_wic_pixels(
+                &factory,
+                &frame_source,
+                src_width,
+                src_height,
+                preserve_alpha,
+            )
+        })?;
+        decoded.apply_orientation(orientation);
+        Some(decoded)
+    }
+
+    pub(super) fn create_wic_thumbnail(
+        photo_path: &Path,
+        temporary_path: &Path,
+        variant: ThumbnailVariant,
+        profile: &str,
+    ) -> Result<bool, String> {
+        let Some(decoded) = decode_wic_image(photo_path, variant, profile) else {
+            return Ok(false);
+        };
+        write_preview_image(decoded, temporary_path, variant, profile)
+    }
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn create_windows_wic_thumbnail(
+    photo_path: &Path,
+    temporary_path: &Path,
+    variant: ThumbnailVariant,
+    profile: &str,
+) -> Result<bool, String> {
+    windows_wic::create_wic_thumbnail(photo_path, temporary_path, variant, profile)
+}
+
+#[cfg(target_os = "windows")]
+fn create_platform_thumbnail(
+    photo_path: &Path,
+    temporary_path: &Path,
+    variant: ThumbnailVariant,
+    profile: &str,
+) -> Result<bool, String> {
+    create_windows_wic_thumbnail(photo_path, temporary_path, variant, profile)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 fn create_platform_thumbnail(
     _: &Path,
     _: &Path,

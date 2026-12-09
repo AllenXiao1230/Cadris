@@ -6,7 +6,7 @@ Cadris 是以鍵盤為中心的本機照片篩選工具，使用同一套 React�
 
 篩圖操作不需要匯入照片，也不會移動或刪除原始檔案。決定與星等保存在照片資料夾內；macOS 另外會將保留／淘汰旗標寫入 Finder 標籤。照片檢視與本機分析不需要帳號、API 金鑰或雲端服務。
 
-目前為持續開發中的桌面應用程式。Windows 原生標籤、RAW 解碼與部分匯出流程仍有限制，詳見下方說明。
+目前為持續開發中的桌面應用程式。Windows 已具備原生 WIC（Windows Imaging Component）HEIC／RAW 解碼與雙平台自動建置管線，惟 Windows 實機格式驗收與正式程式碼簽署／公證仍待上線驗證，詳見下方說明。
 
 [開始使用](#開始使用) · [功能](#功能) · [快捷鍵](#快捷鍵) · [資料與備份](#資料與備份) · [開發](#開發) · [建置桌面程式](#建置桌面程式) · [專案結構](#專案結構) · [疑難排解](#疑難排解)
 
@@ -57,10 +57,10 @@ Cadris 是以鍵盤為中心的本機照片篩選工具，使用同一套 React�
 | 格式／能力 | macOS | Windows |
 |---|---|---|
 | JPEG、PNG、TIFF、WebP 預覽 | Rust 影像解碼與本機快取 | 相同 Rust 解碼流程 |
-| HEIC／HEIF 預覽 | 原生 macOS `ImageIO` FFI 硬體解碼（`/usr/bin/sips` 為退路） | 目前沒有原生解碼後備流程（規劃於 `v1.0.0` 透過 WIC 補齊） |
-| RAW 預覽 | 純 Rust 內嵌預覽（CR3 / RAF / DNG / NEF / ARW / CR2 / ORF / RW2）＋ 原生 `ImageIO` 完整解碼 | 純 Rust 內嵌預覽加速 `grid`／`detail`；完整 RAW 解碼規劃於 `v1.0.0`（WIC） |
+| HEIC／HEIF 預覽 | 原生 macOS `ImageIO` FFI 硬體解碼（`/usr/bin/sips` 為退路） | 原生 Windows WIC（`IWICImagingFactory`，需系統已安裝 HEIF Image Extensions） |
+| RAW 預覽 | 純 Rust 內嵌預覽（CR3 / RAF / DNG / NEF / ARW / CR2 / ORF / RW2）＋ 原生 `ImageIO` 完整解碼 | 純 Rust 內嵌預覽加速 `grid`／`detail` ＋ 原生 Windows WIC 完整解碼（需系統 Raw Image Extension） |
 | 旗標、星等、色標與 AI 快取 | 圖庫內的 SQLite（Schema v11） | 相同 SQLite 資料格式 |
-| 原生檔案標籤 | 非同步佇列單次合併寫入 Finder 旗標與色彩標籤 | Explorer keywords 尚未啟用 |
+| 原生檔案標籤／中繼資料互通 | 非同步佇列單次合併寫入 Finder 旗標與色彩標籤（`xattr` 不動原檔像素） | 不寫入原檔 EXIF／`IPropertyStore`（嚴守非破壞原則），改採標準同目錄 `.xmp` Sidecar 互通 |
 
 掃描接受的副檔名（不分大小寫）：
 
@@ -147,7 +147,7 @@ macOS 設定旗標或色彩標籤時，會透過 `native_sync_queue` 非同步�
 
 Cadris 只管理上述完整標籤名稱，其他既有 Finder 標籤會完整保留。同步失敗時，決定仍先保存在 SQLite，待同步項目會留在佇列，可從「設定 → 同步」查看問題、重試等待中的同步，或重新同步所有照片。
 
-Windows 尚未寫入 Explorer `System.Keywords`；原生中繼資料同步仍需按影像格式完成實機驗證。
+Windows 不使用 `IPropertyStore` 直接改寫照片原檔內的 EXIF／IPTC 位元組，以嚴守 Cadris 的非破壞式承諾；跨軟體旗標、星等與色標互通請使用原地 `.xmp` Sidecar 合併功能。
 
 ## 匯出、交片與外部決定匯入
 
@@ -223,7 +223,7 @@ pnpm audit:dependencies
 
 > 選配實機測試環境變數：設定 `CADRIS_TEST_ONNX_MODELS_DIR=<模型目錄>` 可加測本機 CoreML／DirectML 3 模型端對端推論；設定 `CADRIS_TEST_LIVE_DOWNLOAD=1` 可加測真實 HTTPS 模型下載與 BLAKE3 驗證。
 
-[Quality 工作流程](.github/workflows/quality.yml) 設定於 push 與 pull request 執行前端、Rust、相依套件稽核，以及 macOS／Windows 的 `--no-bundle` 原生建置；目前沒有自動上傳安裝包或建立 GitHub Release 的步驟。最新執行結果可查看 [GitHub Actions](https://github.com/AllenXiao1230/Cadris/actions/workflows/quality.yml)。
+[Quality 工作流程](.github/workflows/quality.yml) 設定於 push 與 pull request 執行前端、Rust、相依套件稽核，以及 macOS／Windows 的 `--no-bundle` 原生建置；[Release 工作流程](.github/workflows/release.yml) 則於推送語意化版本標籤 `v*.*.*`（或手動觸發）時先通過全套品質與版本一致性關卡，再產出 macOS（`.dmg`、`.app.tar.gz`）與 Windows（`.msi`、NSIS `.exe`）安裝包、`SHA256SUMS.txt` 與草稿 GitHub Release（支援選配 Apple／Tauri 簽署與公證 secrets，未設定時產出未簽署測試產物）。最新執行結果可查看 [GitHub Actions](https://github.com/AllenXiao1230/Cadris/actions)。
 
 Playwright 流程使用模擬的 Tauri 回應，不能取代真實桌面環境的照片預覽、Finder 標籤與格式相容性測試。原生驗證應使用測試用照片副本，確認開啟、預覽、批次決定、重新開啟後保留資料，以及平台標籤同步。每個候選版依照[發行前實機驗收清單](docs/release-smoke-test.md)記錄 JPEG、HEIC、RAW 與封裝程式的結果。
 
@@ -288,7 +288,7 @@ docs/
 public/                     靜態資源（應用程式標誌）
 e2e/                        Playwright 瀏覽器流程測試
 scripts/                    主題對比與 CSS token 檢查
-.github/workflows/          CI 品質檢查與雙平台建置
+.github/workflows/          CI 品質檢查（quality.yml）與雙平台自動發行管線（release.yml）
 ```
 
 前端透過 Tauri 命令與 Rust 核心互動，影像經由本機 `cadris-photo` 自訂協定提供給介面。更完整的分層與 IPC 命令清單請見 [docs/architecture.md](docs/architecture.md)；產品定位與互動原則見 [PRODUCT.md](PRODUCT.md)。
@@ -314,6 +314,6 @@ scripts/                    主題對比與 CSS token 檢查
 - 重新命名後自動保留決定只涵蓋指紋能唯一對應、且新路徑沒有既存決定的情況；若出現多個候選則需至「設定 → 路徑變更」手動處理。跨圖庫搬移與跨裝置衝突仍需另外處理。
 - 本機 AI 品質分析結果僅供人工輔助參考，不會未經確認自動淘汰或修改旗標（可透過「依 AI 建議套用」預覽彈窗手動確認批次套用並單步復原）；對於尚未產生預覽快取或無內嵌 JPEG 預覽的特殊 RAW 檔案，需先開啟或建立預覽後才能納入分析。
 - 預覽「可用」篩選目前表示沒有已記錄的失敗，不代表每張照片都已成功預先解碼。
-- Windows 端原生 HEIC／完整 RAW 解碼（WIC）、Windows 原生檔案屬性同步與跨平台自動簽署發行管線規劃於 `v1.0.0` 交付；跨裝置自動同步與自動刪除原始照片不在產品設計範圍內。
+- Windows 端原生 WIC 解碼與雙平台 GitHub Release 管線已完成實作，惟仍待 Windows 實體機以真實 HEIC／RAW 照片完成 [發行前實機驗收清單](docs/release-smoke-test.md) 並設定正式程式碼簽署憑證後再推進 `v1.0.0`；`ort` 待上游發布 `2.0.0` GA 後再由 `2.0.0-rc.15` 升級；跨裝置自動同步與自動刪除／改寫原始照片不在產品設計範圍內。
 
 回報問題時，請附上 Cadris 版本、作業系統、影像格式／相機型號、重現步驟與相關錯誤訊息。涉及照片預覽時，可使用可分享的測試照片說明；問題追蹤入口為 [GitHub Issues](https://github.com/AllenXiao1230/Cadris/issues)。

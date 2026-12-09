@@ -258,6 +258,7 @@ dependencies = [
  "tauri-plugin-dialog",
  "ureq",
  "walkdir",
+ "windows",
  "xattr",
 ]
 

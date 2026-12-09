@@ -1556,3 +1556,92 @@ fn macos_imageio_decodes_jpeg_and_png_thumbnails() {
 
     fs::remove_dir_all(&root).unwrap();
 }
+
+#[cfg(target_os = "windows")]
+#[test]
+fn windows_wic_decodes_jpeg_png_and_exif_orientation() {
+    use crate::core::thumbnails::{create_windows_wic_thumbnail, valid_thumbnail_cache};
+
+    let root = test_directory("windows-wic-test");
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+
+    let source_png = root.join("source.png");
+    let img = image::RgbaImage::from_fn(800, 600, |x, y| {
+        image::Rgba([(x % 256) as u8, (y % 256) as u8, 180, 220])
+    });
+    img.save(&source_png).unwrap();
+
+    let out_jpg = root.join("grid.jpg");
+    assert!(create_windows_wic_thumbnail(
+        &source_png,
+        &out_jpg,
+        ThumbnailVariant::Grid,
+        "balanced"
+    )
+    .unwrap());
+    assert!(valid_thumbnail_cache(&out_jpg));
+    let (w, h) = image::image_dimensions(&out_jpg).unwrap();
+    assert_eq!(w.max(h), ThumbnailVariant::Grid.edge("balanced").unwrap());
+
+    let out_png = root.join("original.png");
+    assert!(create_windows_wic_thumbnail(
+        &source_png,
+        &out_png,
+        ThumbnailVariant::Original,
+        "balanced"
+    )
+    .unwrap());
+    assert!(valid_thumbnail_cache(&out_png));
+    let (ow, oh) = image::image_dimensions(&out_png).unwrap();
+    assert_eq!((ow, oh), (800, 600));
+
+    // Verify EXIF Orientation = 6 (90° CW) rotates 800x600 into 600x800 via WIC metadata query.
+    let base_jpg = root.join("base.jpg");
+    image::DynamicImage::ImageRgba8(img)
+        .to_rgb8()
+        .save(&base_jpg)
+        .unwrap();
+    let raw_jpg = fs::read(&base_jpg).unwrap();
+    assert_eq!(&raw_jpg[..2], &[0xFF, 0xD8]);
+    let exif_app1: [u8; 36] = [
+        0xFF, 0xE1, 0x00, 0x22, // APP1 marker + length (34 bytes)
+        b'E', b'x', b'i', b'f', 0x00, 0x00, // Exif header
+        b'I', b'I', 0x2A, 0x00, 0x08, 0x00, 0x00, 0x00, // TIFF LE header, IFD0 @ 8
+        0x01, 0x00, // 1 IFD entry
+        0x12, 0x01, 0x03, 0x00, 0x01, 0x00, 0x00, 0x00, 0x06, 0x00, 0x00,
+        0x00, // Orientation = 6
+        0x00, 0x00, 0x00, 0x00, // next IFD = 0
+    ];
+    let mut rotated_bytes = Vec::with_capacity(raw_jpg.len() + exif_app1.len());
+    rotated_bytes.extend_from_slice(&raw_jpg[..2]);
+    rotated_bytes.extend_from_slice(&exif_app1);
+    rotated_bytes.extend_from_slice(&raw_jpg[2..]);
+    let rotated_jpg = root.join("rotated.jpg");
+    fs::write(&rotated_jpg, rotated_bytes).unwrap();
+
+    let out_rotated = root.join("rotated-original.png");
+    assert!(create_windows_wic_thumbnail(
+        &rotated_jpg,
+        &out_rotated,
+        ThumbnailVariant::Original,
+        "balanced"
+    )
+    .unwrap());
+    assert!(valid_thumbnail_cache(&out_rotated));
+    let (rw, rh) = image::image_dimensions(&out_rotated).unwrap();
+    assert_eq!((rw, rh), (600, 800));
+
+    let corrupt = root.join("corrupt.heic");
+    fs::write(&corrupt, b"not an image").unwrap();
+    let out_corrupt = root.join("corrupt.jpg");
+    assert!(!create_windows_wic_thumbnail(
+        &corrupt,
+        &out_corrupt,
+        ThumbnailVariant::Grid,
+        "balanced"
+    )
+    .unwrap());
+
+    fs::remove_dir_all(&root).unwrap();
+}
