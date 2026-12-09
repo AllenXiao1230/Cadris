@@ -6,6 +6,12 @@
 
 ## 2026-12-09
 
+### 任務 18：將 GitHub Actions 全數升級至原生 Node.js 24 版本（消除 Node.js 20 棄用警告）
+- **狀態**：已完成
+- **主要變更**：
+  - 於 [.github/workflows/quality.yml](file:///Users/xuan/Code/Cadris/.github/workflows/quality.yml) 與 [.github/workflows/release.yml](file:///Users/xuan/Code/Cadris/.github/workflows/release.yml) 將所有仍在 Node.js 20 runtime 的 Action 升級至最新原生 `node24` 主版本：`actions/checkout@v4` → `@v7`、`actions/setup-node@v4` → `@v7`、`pnpm/action-setup@v4` → `@v6`、`actions/upload-artifact@v4` → `@v7`、`actions/download-artifact@v4` → `@v8`。
+- **驗證結果**：YAML 語法檢查通過並推送至 `origin/master`，確認所有 `uses:` 均無殘留 Node.js 20 Action。
+
 ### 任務 17：逐項完成進階跨平台與攝影師工作流升級（手動更新檢查、廣色域 ICC、審片統計報告、雙螢幕預覽與選配離線 CLIP 語意搜尋）
 - **狀態**：已完成
 - **主要變更**：
