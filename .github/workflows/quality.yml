@@ -57,10 +57,8 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm audit:dependencies
-      - uses: rustsec/audit-check@v2
-        with:
-          token: ${{ secrets.GITHUB_TOKEN }}
-          working-directory: src-tauri
+      - uses: taiki-e/install-action@cargo-audit
+      - run: cargo audit --file src-tauri/Cargo.lock --deny yanked
 
   desktop-build:
     name: Native build (${{ matrix.os }})

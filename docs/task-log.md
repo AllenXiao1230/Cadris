@@ -6,6 +6,14 @@
 
 ## 2026-12-09
 
+### 任務 15：修復第二輪 GitHub Actions 問題（RustSec 漏洞與相依升級、Windows 檔案鎖與 CI E2E SwiftShader 競態）
+- **狀態**：已完成
+- **主要變更**：
+  - **修補全數 8 項 RustSec 漏洞、4 項 yanked 與 2 項 unsound 相依**：於 `src-tauri/Cargo.toml` 與 `Cargo.lock` 升級 `rusqlite 0.41.1`（`libsqlite3-sys 0.39.1` 修補 CVE-2026-119375）、`quick-xml 0.42.0`（修補 RUSTSEC-2026-0194/0195 並將 `export.rs` 升級至原生 UTF-8 `&str` 與 `Event::GeneralRef` / `normalized_value` API）、`cookie 0.18.3`、`serde_json 1.0.157`、`url 2.5.9`、`tokio 1.54.1`、`rustix 1.1.6`、`serde 1.0.230`、`pin-project-lite 0.2.19`；於 `.github/workflows/quality.yml` 改用 `taiki-e/install-action@cargo-audit` 搭配 `cargo audit --file src-tauri/Cargo.lock --deny yanked`，避開 `rustsec/audit-check@v2` 在 PR / 唯讀權限下的 `checks: write` 權限失敗並將審計時間從 2.5 分鐘縮短至數秒。
+  - **修正 Windows `cargo test` 檔案佔用失敗（`Os { code: 32 }`）**：於 `src-tauri/src/core/thumbnails/mod.rs` 將背景修剪改為第 64 張觸發（`(seq + 1).is_multiple_of(64)`，避免第 1 張縮圖即啟動背景執行緒與測試刪除目錄競爭）；於 `src-tauri/src/tests.rs` 補齊 4 處 SQLite 測試在 `remove_dir_all` 前的 `drop(db)` 釋放檔案鎖。
+  - **修正 Ubuntu CI Playwright E2E 4 項失敗**：於 `e2e/cadris.spec.ts` 修正非 macOS 文案正則空白（`/(Finder 標籤|系統標籤)會自動重試同步/`）；於 `playwright.config.ts` 在 CI 無 GPU 環境停用軟體 WebGL（`--disable-webgl --disable-webgl2`）消除 SwiftShader CPU 滿載導致的 4.8 分鐘逾時與 toast 提前卸載；並將 `App.tsx` 一般通知提示停留時間由 `1500ms` 調整為 `3000ms` 提升可讀性。
+- **驗證結果**：`cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、Rust `38/38`、主題對比 `56/56`、Vitest `26/26`、`tsc`、`vite build` 與模擬 CI 旗標的 Playwright E2E（`--workers=2`）`34/34` 全數通過。
+
 ### 任務 14：修正 GitHub Actions 全數 CI 失敗（Linux/Windows Clippy、RustSec Audit、跨平台 E2E）
 - **狀態**：已完成
 - **主要變更**：

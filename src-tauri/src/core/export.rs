@@ -7,7 +7,7 @@ use crate::{
 };
 use quick_xml::{
     events::{BytesEnd, BytesStart, BytesText, Event},
-    Reader, Writer,
+    Reader, Writer, XmlVersion,
 };
 use rusqlite::{params, Connection};
 use std::{
@@ -122,51 +122,48 @@ fn write_dc_description(writer: &mut Writer<Cursor<Vec<u8>>>, note: &str) -> Res
     Ok(())
 }
 
-fn is_rdf_description(name: &[u8]) -> bool {
-    name == b"rdf:Description" || name == b"Description"
+fn is_rdf_description(name: &str) -> bool {
+    name == "rdf:Description" || name == "Description"
 }
 
-fn is_xmp_rating_tag(name: &[u8]) -> bool {
-    name == b"xmp:Rating" || name == b"xap:Rating"
+fn is_xmp_rating_tag(name: &str) -> bool {
+    name == "xmp:Rating" || name == "xap:Rating"
 }
 
-fn is_xmp_label_tag(name: &[u8]) -> bool {
-    name == b"xmp:Label" || name == b"xap:Label"
+fn is_xmp_label_tag(name: &str) -> bool {
+    name == "xmp:Label" || name == "xap:Label"
 }
 
-fn is_dc_description_tag(name: &[u8]) -> bool {
-    name == b"dc:description"
+fn is_dc_description_tag(name: &str) -> bool {
+    name == "dc:description"
 }
 
 fn rebuild_description_start(
     element: &BytesStart<'_>,
-    reader: &Reader<&[u8]>,
     is_primary: bool,
     rating_str: &str,
     label: &str,
     need_dc_ns: bool,
 ) -> Result<BytesStart<'static>, String> {
-    let tag_name = String::from_utf8_lossy(element.name().as_ref()).into_owned();
-    let mut rebuilt = BytesStart::new(tag_name);
+    let mut rebuilt = BytesStart::new(element.name().as_ref().to_owned());
     let mut has_xmp_ns = false;
     let mut has_dc_ns = false;
 
     for attr in element.attributes() {
         let attr = attr.map_err(|error| error.to_string())?;
         let key = attr.key.as_ref();
-        if key == b"xmlns:xmp" {
+        if key == "xmlns:xmp" {
             has_xmp_ns = true;
-        } else if key == b"xmlns:dc" {
+        } else if key == "xmlns:dc" {
             has_dc_ns = true;
         }
         if is_xmp_rating_tag(key) || is_xmp_label_tag(key) {
             continue;
         }
-        let key_str = String::from_utf8_lossy(key).into_owned();
         let val = attr
-            .decode_and_unescape_value(reader.decoder())
+            .normalized_value(XmlVersion::Implicit1_0)
             .map_err(|error| error.to_string())?;
-        rebuilt.push_attribute((key_str.as_str(), val.as_ref()));
+        rebuilt.push_attribute((key, val.as_ref()));
     }
 
     if is_primary {
@@ -210,7 +207,7 @@ fn merge_existing_xmp_xml(
         match reader.read_event() {
             Ok(Event::Eof) => break,
             Ok(Event::Start(e)) => {
-                let name = e.name().as_ref().to_vec();
+                let name = e.name().as_ref().to_owned();
                 if skip_depth > 0 {
                     skip_depth += 1;
                     continue;
@@ -222,7 +219,6 @@ fn merge_existing_xmp_xml(
                         primary_depth = 1;
                         let rebuilt = rebuild_description_start(
                             &e,
-                            &reader,
                             true,
                             &rating_str,
                             label,
@@ -234,14 +230,8 @@ fn merge_existing_xmp_xml(
                     } else {
                         secondary_open = true;
                         secondary_depth = 1;
-                        let rebuilt = rebuild_description_start(
-                            &e,
-                            &reader,
-                            false,
-                            &rating_str,
-                            label,
-                            false,
-                        )?;
+                        let rebuilt =
+                            rebuild_description_start(&e, false, &rating_str, label, false)?;
                         writer
                             .write_event(Event::Start(rebuilt))
                             .map_err(|err| err.to_string())?;
@@ -281,7 +271,7 @@ fn merge_existing_xmp_xml(
                     .map_err(|err| err.to_string())?;
             }
             Ok(Event::Empty(e)) => {
-                let name = e.name().as_ref().to_vec();
+                let name = e.name().as_ref().to_owned();
                 if skip_depth > 0 {
                     continue;
                 }
@@ -290,7 +280,6 @@ fn merge_existing_xmp_xml(
                         found_description = true;
                         let rebuilt = rebuild_description_start(
                             &e,
-                            &reader,
                             true,
                             &rating_str,
                             label,
@@ -301,8 +290,7 @@ fn merge_existing_xmp_xml(
                                 .write_event(Event::Empty(rebuilt))
                                 .map_err(|err| err.to_string())?;
                         } else {
-                            let tag_name =
-                                String::from_utf8_lossy(rebuilt.name().as_ref()).into_owned();
+                            let tag_name = rebuilt.name().as_ref().to_owned();
                             writer
                                 .write_event(Event::Start(rebuilt))
                                 .map_err(|err| err.to_string())?;
@@ -313,14 +301,8 @@ fn merge_existing_xmp_xml(
                                 .map_err(|err| err.to_string())?;
                         }
                     } else {
-                        let rebuilt = rebuild_description_start(
-                            &e,
-                            &reader,
-                            false,
-                            &rating_str,
-                            label,
-                            false,
-                        )?;
+                        let rebuilt =
+                            rebuild_description_start(&e, false, &rating_str, label, false)?;
                         writer
                             .write_event(Event::Empty(rebuilt))
                             .map_err(|err| err.to_string())?;
@@ -451,13 +433,12 @@ pub fn parse_xmp_metadata(
 
     let inspect_description_attrs =
         |element: &BytesStart<'_>,
-         reader: &Reader<&[u8]>,
          decision: &mut Option<String>,
          rating: &mut Option<u8>,
          color_label: &mut Option<String>| {
             for attr in element.attributes().flatten() {
                 let key = attr.key.as_ref();
-                let Ok(val) = attr.decode_and_unescape_value(reader.decoder()) else {
+                let Ok(val) = attr.normalized_value(XmlVersion::Implicit1_0) else {
                     continue;
                 };
                 if is_xmp_rating_tag(key) {
@@ -474,15 +455,9 @@ pub fn parse_xmp_metadata(
         match reader.read_event() {
             Ok(Event::Eof) => break,
             Ok(Event::Start(e)) => {
-                let name = e.name().as_ref().to_vec();
+                let name = e.name().as_ref().to_owned();
                 if is_rdf_description(&name) {
-                    inspect_description_attrs(
-                        &e,
-                        &reader,
-                        &mut decision,
-                        &mut rating,
-                        &mut color_label,
-                    );
+                    inspect_description_attrs(&e, &mut decision, &mut rating, &mut color_label);
                 } else if is_xmp_rating_tag(&name) {
                     in_rating = true;
                     text_buf.clear();
@@ -491,43 +466,44 @@ pub fn parse_xmp_metadata(
                     text_buf.clear();
                 } else if is_dc_description_tag(&name) {
                     in_dc_description = true;
-                } else if in_dc_description && (name == b"rdf:li" || name == b"li") {
+                } else if in_dc_description && (name == "rdf:li" || name == "li") {
                     in_rdf_li = true;
                     text_buf.clear();
                     current_li_default = e.attributes().flatten().any(|attr| {
-                        attr.key.as_ref() == b"xml:lang"
+                        attr.key.as_ref() == "xml:lang"
                             && attr
-                                .decode_and_unescape_value(reader.decoder())
+                                .normalized_value(XmlVersion::Implicit1_0)
                                 .is_ok_and(|value| value.eq_ignore_ascii_case("x-default"))
                     });
                 }
             }
             Ok(Event::Empty(e)) => {
-                let name = e.name().as_ref().to_vec();
+                let name = e.name().as_ref().to_owned();
                 if is_rdf_description(&name) {
-                    inspect_description_attrs(
-                        &e,
-                        &reader,
-                        &mut decision,
-                        &mut rating,
-                        &mut color_label,
-                    );
+                    inspect_description_attrs(&e, &mut decision, &mut rating, &mut color_label);
                 }
             }
             Ok(Event::Text(e)) => {
                 if in_rating || in_label || in_rdf_li {
-                    if let Ok(decoded) = e.unescape() {
-                        text_buf.push_str(decoded.as_ref());
+                    text_buf.push_str(e.xml10_content().as_ref());
+                }
+            }
+            Ok(Event::GeneralRef(e)) => {
+                if in_rating || in_label || in_rdf_li {
+                    if let Ok(Some(ch)) = e.resolve_char_ref() {
+                        text_buf.push(ch);
+                    } else if let Some(entity) = quick_xml::escape::resolve_xml_entity(e.as_ref()) {
+                        text_buf.push_str(entity);
                     }
                 }
             }
             Ok(Event::CData(e)) => {
                 if in_rating || in_label || in_rdf_li {
-                    text_buf.push_str(&String::from_utf8_lossy(e.as_ref()));
+                    text_buf.push_str(e.as_ref());
                 }
             }
             Ok(Event::End(e)) => {
-                let name = e.name().as_ref().to_vec();
+                let name = e.name().as_ref().to_owned();
                 if in_rating && is_xmp_rating_tag(&name) {
                     if let Ok(parsed) = text_buf.trim().parse::<u8>() {
                         rating = Some(parsed.min(5));
@@ -538,7 +514,7 @@ pub fn parse_xmp_metadata(
                     apply_xmp_label_value(&text_buf, &mut decision, &mut color_label);
                     in_label = false;
                     text_buf.clear();
-                } else if in_rdf_li && (name == b"rdf:li" || name == b"li") {
+                } else if in_rdf_li && (name == "rdf:li" || name == "li") {
                     let trimmed = text_buf.trim();
                     if !trimmed.is_empty()
                         && (note.is_none() || (current_li_default && !note_is_default))

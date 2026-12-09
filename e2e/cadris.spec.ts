@@ -112,7 +112,7 @@ test("selects photos with keyboard workflow and opens a RAW original preview", a
   await expect(photos.nth(2)).toHaveAttribute("aria-selected", "true");
   await expect(gallery).toHaveAttribute("aria-multiselectable", "true");
   await page.keyboard.press("z");
-  await expect(page.getByText(/(Finder|系統) 標籤會自動重試同步/)).toBeVisible();
+  await expect(page.getByText(/(Finder 標籤|系統標籤)會自動重試同步/)).toBeVisible();
   await page.getByRole("option", { name: /two\.RAF/ }).dblclick();
   await expect(page.getByRole("heading", { name: "two.RAF" })).toBeVisible();
   await expect(page.locator(".loupe-image")).toHaveAttribute("data-preview-variant", "original");

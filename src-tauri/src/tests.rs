@@ -1043,6 +1043,7 @@ fn paused_review_session_stays_latest_over_older_unpaused_session() {
     assert_eq!(resumed.id, "session-new");
     assert_eq!(resumed.active_filter.as_deref(), Some("unreviewed"));
     assert!(resumed.paused_at.is_some());
+    drop(db);
     fs::remove_dir_all(&directory).unwrap();
 }
 
@@ -1281,6 +1282,7 @@ fn color_labels_and_notes_persist_in_schema_v10() {
         extras.get("p.jpg"),
         Some(&("yellow".to_string(), "給客戶精修".to_string()))
     );
+    drop(db);
     fs::remove_dir_all(&root).unwrap();
 }
 
@@ -1432,6 +1434,7 @@ fn ai_assistance_cache_reuses_unchanged_frames_and_invalidates_on_change() {
     assert_ne!(recomputed[0].quality_score, 91);
     assert!(recomputed[0].blur_hint);
 
+    drop(db);
     fs::remove_dir_all(&root).unwrap();
 }
 
@@ -1510,6 +1513,7 @@ fn color_label_sync_enqueues_and_writes_combined_finder_tags() {
         .unwrap();
     assert_eq!(status.pending, 0);
 
+    drop(db);
     fs::remove_dir_all(&root).unwrap();
 }
 

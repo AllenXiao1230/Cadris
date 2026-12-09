@@ -212,10 +212,7 @@ pub fn build_thumbnail(
         return Err(format!("無法完成縮圖快取：{error}"));
     }
     touch_thumbnail_cache(&cached_path);
-    if THUMBNAIL_PRUNE_SEQUENCE
-        .fetch_add(1, Ordering::Relaxed)
-        .is_multiple_of(64)
-    {
+    if (THUMBNAIL_PRUNE_SEQUENCE.fetch_add(1, Ordering::Relaxed) + 1).is_multiple_of(64) {
         spawn_background_prune_thumbnail_cache(root, db, &cached_path);
     }
     Ok(Some(cached_path.to_string_lossy().into()))

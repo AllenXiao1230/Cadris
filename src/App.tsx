@@ -438,7 +438,7 @@ export default function App() {
   const notify = useCallback((message: string, undo = false) => {
     setToast({ message, undo });
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = window.setTimeout(() => setToast(null), undo ? 8000 : 1500);
+    toastTimerRef.current = window.setTimeout(() => setToast(null), undo ? 8000 : 3000);
   }, []);
 
   const closeSettings = useCallback(() => {
