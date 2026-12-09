@@ -95,19 +95,46 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
       - run: cargo test --manifest-path src-tauri/Cargo.toml
-      - name: Build Tauri release bundles
+      - name: Build Tauri release bundles (macOS)
+        if: matrix.os == 'macos-latest'
+        shell: bash
         env:
-          # Optional macOS code-signing & Apple notarization secrets (unsigned build if unset)
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          # Optional Tauri updater signing key
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: pnpm tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}
+          # Only export signing/notarization variables when secrets are actually configured,
+          # because Tauri treats empty env vars as present and attempts keychain import.
+          SECRET_APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          SECRET_APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          SECRET_APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          SECRET_APPLE_ID: ${{ secrets.APPLE_ID }}
+          SECRET_APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          SECRET_APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          SECRET_TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          SECRET_TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [[ -n "${SECRET_APPLE_CERTIFICATE:-}" ]]; then export APPLE_CERTIFICATE="$SECRET_APPLE_CERTIFICATE"; fi
+          if [[ -n "${SECRET_APPLE_CERTIFICATE_PASSWORD:-}" ]]; then export APPLE_CERTIFICATE_PASSWORD="$SECRET_APPLE_CERTIFICATE_PASSWORD"; fi
+          if [[ -n "${SECRET_APPLE_SIGNING_IDENTITY:-}" ]]; then export APPLE_SIGNING_IDENTITY="$SECRET_APPLE_SIGNING_IDENTITY"; fi
+          if [[ -n "${SECRET_APPLE_ID:-}" ]]; then export APPLE_ID="$SECRET_APPLE_ID"; fi
+          if [[ -n "${SECRET_APPLE_PASSWORD:-}" ]]; then export APPLE_PASSWORD="$SECRET_APPLE_PASSWORD"; fi
+          if [[ -n "${SECRET_APPLE_TEAM_ID:-}" ]]; then export APPLE_TEAM_ID="$SECRET_APPLE_TEAM_ID"; fi
+          if [[ -n "${SECRET_TAURI_SIGNING_PRIVATE_KEY:-}" ]]; then export TAURI_SIGNING_PRIVATE_KEY="$SECRET_TAURI_SIGNING_PRIVATE_KEY"; fi
+          if [[ -n "${SECRET_TAURI_SIGNING_PRIVATE_KEY_PASSWORD:-}" ]]; then export TAURI_SIGNING_PRIVATE_KEY_PASSWORD="$SECRET_TAURI_SIGNING_PRIVATE_KEY_PASSWORD"; fi
+          pnpm tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}
+      - name: Build Tauri release bundles (Windows)
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        env:
+          SECRET_TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          SECRET_TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not [string]::IsNullOrEmpty($env:SECRET_TAURI_SIGNING_PRIVATE_KEY)) {
+            $env:TAURI_SIGNING_PRIVATE_KEY = $env:SECRET_TAURI_SIGNING_PRIVATE_KEY
+          }
+          if (-not [string]::IsNullOrEmpty($env:SECRET_TAURI_SIGNING_PRIVATE_KEY_PASSWORD)) {
+            $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = $env:SECRET_TAURI_SIGNING_PRIVATE_KEY_PASSWORD
+          }
+          pnpm tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}
       - name: Stage macOS release assets
         if: matrix.os == 'macos-latest'
         shell: bash
