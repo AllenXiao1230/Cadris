@@ -531,6 +531,16 @@ export function LoupeView({
           <dt>相機</dt><dd>{current.camera ?? "—"}</dd>
           <dt>鏡頭</dt><dd>{current.lens ?? "—"}</dd>
           <dt>曝光</dt><dd>{current.exposure ?? "—"}</dd>
+          <dt>色彩空間</dt>
+          <dd>
+            {current.colorSpace ? (
+              <span className={current.colorSpace !== "sRGB" ? "color-space-badge" : ""}>
+                {current.colorSpace}
+              </span>
+            ) : (
+              "—"
+            )}
+          </dd>
           <dt>星等</dt><dd>{ratingLabel(current.rating)}</dd>
         </dl>
         {onColorLabel && (

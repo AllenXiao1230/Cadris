@@ -58,6 +58,7 @@ fn test_photo(directory: &Path, relative_path: &str) -> Photo {
         dimensions: None,
         shooting: None,
         orientation: None,
+        color_space: None,
         decision: "unreviewed".into(),
         rating: 0,
         color_label: "none".into(),
@@ -1643,5 +1644,288 @@ fn windows_wic_decodes_jpeg_png_and_exif_orientation() {
     )
     .unwrap());
 
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn semver_update_comparison_and_url_validation() {
+    use crate::core::updater::{is_newer_version, validate_release_url};
+
+    assert!(is_newer_version("0.4.0", "1.0.0"));
+    assert!(is_newer_version("0.4.0", "v0.4.1"));
+    assert!(is_newer_version("0.4.0-rc.1", "0.4.0"));
+    assert!(!is_newer_version("0.4.0", "0.4.0"));
+    assert!(!is_newer_version("1.0.0", "0.9.9"));
+    assert!(!is_newer_version("0.4.0", "0.4.0-rc.2"));
+
+    assert!(
+        validate_release_url("https://github.com/AllenXiao1230/Cadris/releases/tag/v1.0.0").is_ok()
+    );
+    assert!(validate_release_url("https://evil.example.com/Cadris").is_err());
+    assert!(
+        validate_release_url("https://github.com/AllenXiao1230/Cadris/releases\n--evil").is_err()
+    );
+}
+
+#[test]
+fn icc_profile_is_preserved_in_thumbnails_and_color_space_detected() {
+    use crate::core::color::{
+        detect_color_space_from_head, normalize_color_space_name, parse_icc_description,
+    };
+    use image::{ImageDecoder, ImageEncoder};
+
+    // Build a minimal valid ICC v2 profile with `desc` tag = "Display P3"
+    let desc_text = b"Display P3\0";
+    let tag_data_offset: u32 = 132 + 12;
+    let tag_data_size: u32 = 12 + desc_text.len() as u32;
+    let total_size = (tag_data_offset + tag_data_size) as usize;
+    let mut icc = vec![0_u8; total_size];
+    icc[0..4].copy_from_slice(&(total_size as u32).to_be_bytes());
+    icc[36..40].copy_from_slice(b"acsp");
+    icc[128..132].copy_from_slice(&1_u32.to_be_bytes());
+    icc[132..136].copy_from_slice(b"desc");
+    icc[136..140].copy_from_slice(&tag_data_offset.to_be_bytes());
+    icc[140..144].copy_from_slice(&tag_data_size.to_be_bytes());
+    let off = tag_data_offset as usize;
+    icc[off..off + 4].copy_from_slice(b"desc");
+    icc[off + 8..off + 12].copy_from_slice(&(desc_text.len() as u32).to_be_bytes());
+    icc[off + 12..off + 12 + desc_text.len()].copy_from_slice(desc_text);
+
+    assert_eq!(parse_icc_description(&icc).as_deref(), Some("Display P3"));
+    assert_eq!(
+        normalize_color_space_name("Adobe RGB (1998)").as_deref(),
+        Some("Adobe RGB")
+    );
+    assert_eq!(
+        normalize_color_space_name("sRGB IEC61966-2.1").as_deref(),
+        Some("sRGB")
+    );
+
+    let root = test_directory("icc-preserve-test");
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+
+    // Save a wide-gamut Display P3 JPEG using image::JpegEncoder::set_icc_profile
+    let source_jpg = root.join("wide-gamut.jpg");
+    let img = image::RgbImage::from_fn(640, 480, |x, y| {
+        image::Rgb([(x % 256) as u8, (y % 256) as u8, 220])
+    });
+    {
+        let file = fs::File::create(&source_jpg).unwrap();
+        let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(file, 90);
+        enc.set_icc_profile(icc.clone()).unwrap();
+        enc.encode_image(&image::DynamicImage::ImageRgb8(img))
+            .unwrap();
+    }
+
+    let head = fs::read(&source_jpg).unwrap();
+    assert_eq!(
+        detect_color_space_from_head(&head, None).as_deref(),
+        Some("Display P3")
+    );
+
+    // Build Grid JPEG thumbnail and verify the ICC profile survives intact
+    let grid_thumb = build_thumbnail(
+        &root,
+        "wide-gamut.jpg",
+        ThumbnailVariant::Grid,
+        "balanced",
+        false,
+        None,
+    )
+    .unwrap()
+    .unwrap();
+    let mut grid_dec = image::ImageReader::open(&grid_thumb)
+        .unwrap()
+        .with_guessed_format()
+        .unwrap()
+        .into_decoder()
+        .unwrap();
+    let grid_icc = grid_dec.icc_profile().unwrap().unwrap();
+    assert_eq!(grid_icc, icc);
+
+    // Build Original PNG thumbnail from a PNG with Display P3 ICC profile and verify preservation
+    let source_png = root.join("wide-gamut.png");
+    {
+        let file = fs::File::create(&source_png).unwrap();
+        let mut enc = image::codecs::png::PngEncoder::new(file);
+        enc.set_icc_profile(icc.clone()).unwrap();
+        let raw = image::RgbImage::from_pixel(320, 240, image::Rgb([240, 80, 40]));
+        enc.write_image(raw.as_raw(), 320, 240, image::ExtendedColorType::Rgb8)
+            .unwrap();
+    }
+    let orig_thumb = build_thumbnail(
+        &root,
+        "wide-gamut.png",
+        ThumbnailVariant::Original,
+        "balanced",
+        false,
+        None,
+    )
+    .unwrap()
+    .unwrap();
+    let mut orig_dec = image::ImageReader::open(&orig_thumb)
+        .unwrap()
+        .with_guessed_format()
+        .unwrap()
+        .into_decoder()
+        .unwrap();
+    let orig_icc = orig_dec.icc_profile().unwrap().unwrap();
+    assert_eq!(orig_icc, icc);
+
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn semantic_query_expansion_and_sqlite_embedding_cache_schema_v12() {
+    use crate::core::{
+        db::{
+            count_semantic_embeddings, read_semantic_embeddings, upsert_semantic_embeddings,
+            CachedSemanticEmbedding,
+        },
+        semantic::{dot_product, expand_semantic_query, SEMANTIC_MODEL_SIGNATURE},
+    };
+
+    let expanded_zh = expand_semantic_query("海邊夕陽人像");
+    assert!(expanded_zh.contains("beach"));
+    assert!(expanded_zh.contains("sunset"));
+    assert!(expanded_zh.contains("portrait"));
+    assert_eq!(
+        expand_semantic_query("red sports car"),
+        "a photo of red sports car"
+    );
+
+    let root = test_directory("semantic-cache-test");
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+
+    let mut conn = open_manifest(&root).unwrap();
+    let v1 = vec![0.6_f32, 0.8_f32, 0.0_f32];
+    let v2 = vec![0.0_f32, 0.0_f32, 1.0_f32];
+    upsert_semantic_embeddings(
+        &mut conn,
+        &[
+            CachedSemanticEmbedding {
+                relative_path: "sunset.jpg".into(),
+                size: 1234,
+                modified_at: 5678,
+                model_signature: SEMANTIC_MODEL_SIGNATURE.into(),
+                embedding: v1.clone(),
+            },
+            CachedSemanticEmbedding {
+                relative_path: "night.jpg".into(),
+                size: 4321,
+                modified_at: 8765,
+                model_signature: SEMANTIC_MODEL_SIGNATURE.into(),
+                embedding: v2.clone(),
+            },
+        ],
+    )
+    .unwrap();
+
+    assert_eq!(
+        count_semantic_embeddings(&conn, SEMANTIC_MODEL_SIGNATURE).unwrap(),
+        2
+    );
+    let loaded = read_semantic_embeddings(&conn).unwrap();
+    assert_eq!(loaded.len(), 2);
+    assert!((dot_product(&loaded["sunset.jpg"].embedding, &v1) - 1.0).abs() < 1e-5);
+    assert!(dot_product(&loaded["night.jpg"].embedding, &v1).abs() < 1e-5);
+
+    drop(conn);
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn clip_semantic_models_run_end_to_end_when_present() {
+    use crate::core::{
+        ai::file_blake3_hex,
+        semantic::{index_library_semantics, search_library_semantics, SemanticState},
+    };
+
+    let Ok(models_dir) = std::env::var("CADRIS_TEST_SEMANTIC_MODELS_DIR") else {
+        return;
+    };
+    let models_path = PathBuf::from(&models_dir);
+    for (fname, expected) in [
+        (
+            "clip_vit_b32_vision_int8.onnx",
+            "124aafa8a57cd8f7dbe4714aaed642adf47539a960a65397f036f32207ddb3b7",
+        ),
+        (
+            "clip_vit_b32_text_int8.onnx",
+            "284baec104d1ff19d92496cb382f9ad1854eb8837bb1507ded4a3b12768ed9f7",
+        ),
+        (
+            "clip_tokenizer.json",
+            "fce83ce4401d6659642c31e4d7f78b926b83e5f8f091be7f827c32f580d44712",
+        ),
+    ] {
+        assert_eq!(file_blake3_hex(&models_path.join(fname)).unwrap(), expected);
+    }
+
+    let state = SemanticState::new(models_path);
+    assert!(state.status().all_installed);
+
+    let root = test_directory("clip-live-test");
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+
+    // Synthesize a warm orange sunset gradient vs a dark starry night image
+    let sunset = image::RgbImage::from_fn(256, 256, |x, y| {
+        if y < 140 {
+            // Orange-gold sky with bright sun disc
+            let dx = x as i32 - 128;
+            let dy = y as i32 - 90;
+            if dx * dx + dy * dy < 32 * 32 {
+                image::Rgb([255, 245, 190])
+            } else {
+                image::Rgb([245, (120 + y / 2).min(210) as u8, 45])
+            }
+        } else {
+            // Warm ocean horizon
+            image::Rgb([190, 90, 45])
+        }
+    });
+    let forest = image::RgbImage::from_fn(256, 256, |x, y| {
+        let green = (70 + ((x * 7 + y * 13) % 90)) as u8;
+        image::Rgb([20, green, 25])
+    });
+    sunset.save(root.join("sunset.jpg")).unwrap();
+    forest.save(root.join("forest.jpg")).unwrap();
+
+    let db = DbState::default();
+    let res = index_library_semantics(
+        &root,
+        vec!["sunset.jpg".into(), "forest.jpg".into()],
+        &state,
+        &db,
+        None,
+    )
+    .unwrap();
+    assert_eq!(res.indexed_count, 2);
+    assert_eq!(res.newly_computed, 2);
+
+    // Re-running must reuse SQLite cache with 0 newly computed embeddings
+    let res2 = index_library_semantics(
+        &root,
+        vec!["sunset.jpg".into(), "forest.jpg".into()],
+        &state,
+        &db,
+        None,
+    )
+    .unwrap();
+    assert_eq!(res2.newly_computed, 0);
+
+    let sunset_matches = search_library_semantics(&root, "夕陽", 10, &state, &db).unwrap();
+    assert!(!sunset_matches.is_empty());
+    assert_eq!(sunset_matches[0].relative_path, "sunset.jpg");
+
+    let forest_matches =
+        search_library_semantics(&root, "green forest trees", 10, &state, &db).unwrap();
+    assert!(!forest_matches.is_empty());
+    assert_eq!(forest_matches[0].relative_path, "forest.jpg");
+
+    drop(db);
     fs::remove_dir_all(&root).unwrap();
 }

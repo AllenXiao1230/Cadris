@@ -4,12 +4,15 @@ import { formatStorageBytes, shortcutLabel } from "../../lib/format";
 import type {
   AiDownloadProgress,
   AiModelStatus,
+  AppUpdateInfo,
   CacheStatus,
   DecisionMigrationConflict,
   NativeSyncStatus,
   PreviewProfile,
   ReviewSession,
   ReviewSnapshot,
+  SemanticIndexProgress,
+  SemanticModelStatus,
   ShortcutAction,
   ShortcutMap,
   Theme,
@@ -67,11 +70,94 @@ type SettingsPageProps = {
   onSyncInplaceXmp: () => void;
   onImportDecisions: (source: "xmp" | "finder" | "json") => void;
   onExport: (format: "csv" | "json" | "xmp") => void;
+  semanticModelStatus?: SemanticModelStatus | null;
+  semanticDownloadProgress?: AiDownloadProgress | null;
+  downloadingSemantic?: boolean;
+  semanticError?: string | null;
+  semanticIndexProgress?: SemanticIndexProgress | null;
+  indexingSemantic?: boolean;
+  semanticIndexedCount?: number;
+  totalPhotosCount?: number;
+  onDownloadSemanticModels?: () => void;
+  onDeleteSemanticModels?: () => void;
+  onIndexSemanticLibrary?: () => void;
+  updateInfo?: AppUpdateInfo | null;
+  checkingUpdate?: boolean;
+  updateError?: string | null;
+  onCheckUpdate?: () => void;
+  onOpenReleasePage?: (url: string) => void;
 };
 
 const formatBytes = formatStorageBytes;
 
-export function SettingsPage({ root, theme, setTheme, gridSize, setGridSize, autoAdvance, setAutoAdvance, shortcuts, editingShortcut, shortcutStatus, onClose, onStartShortcutEdit, onRestoreShortcuts, burstGapMs, setBurstGapMs, previewProfile, setPreviewProfile, preloadCount, setPreloadCount, rawCacheOnly, setRawCacheOnly, cacheStatus, syncStatus, migrationConflicts, reviewSession, reviewSnapshots, onUpdateCacheLimit, onClearDerivedCache, onRetrySync, onResolveMigration, onUpdateSession, onSnapshot, onMergeSnapshot, aiModelStatus, aiDownloadProgress, downloadingAiModels = false, aiDownloadError = null, analyzingAi, onDownloadAiModels, onDeleteAiModels, onRunAssistance, autoSyncXmp, setAutoSyncXmp, externalEditorPath, onChooseExternalEditor, onClearExternalEditor, onOpenCopyPicks, onSyncInplaceXmp, onImportDecisions, onExport }: SettingsPageProps) {
+export function SettingsPage({
+  root,
+  theme,
+  setTheme,
+  gridSize,
+  setGridSize,
+  autoAdvance,
+  setAutoAdvance,
+  shortcuts,
+  editingShortcut,
+  shortcutStatus,
+  onClose,
+  onStartShortcutEdit,
+  onRestoreShortcuts,
+  burstGapMs,
+  setBurstGapMs,
+  previewProfile,
+  setPreviewProfile,
+  preloadCount,
+  setPreloadCount,
+  rawCacheOnly,
+  setRawCacheOnly,
+  cacheStatus,
+  syncStatus,
+  migrationConflicts,
+  reviewSession,
+  reviewSnapshots,
+  onUpdateCacheLimit,
+  onClearDerivedCache,
+  onRetrySync,
+  onResolveMigration,
+  onUpdateSession,
+  onSnapshot,
+  onMergeSnapshot,
+  aiModelStatus,
+  aiDownloadProgress,
+  downloadingAiModels = false,
+  aiDownloadError = null,
+  analyzingAi,
+  onDownloadAiModels,
+  onDeleteAiModels,
+  onRunAssistance,
+  autoSyncXmp,
+  setAutoSyncXmp,
+  externalEditorPath,
+  onChooseExternalEditor,
+  onClearExternalEditor,
+  onOpenCopyPicks,
+  onSyncInplaceXmp,
+  onImportDecisions,
+  onExport,
+  semanticModelStatus = null,
+  semanticDownloadProgress = null,
+  downloadingSemantic = false,
+  semanticError = null,
+  semanticIndexProgress = null,
+  indexingSemantic = false,
+  semanticIndexedCount = 0,
+  totalPhotosCount = 0,
+  onDownloadSemanticModels,
+  onDeleteSemanticModels,
+  onIndexSemanticLibrary,
+  updateInfo = null,
+  checkingUpdate = false,
+  updateError = null,
+  onCheckUpdate,
+  onOpenReleasePage,
+}: SettingsPageProps) {
   return <section className="settings-page" aria-labelledby="settings-title"><div className="settings-card">
     <div><h1 id="settings-title">設定</h1><button type="button" className="icon-button" onClick={onClose} aria-label="返回圖庫" title="返回圖庫"><Icon name="close" /></button></div>
     <section><h2>外觀</h2><label>主題<select value={theme} onChange={(event) => setTheme(event.target.value as Theme)}>{(Object.keys(themeLabels) as Theme[]).map((value) => <option key={value} value={value}>{themeLabels[value]}</option>)}</select></label><label>縮圖 <output>{gridSize}px</output><input type="range" min="120" max="340" step="10" value={gridSize} onChange={(event) => setGridSize(Number(event.target.value))} /></label></section>
@@ -127,6 +213,89 @@ export function SettingsPage({ root, theme, setTheme, gridSize, setGridSize, aut
         </div>
       )}
     </section>
+    {onDownloadSemanticModels && (
+      <section>
+        <div className="settings-section-heading">
+          <h2>離線語意搜尋（選配 · CLIP）</h2>
+          <div>
+            {!semanticModelStatus?.allInstalled ? (
+              <button
+                type="button"
+                disabled={downloadingSemantic || Boolean(semanticDownloadProgress)}
+                onClick={onDownloadSemanticModels}
+              >
+                {downloadingSemantic || semanticDownloadProgress
+                  ? "下載語意模型中…"
+                  : `下載語意模型（${formatBytes(semanticModelStatus?.totalSizeBytes ?? 154_943_787)}）`}
+              </button>
+            ) : (
+              <>
+                {root && onIndexSemanticLibrary && (
+                  <button
+                    type="button"
+                    disabled={indexingSemantic || totalPhotosCount === 0}
+                    onClick={onIndexSemanticLibrary}
+                  >
+                    {indexingSemantic ? "建立索引中…" : "建立圖庫語意索引"}
+                  </button>
+                )}
+                {onDeleteSemanticModels && (
+                  <button
+                    type="button"
+                    disabled={downloadingSemantic || indexingSemantic}
+                    onClick={onDeleteSemanticModels}
+                  >
+                    移除語意模型
+                  </button>
+                )}
+              </>
+            )}
+          </div>
+        </div>
+        <p className="settings-note">
+          獨立選配下載（不影響核心 ~15.8 MB AI 套件）。安裝並建立向量快取後，可在工具列切換「語意」模式以中英文自然語言搜尋畫面內容（如「夕陽」、「海邊微笑」、「sunset」）。
+        </p>
+        {root && semanticModelStatus?.allInstalled && (
+          <p className="settings-note">
+            目前圖庫語意向量快取：{semanticIndexedCount} / {totalPhotosCount} 張
+          </p>
+        )}
+        {semanticError && (
+          <p className="settings-error" role="alert">
+            {semanticError}
+          </p>
+        )}
+        {semanticDownloadProgress && !semanticDownloadProgress.done && (
+          <div className="ai-download-progress" role="status" aria-live="polite">
+            <span>正在下載 {semanticDownloadProgress.modelName}…</span>
+            <progress
+              max={semanticDownloadProgress.totalBytes || undefined}
+              value={semanticDownloadProgress.totalBytes ? semanticDownloadProgress.downloadedBytes : undefined}
+            />
+            <output>
+              {formatBytes(semanticDownloadProgress.downloadedBytes)}
+              {semanticDownloadProgress.totalBytes ? ` / ${formatBytes(semanticDownloadProgress.totalBytes)}` : ""}
+            </output>
+          </div>
+        )}
+        {semanticIndexProgress && !semanticIndexProgress.done && (
+          <div className="ai-download-progress" role="status" aria-live="polite">
+            <span>正在建立本機語意向量…</span>
+            <progress max={semanticIndexProgress.total || undefined} value={semanticIndexProgress.processed} />
+            <output>{semanticIndexProgress.processed} / {semanticIndexProgress.total}</output>
+          </div>
+        )}
+        {semanticModelStatus && (
+          <div className="ai-model-list">
+            {semanticModelStatus.models.map((model) => (
+              <p className="issue" key={model.id}>
+                <strong>{model.name}</strong>（{formatBytes(model.sizeBytes)}）· {model.installed ? "已安裝" : "尚未下載"} — {model.description}
+              </p>
+            ))}
+          </div>
+        )}
+      </section>
+    )}
     {root && <>
       <section><div className="settings-section-heading"><h2>工作階段</h2><div><button type="button" onClick={() => onUpdateSession("save")}>儲存進度</button><button type="button" onClick={() => onUpdateSession(reviewSession?.pausedAt ? "resume" : "pause")}>{reviewSession?.pausedAt ? "繼續" : "暫停"}</button></div></div><p className="settings-note">{reviewSession ? `${reviewSession.reviewedCount} / ${reviewSession.totalCount} 已審${reviewSession.pausedAt ? " · 已暫停" : ""}` : "尚未建立工作階段"}</p><button type="button" onClick={onSnapshot}>建立目前決定快照</button><p className="settings-note">合併快照只補回較舊的決定，不會覆寫後來的變更。</p>{reviewSnapshots.slice(0, 3).map((snapshot) => <p className="issue" key={snapshot.id}>{snapshot.label} · {new Date(snapshot.createdAt * 1000).toLocaleString()} <button type="button" onClick={() => onMergeSnapshot(snapshot.id)}>合併快照</button></p>)}</section>
       <section><h2>連拍與預覽</h2><label>連拍間隔 <output>{(burstGapMs / 1000).toFixed(1)} 秒</output><input type="range" min="500" max="5000" step="250" value={burstGapMs} onChange={(event) => setBurstGapMs(Number(event.target.value))} /></label><label>預覽模式<select value={previewProfile} onChange={(event) => setPreviewProfile(event.target.value as "speed" | "balanced" | "quality")}><option value="speed">速度優先</option><option value="balanced">平衡</option><option value="quality">品質優先</option></select></label><label>預先載入照片數<select value={preloadCount} onChange={(event) => setPreloadCount(Number(event.target.value))}>{[0, 6, 12, 24, 48].map((value) => <option key={value} value={value}>{value} 張</option>)}</select></label><label className="toggle"><input type="checkbox" checked={rawCacheOnly} onChange={(event) => setRawCacheOnly(event.target.checked)} /><span />RAW 僅使用已建立的預覽</label></section>
@@ -178,5 +347,39 @@ export function SettingsPage({ root, theme, setTheme, gridSize, setGridSize, aut
       </p>
     </section>
     <section className="shortcut-settings"><div className="settings-section-heading"><h2>快捷鍵</h2><button type="button" onClick={onRestoreShortcuts}>還原預設快捷鍵</button></div>{shortcutGroups.map((group) => <div className="shortcut-group" key={group.title}><h3>{group.title}</h3><div className="shortcut-list">{group.actions.map((item) => <div className="shortcut-row" key={item.action}><span>{item.label}</span><button type="button" className={editingShortcut === item.action ? "shortcut-capture active" : "shortcut-capture"} aria-pressed={editingShortcut === item.action} onClick={() => onStartShortcutEdit(item.action)}>{editingShortcut === item.action ? "按鍵…" : <kbd>{shortcutLabel(shortcuts[item.action])}</kbd>}</button></div>)}</div></div>)}{shortcutStatus && <p className="shortcut-status" role="status" aria-live="polite">{shortcutStatus}</p>}</section>
+    {onCheckUpdate && (
+      <section>
+        <div className="settings-section-heading">
+          <h2>版本與更新</h2>
+          <div>
+            <button type="button" disabled={checkingUpdate} onClick={onCheckUpdate}>
+              {checkingUpdate ? "檢查中…" : "檢查更新"}
+            </button>
+            {updateInfo?.hasUpdate && onOpenReleasePage && (
+              <button
+                type="button"
+                className="primary"
+                onClick={() => onOpenReleasePage(updateInfo.releaseUrl)}
+              >
+                前往下載 v{updateInfo.latestVersion}
+              </button>
+            )}
+          </div>
+        </div>
+        <p className="settings-note">
+          目前版本：v{updateInfo?.currentVersion ?? "0.4.0"}。Cadris 預設完全離線，僅在點擊「檢查更新」時查詢 GitHub Releases。
+        </p>
+        {updateInfo && (
+          <p className="settings-note" role="status">
+            {updateInfo.message}
+          </p>
+        )}
+        {updateError && (
+          <p className="settings-error" role="alert">
+            {updateError}
+          </p>
+        )}
+      </section>
+    )}
   </div></section>;
 }

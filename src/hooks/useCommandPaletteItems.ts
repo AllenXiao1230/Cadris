@@ -54,6 +54,14 @@ type UseCommandPaletteItemsOptions = {
   exportLibrary: (format: "csv" | "json" | "xmp") => Promise<void>;
   applySmartCollection: (value: string) => void;
   notify: (message: string, undo?: boolean) => void;
+  openAnalyticsReport?: () => void;
+  secondaryOpen?: boolean;
+  toggleSecondaryDisplay?: () => void;
+  semanticMode?: boolean;
+  semanticReady?: boolean;
+  toggleSemanticMode?: () => void;
+  indexSemanticLibrary?: () => Promise<void>;
+  checkForUpdates?: () => Promise<void>;
 };
 
 export function useCommandPaletteItems({
@@ -98,6 +106,14 @@ export function useCommandPaletteItems({
   exportLibrary,
   applySmartCollection,
   notify,
+  openAnalyticsReport,
+  secondaryOpen = false,
+  toggleSecondaryDisplay,
+  semanticMode = false,
+  semanticReady = false,
+  toggleSemanticMode,
+  indexSemanticLibrary,
+  checkForUpdates,
 }: UseCommandPaletteItemsOptions): CommandItem[] {
   return useMemo<CommandItem[]>(() => {
     const hasPhotos = photosCount > 0;
@@ -260,6 +276,55 @@ export function useCommandPaletteItems({
         disabled: !root || !hasPhotos,
         onSelect: () => { void exportLibrary("xmp"); },
       },
+      ...(openAnalyticsReport
+        ? [{
+            id: "action:analytics-report",
+            group: "操作",
+            label: "開啟審片統計與交片報告",
+            keywords: "analytics stats report summary 統計 報告 交片",
+            disabled: !root || !hasPhotos,
+            onSelect: () => { setSettings(false); openAnalyticsReport(); },
+          }]
+        : []),
+      ...(toggleSecondaryDisplay
+        ? [{
+            id: "action:toggle-secondary-display",
+            group: "操作",
+            label: secondaryOpen ? "關閉雙螢幕審片預覽視窗" : "開啟雙螢幕審片預覽視窗",
+            keywords: "dual monitor secondary display window 雙螢幕 第二視窗",
+            disabled: !root,
+            onSelect: () => { toggleSecondaryDisplay(); },
+          }]
+        : []),
+      ...(toggleSemanticMode
+        ? [{
+            id: "action:toggle-semantic-search",
+            group: "操作",
+            label: semanticMode ? "切換回檔名／EXIF 搜尋" : "切換至離線語意搜尋（CLIP）",
+            keywords: "semantic clip ai search 語意 搜尋",
+            disabled: !root || !hasPhotos,
+            onSelect: () => { setSettings(false); toggleSemanticMode(); },
+          }]
+        : []),
+      ...(indexSemanticLibrary
+        ? [{
+            id: "action:index-semantic-library",
+            group: "操作",
+            label: "建立圖庫離線語意索引（CLIP）",
+            keywords: "semantic clip index embedding 語意 索引",
+            disabled: !root || !hasPhotos || !semanticReady,
+            onSelect: () => { void indexSemanticLibrary(); },
+          }]
+        : []),
+      ...(checkForUpdates
+        ? [{
+            id: "action:check-updates",
+            group: "操作",
+            label: "檢查 Cadris 版本更新",
+            keywords: "update release version check 更新 版本",
+            onSelect: () => { void checkForUpdates(); },
+          }]
+        : []),
       {
         id: "action:settings",
         group: "操作",
@@ -344,5 +409,13 @@ export function useCommandPaletteItems({
     theme,
     toggleCollapseBursts,
     toggleFilmstrip,
+    openAnalyticsReport,
+    secondaryOpen,
+    toggleSecondaryDisplay,
+    semanticMode,
+    semanticReady,
+    toggleSemanticMode,
+    indexSemanticLibrary,
+    checkForUpdates,
   ]);
 }

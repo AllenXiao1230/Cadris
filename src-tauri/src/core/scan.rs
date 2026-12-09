@@ -1,5 +1,6 @@
 use crate::{
     core::{
+        color::detect_color_space_from_head,
         db::{index_photos, read_decision_extras, read_decisions, read_indexed_photos, DbState},
         paths::{collect_photo_candidates, worker_count},
         sync::flush_native_sync_queue_detached,
@@ -158,23 +159,27 @@ fn extract_photo_exif(exif: exif::Exif) -> PhotoExif {
             " · ",
         ),
         orientation: metadata_value(&exif, exif::Tag::Orientation),
+        color_space: None,
     }
 }
 
 fn parse_exif_with_head(file: &mut fs::File, head: &[u8], file_size: u64) -> PhotoExif {
     // Most JPEGs and many RAWs keep their EXIF block inside the first 64 KB already read for fingerprinting.
-    if let Ok(exif) = exif::Reader::new().read_from_container(&mut Cursor::new(head)) {
-        return extract_photo_exif(exif);
-    }
-    if file_size <= head.len() as u64 || file.seek(SeekFrom::Start(0)).is_err() {
-        return PhotoExif::default();
-    }
-    let Ok(exif) =
-        exif::Reader::new().read_from_container(&mut BufReader::with_capacity(64 * 1024, file))
-    else {
-        return PhotoExif::default();
-    };
-    extract_photo_exif(exif)
+    let parsed_exif = exif::Reader::new()
+        .read_from_container(&mut Cursor::new(head))
+        .ok()
+        .or_else(|| {
+            if file_size <= head.len() as u64 || file.seek(SeekFrom::Start(0)).is_err() {
+                return None;
+            }
+            exif::Reader::new()
+                .read_from_container(&mut BufReader::with_capacity(64 * 1024, file))
+                .ok()
+        });
+    let color_space = detect_color_space_from_head(head, parsed_exif.as_ref());
+    let mut photo_exif = parsed_exif.map(extract_photo_exif).unwrap_or_default();
+    photo_exif.color_space = color_space;
+    photo_exif
 }
 
 fn fallback_fingerprint(candidate: &ScanCandidate) -> String {
@@ -238,6 +243,7 @@ fn photo_from_exif(
         dimensions: exif.dimensions,
         shooting: exif.shooting,
         orientation: exif.orientation,
+        color_space: exif.color_space,
         decision,
         rating,
         color_label,
@@ -278,6 +284,7 @@ fn photo_from_index(
         dimensions: indexed.dimensions.clone(),
         shooting: indexed.shooting.clone(),
         orientation: indexed.orientation.clone(),
+        color_space: indexed.color_space.clone(),
         decision,
         rating,
         color_label,

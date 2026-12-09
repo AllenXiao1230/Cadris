@@ -98,6 +98,13 @@ static ORT_ENV: LazyLock<Result<Environment, String>> = LazyLock::new(|| {
         .map_err(|error| format!("無法初始化 ONNX Runtime：{error}"))
 });
 
+pub(crate) fn ensure_ort_env() -> Result<&'static Environment, String> {
+    match &*ORT_ENV {
+        Ok(env) => Ok(env),
+        Err(error) => Err(error.clone()),
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct FaceBox {
     pub x1: f32,

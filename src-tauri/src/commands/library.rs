@@ -6,12 +6,19 @@ use crate::{
         db::{search_index, DbState},
         protocol::{evict_preview_outside_root, register_preview_source, PreviewState},
         scan::scan_library_worker,
+        semantic::{
+            index_library_semantics, library_semantic_index_count, search_library_semantics,
+            SemanticState,
+        },
         thumbnails::{
             build_thumbnail, original_image_source, ForegroundThumbnailGuard, THUMBNAIL_POOL,
         },
         watcher::{start_watching, LibraryWatchState},
     },
-    models::{AiModelStatus, AssistanceResult, Photo, PreviewSource, ThumbnailVariant},
+    models::{
+        AiModelStatus, AssistanceResult, Photo, PreviewSource, SemanticIndexResult,
+        SemanticModelStatus, SemanticSearchMatch, ThumbnailVariant,
+    },
 };
 use std::path::{Path, PathBuf};
 use tauri::State;
@@ -197,4 +204,79 @@ pub(crate) fn resolve_library_folder_impl(path: &Path) -> Result<String, String>
 #[tauri::command]
 pub async fn resolve_library_folder(path: String) -> Result<String, String> {
     run_blocking(move || resolve_library_folder_impl(Path::new(&path))).await
+}
+
+#[tauri::command]
+pub async fn semantic_model_status(
+    semantic_state: State<'_, SemanticState>,
+) -> Result<SemanticModelStatus, String> {
+    let semantic_state = semantic_state.inner().clone();
+    run_blocking(move || Ok(semantic_state.status())).await
+}
+
+#[tauri::command]
+pub async fn download_semantic_models(
+    app: tauri::AppHandle,
+    semantic_state: State<'_, SemanticState>,
+) -> Result<SemanticModelStatus, String> {
+    let semantic_state = semantic_state.inner().clone();
+    run_blocking(move || semantic_state.download_models(&app)).await
+}
+
+#[tauri::command]
+pub async fn delete_semantic_models(
+    semantic_state: State<'_, SemanticState>,
+) -> Result<SemanticModelStatus, String> {
+    let semantic_state = semantic_state.inner().clone();
+    run_blocking(move || semantic_state.delete_models()).await
+}
+
+#[tauri::command]
+pub async fn index_semantic_library(
+    app: tauri::AppHandle,
+    db: State<'_, DbState>,
+    semantic_state: State<'_, SemanticState>,
+    root: String,
+    relative_paths: Vec<String>,
+) -> Result<SemanticIndexResult, String> {
+    let db = db.inner().clone();
+    let semantic_state = semantic_state.inner().clone();
+    run_blocking(move || {
+        index_library_semantics(
+            Path::new(&root),
+            relative_paths,
+            &semantic_state,
+            &db,
+            Some(&app),
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn semantic_search_library(
+    db: State<'_, DbState>,
+    semantic_state: State<'_, SemanticState>,
+    root: String,
+    query: String,
+    limit: Option<usize>,
+) -> Result<Vec<SemanticSearchMatch>, String> {
+    let db = db.inner().clone();
+    let semantic_state = semantic_state.inner().clone();
+    run_blocking(move || {
+        search_library_semantics(
+            Path::new(&root),
+            &query,
+            limit.unwrap_or(200),
+            &semantic_state,
+            &db,
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn semantic_index_count(db: State<'_, DbState>, root: String) -> Result<usize, String> {
+    let db = db.inner().clone();
+    run_blocking(move || library_semantic_index_count(Path::new(&root), &db)).await
 }

@@ -7,8 +7,10 @@ type AppHeaderProps = {
   root: string;
   scanning: boolean;
   externalChanges: number;
+  secondaryOpen?: boolean;
   onChooseFolder: () => void;
   onRefreshLibrary: () => void;
+  onToggleSecondaryDisplay?: () => void;
   onOpenCommandPalette: () => void;
   onOpenSettings: () => void;
 };
@@ -17,8 +19,10 @@ export function AppHeader({
   root,
   scanning,
   externalChanges,
+  secondaryOpen = false,
   onChooseFolder,
   onRefreshLibrary,
+  onToggleSecondaryDisplay,
   onOpenCommandPalette,
   onOpenSettings,
 }: AppHeaderProps) {
@@ -58,6 +62,19 @@ export function AppHeader({
         </button>
       )}
       <div className="header-actions">
+        {root && onToggleSecondaryDisplay && (
+          <button
+            type="button"
+            data-glass-host=""
+            className={secondaryOpen ? "command-trigger active" : "command-trigger"}
+            aria-pressed={secondaryOpen}
+            onClick={onToggleSecondaryDisplay}
+            title={secondaryOpen ? "關閉雙螢幕預覽視窗" : "開啟雙螢幕審片預覽視窗"}
+          >
+            <GlassLayer material="clear" blur={2} tint={0.5} pull optics={GLASS_CONTROL_GROUP_OPTICS} />
+            <span>{secondaryOpen ? "雙螢幕開啟中" : "雙螢幕"}</span>
+          </button>
+        )}
         <button
           type="button"
           data-glass-host=""

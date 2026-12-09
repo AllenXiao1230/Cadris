@@ -6,6 +6,17 @@
 
 ## 2026-12-09
 
+### 任務 17：逐項完成進階跨平台與攝影師工作流升級（手動更新檢查、廣色域 ICC、審片統計報告、雙螢幕預覽與選配離線 CLIP 語意搜尋）
+- **狀態**：已完成
+- **主要變更**：
+  - **確認 `windows-latest` CI（`7466bb8`）全綠**：確認 GitHub Actions `Quality` 全數 5 個 job 通過，其中 `Native build (windows-latest)` 順利編譯 `windows_wic` 並通過 `windows_wic_decodes_jpeg_png_and_exif_orientation`（Rust `36/36`）；另查核 `ort-sys 2.0.0-rc.15` `dist.tsv` 僅提供 Apple Silicon（`aarch64-apple-darwin`）預編譯包，無 Intel Mac 預編譯支援，且 `ort` 上游最新仍為 `2.0.0-rc.15`。
+  - **手動版本更新檢查（零新相依、維持預設完全離線）**：新增 [updater.rs](file:///Users/xuan/Code/Cadris/src-tauri/src/core/updater.rs) 與 `check_app_update` / `open_release_url` IPC；僅於使用者手動點擊「設定 → 版本與更新 → 檢查更新」時以既有 `ureq` + `NativeTls` 查詢 GitHub Releases 並比對 SemVer，並嚴格白名單驗證官方 URL。
+  - **廣色域色彩管理（ICC Profile 端對端保留 + Schema v12）**：新增 [color.rs](file:///Users/xuan/Code/Cadris/src-tauri/src/core/color.rs) 解析 ICC `desc`/`mluc`、JPEG APP2、PNG `iCCP` 與 EXIF ColorSpace，於掃描時寫入 SQLite Schema v12 `library_photos.color_space` 並在 [LoupeView.tsx](file:///Users/xuan/Code/Cadris/src/components/review/LoupeView.tsx) 顯示廣色域標籤；於 [decode.rs](file:///Users/xuan/Code/Cadris/src-tauri/src/core/thumbnails/decode.rs) 完整保留 `decoder.icc_profile()` 並透過 `set_icc_profile` 嵌入輸出 JPEG／PNG 縮圖。
+  - **審片統計與交片報告**：新增 [analytics.ts](file:///Users/xuan/Code/Cadris/src/lib/analytics.ts) 與延遲載入 [AnalyticsReportDialog.tsx](file:///Users/xuan/Code/Cadris/src/components/layout/AnalyticsReportDialog.tsx)，依機身、鏡頭、焦段、光圈、ISO、色彩空間、星等／色標、拍攝日期與 AI 品質分佈即時繪製圖表，支援切換「全圖庫／目前篩選」、一鍵複製 Markdown 及透過 `export_report_file` 匯出 `.md`/`.json`。
+  - **雙螢幕審片模式**：新增 [secondary.rs](file:///Users/xuan/Code/Cadris/src-tauri/src/core/secondary.rs)、[SecondaryLoupeApp.tsx](file:///Users/xuan/Code/Cadris/src/components/review/SecondaryLoupeApp.tsx) 與 `capabilities/default.json` 多視窗權限，支援從標頭或命令面板開啟獨立第二視窗（自動定位至副螢幕、主視窗關閉自動回收、即時同步照片／主題／旗標／色標／EXIF 與 1:1 細節切換）。
+  - **離線語意搜尋（獨立選配 MIT 授權 CLIP ViT-B/32 INT8）**：新增 [semantic.rs](file:///Users/xuan/Code/Cadris/src-tauri/src/core/semantic.rs) 與 [useSemanticSearch.ts](file:///Users/xuan/Code/Cadris/src/hooks/useSemanticSearch.ts)，釘選不可變 Hugging Face commit 與 3 檔完整 BLAKE3 校驗碼（~155 MB，完全獨立於核心 15.8 MB AI 套件），實作純 Rust OpenAI CLIP Byte-Level BPE 分詞器、中英文攝影詞彙擴充與 SQLite Schema v12 `ai_semantic_embeddings` 增量向量快取，並於工具列提供「語意」搜尋切換。
+- **驗證結果**：`cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、Rust `42/42`（含 CoreML 3 模型 + 實機下載 CLIP ViT-B/32 INT8 雙語語意排序 + Display P3 ICC 端對端保留 + SemVer 測試）、主題對比 `56/56`、Vitest `27/27`、`tsc`、`vite build` 與 Playwright Chrome E2E（`CI=1 --workers=2`）`37/37` 全數通過。
+
 ### 任務 16：實作 Windows 原生 WIC 解碼、雙平台 GitHub Release 發行管線、`ort 2.0` GA 查核與 macOS 最新封裝重建
 - **狀態**：已完成
 - **主要變更**：

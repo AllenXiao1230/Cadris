@@ -11,8 +11,17 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-const MANIFEST_SCHEMA_VERSION: u32 = 11;
+const MANIFEST_SCHEMA_VERSION: u32 = 12;
 static BATCH_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Clone, Debug)]
+pub struct CachedSemanticEmbedding {
+    pub relative_path: String,
+    pub size: u64,
+    pub modified_at: u64,
+    pub model_signature: String,
+    pub embedding: Vec<f32>,
+}
 
 #[derive(Clone, Debug)]
 pub struct CachedAssistanceFrame {
@@ -177,6 +186,14 @@ pub fn open_manifest(root: &Path) -> Result<Connection, String> {
                     focus_note TEXT,
                     updated_at INTEGER NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS ai_semantic_embeddings (
+                    relative_path TEXT PRIMARY KEY NOT NULL,
+                    size INTEGER NOT NULL,
+                    modified_at INTEGER NOT NULL,
+                    model_signature TEXT NOT NULL,
+                    embedding BLOB NOT NULL,
+                    updated_at INTEGER NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS library_photos (
                     relative_path TEXT PRIMARY KEY NOT NULL,
                     name TEXT NOT NULL,
@@ -194,6 +211,7 @@ pub fn open_manifest(root: &Path) -> Result<Connection, String> {
                     dimensions TEXT,
                     shooting TEXT,
                     orientation TEXT,
+                    color_space TEXT,
                     fingerprint TEXT,
                     indexed_at INTEGER NOT NULL
                 );
@@ -308,6 +326,9 @@ pub fn open_manifest(root: &Path) -> Result<Connection, String> {
                 "TEXT NOT NULL DEFAULT 'none'",
             )?;
         }
+        if current_version < 12 {
+            add_manifest_column(&connection, "color_space", "TEXT")?;
+        }
         connection
             .execute_batch(&format!("PRAGMA user_version = {MANIFEST_SCHEMA_VERSION};"))
             .map_err(|error| format!("無法升級 Cadris 圖庫資料：{error}"))?;
@@ -414,7 +435,7 @@ pub fn read_indexed_photos(
     let mut statement = connection
         .prepare_cached(
             "SELECT relative_path, name, extension, size, modified_at, camera, lens, captured_at,
-                    exposure, aperture, iso, focal_length, exposure_compensation, dimensions, shooting, orientation, fingerprint
+                    exposure, aperture, iso, focal_length, exposure_compensation, dimensions, shooting, orientation, color_space, fingerprint
              FROM library_photos",
         )
         .map_err(|error| format!("無法讀取既有圖庫索引：{error}"))?;
@@ -438,7 +459,8 @@ pub fn read_indexed_photos(
                     dimensions: row.get(13)?,
                     shooting: row.get(14)?,
                     orientation: row.get(15)?,
-                    fingerprint: row.get(16)?,
+                    color_space: row.get(16)?,
+                    fingerprint: row.get(17)?,
                 },
             ))
         })
@@ -463,6 +485,7 @@ fn photo_matches_index(photo: &Photo, indexed: &IndexedPhoto, fingerprint: &str)
         && photo.dimensions == indexed.dimensions
         && photo.shooting == indexed.shooting
         && photo.orientation == indexed.orientation
+        && photo.color_space == indexed.color_space
         && indexed.fingerprint.as_deref() == Some(fingerprint)
 }
 
@@ -490,15 +513,15 @@ pub fn index_photos(
             .prepare_cached(
                 "INSERT INTO library_photos(
                     relative_path, name, extension, size, modified_at, camera, lens, captured_at, exposure, aperture, iso,
-                    focal_length, exposure_compensation, dimensions, shooting, orientation, fingerprint, indexed_at
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, unixepoch())
+                    focal_length, exposure_compensation, dimensions, shooting, orientation, color_space, fingerprint, indexed_at
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, unixepoch())
                 ON CONFLICT(relative_path) DO UPDATE SET
                     name = excluded.name, extension = excluded.extension, size = excluded.size,
                     modified_at = excluded.modified_at, camera = excluded.camera, lens = excluded.lens,
                     captured_at = excluded.captured_at, exposure = excluded.exposure, aperture = excluded.aperture, iso = excluded.iso,
                     focal_length = excluded.focal_length, exposure_compensation = excluded.exposure_compensation,
                     dimensions = excluded.dimensions, shooting = excluded.shooting,
-                    orientation = excluded.orientation, fingerprint = excluded.fingerprint,
+                    orientation = excluded.orientation, color_space = excluded.color_space, fingerprint = excluded.fingerprint,
                     indexed_at = excluded.indexed_at",
             )
             .map_err(|error| format!("無法準備圖庫索引寫入：{error}"))?;
@@ -518,6 +541,9 @@ pub fn index_photos(
         let mut delete_ai_cache = transaction
             .prepare_cached("DELETE FROM ai_assistance_cache WHERE relative_path = ?1")
             .map_err(|error| format!("無法準備 AI 快取清理：{error}"))?;
+        let mut delete_semantic_cache = transaction
+            .prepare_cached("DELETE FROM ai_semantic_embeddings WHERE relative_path = ?1")
+            .map_err(|error| format!("無法準備語意索引清理：{error}"))?;
         for removed_path in existing
             .keys()
             .filter(|relative_path| !current_paths.contains(relative_path.as_str()))
@@ -534,6 +560,9 @@ pub fn index_photos(
             delete_ai_cache
                 .execute([removed_path])
                 .map_err(|error| format!("無法移除過期 AI 快取：{error}"))?;
+            delete_semantic_cache
+                .execute([removed_path])
+                .map_err(|error| format!("無法移除過期語意索引：{error}"))?;
         }
         for photo in photos {
             let fingerprint = fingerprints
@@ -563,6 +592,7 @@ pub fn index_photos(
                     &photo.dimensions,
                     &photo.shooting,
                     &photo.orientation,
+                    &photo.color_space,
                     fingerprint,
                 ])
                 .map_err(|error| format!("無法寫入圖庫索引：{error}"))?;
@@ -814,6 +844,99 @@ pub fn upsert_ai_assistance_cache(
     transaction
         .commit()
         .map_err(|error| format!("無法完成寫入 AI 分析快取：{error}"))
+}
+
+pub fn read_semantic_embeddings(
+    connection: &Connection,
+) -> Result<HashMap<String, CachedSemanticEmbedding>, String> {
+    let mut statement = connection
+        .prepare_cached(
+            "SELECT relative_path, size, modified_at, model_signature, embedding
+             FROM ai_semantic_embeddings",
+        )
+        .map_err(|error| format!("無法讀取語意向量快取：{error}"))?;
+    let rows = statement
+        .query_map([], |row| {
+            let relative_path: String = row.get(0)?;
+            let blob: Vec<u8> = row.get(4)?;
+            let embedding: Vec<f32> = blob
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|chunk| f32::from_le_bytes(*chunk))
+                .collect();
+            Ok((
+                relative_path.clone(),
+                CachedSemanticEmbedding {
+                    relative_path,
+                    size: row.get::<_, i64>(1)? as u64,
+                    modified_at: row.get::<_, i64>(2)? as u64,
+                    model_signature: row.get(3)?,
+                    embedding,
+                },
+            ))
+        })
+        .map_err(|error| format!("無法讀取語意向量快取：{error}"))?;
+    rows.map(|row| row.map_err(|error| format!("無法讀取語意向量快取：{error}")))
+        .collect()
+}
+
+pub fn upsert_semantic_embeddings(
+    connection: &mut Connection,
+    entries: &[CachedSemanticEmbedding],
+) -> Result<(), String> {
+    if entries.is_empty() {
+        return Ok(());
+    }
+    let transaction = connection
+        .transaction()
+        .map_err(|error| format!("無法開始寫入語意向量快取：{error}"))?;
+    {
+        let mut stmt = transaction
+            .prepare_cached(
+                "INSERT INTO ai_semantic_embeddings(
+                    relative_path, size, modified_at, model_signature, embedding, updated_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, unixepoch())
+                 ON CONFLICT(relative_path) DO UPDATE SET
+                    size = excluded.size,
+                    modified_at = excluded.modified_at,
+                    model_signature = excluded.model_signature,
+                    embedding = excluded.embedding,
+                    updated_at = unixepoch()",
+            )
+            .map_err(|error| format!("無法準備語意向量快取寫入：{error}"))?;
+        for entry in entries {
+            let mut blob = Vec::with_capacity(entry.embedding.len() * 4);
+            for value in &entry.embedding {
+                blob.extend_from_slice(&value.to_le_bytes());
+            }
+            stmt.execute(params![
+                &entry.relative_path,
+                entry.size as i64,
+                entry.modified_at as i64,
+                &entry.model_signature,
+                blob,
+            ])
+            .map_err(|error| format!("無法儲存語意向量快取：{error}"))?;
+        }
+    }
+    transaction
+        .commit()
+        .map_err(|error| format!("無法完成寫入語意向量快取：{error}"))
+}
+
+pub fn count_semantic_embeddings(
+    connection: &Connection,
+    model_signature: &str,
+) -> Result<usize, String> {
+    connection
+        .query_row(
+            "SELECT COUNT(*) FROM ai_semantic_embeddings WHERE model_signature = ?1",
+            [model_signature],
+            |row| row.get::<_, i64>(0),
+        )
+        .map(|count| count.max(0) as usize)
+        .map_err(|error| format!("無法查詢語意索引數量：{error}"))
 }
 
 pub fn configured_cache_limit_mb(connection: &Connection) -> u64 {

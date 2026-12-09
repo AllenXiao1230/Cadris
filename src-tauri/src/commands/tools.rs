@@ -9,14 +9,19 @@ use crate::{
         },
         paths::{cache_directory, library_photo_path},
         protocol::{clear_preview_sources, evict_preview_paths, PreviewState},
+        secondary::{
+            close_secondary_window, is_secondary_window_open, open_secondary_window,
+            sync_secondary_window, SecondaryDisplayManager,
+        },
         sync::{flush_native_sync_queue_detached, read_native_sync_status},
         thumbnails::{
             cache_status_from_disk, prune_thumbnail_cache_to_limit, scan_cache_directory,
         },
+        updater::{check_latest_release, validate_release_url},
     },
     models::{
-        CacheStatus, CopyPicksRequest, CopyPicksResult, ExportRequest, ImportDecisionsResult,
-        NativeSyncStatus, XmpSyncResult,
+        AppUpdateInfo, CacheStatus, CopyPicksRequest, CopyPicksResult, ExportRequest,
+        ImportDecisionsResult, NativeSyncStatus, SecondaryDisplayState, XmpSyncResult,
     },
 };
 use std::{
@@ -323,4 +328,99 @@ pub async fn clear_thumbnail_cache(
         })
     })
     .await
+}
+
+#[tauri::command]
+pub async fn export_report_file(destination: String, content: String) -> Result<(), String> {
+    run_blocking(move || {
+        let dest = PathBuf::from(destination.trim());
+        let ext = dest
+            .extension()
+            .and_then(|value| value.to_str())
+            .map(|value| value.to_ascii_lowercase());
+        if !matches!(ext.as_deref(), Some("md" | "json" | "txt")) {
+            return Err("報告檔案僅支援 .md、.json 或 .txt 格式".into());
+        }
+        if let Some(parent) = dest.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent)
+                    .map_err(|error| format!("無法建立報告資料夾：{error}"))?;
+            }
+        }
+        fs::write(&dest, content.as_bytes()).map_err(|error| format!("無法寫入審片報告：{error}"))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn check_app_update() -> Result<AppUpdateInfo, String> {
+    run_blocking(check_latest_release).await
+}
+
+#[tauri::command]
+pub async fn open_release_url(url: String) -> Result<(), String> {
+    run_blocking(move || {
+        let safe_url = validate_release_url(&url)?.to_string();
+        #[cfg(target_os = "macos")]
+        {
+            Command::new("/usr/bin/open")
+                .arg(&safe_url)
+                .spawn()
+                .map_err(|error| format!("無法開啟發行頁面：{error}"))?;
+            Ok(())
+        }
+        #[cfg(target_os = "windows")]
+        {
+            Command::new("cmd")
+                .args(["/C", "start", ""])
+                .arg(&safe_url)
+                .spawn()
+                .map_err(|error| format!("無法開啟發行頁面：{error}"))?;
+            Ok(())
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        {
+            Command::new("xdg-open")
+                .arg(&safe_url)
+                .spawn()
+                .map_err(|error| format!("無法開啟發行頁面：{error}"))?;
+            Ok(())
+        }
+    })
+    .await
+}
+
+#[tauri::command]
+pub fn open_secondary_display(
+    app: AppHandle,
+    secondary: State<'_, SecondaryDisplayManager>,
+    initial_state: Option<SecondaryDisplayState>,
+) -> Result<bool, String> {
+    open_secondary_window(&app, secondary.inner(), initial_state)
+}
+
+#[tauri::command]
+pub fn close_secondary_display(app: AppHandle) -> Result<(), String> {
+    close_secondary_window(&app)
+}
+
+#[tauri::command]
+pub fn sync_secondary_display(
+    app: AppHandle,
+    secondary: State<'_, SecondaryDisplayManager>,
+    state: SecondaryDisplayState,
+) -> Result<bool, String> {
+    sync_secondary_window(&app, secondary.inner(), state)
+}
+
+#[tauri::command]
+pub fn secondary_display_state(
+    secondary: State<'_, SecondaryDisplayManager>,
+) -> Option<SecondaryDisplayState> {
+    secondary.inner().get_state()
+}
+
+#[tauri::command]
+pub fn secondary_display_open(app: AppHandle) -> bool {
+    is_secondary_window_open(&app)
 }

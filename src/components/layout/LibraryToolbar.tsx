@@ -13,11 +13,16 @@ type LibraryToolbarProps = {
   burstGroupCount: number;
   collapseBursts: boolean;
   search: string;
+  semanticMode?: boolean;
+  semanticReady?: boolean;
+  searchingSemantic?: boolean;
   sortBy: SortOption;
   onFilterChange: (filter: "all" | Decision) => void;
   onToggleAdvancedFilters: () => void;
   onToggleCollapseBursts: () => void;
   onSearchChange: (search: string) => void;
+  onToggleSemanticMode?: () => void;
+  onOpenAnalytics?: () => void;
   onSortChange: (sortBy: SortOption) => void;
 };
 
@@ -29,11 +34,16 @@ export function LibraryToolbar({
   burstGroupCount,
   collapseBursts,
   search,
+  semanticMode = false,
+  semanticReady = false,
+  searchingSemantic = false,
   sortBy,
   onFilterChange,
   onToggleAdvancedFilters,
   onToggleCollapseBursts,
   onSearchChange,
+  onToggleSemanticMode,
+  onOpenAnalytics,
   onSortChange,
 }: LibraryToolbarProps) {
   return (
@@ -100,8 +110,44 @@ export function LibraryToolbar({
         </output>
       )}
       <div className="library-tools-end">
-        <label className="sr-only" htmlFor="photo-search">搜尋</label>
-        <input id="photo-search" value={search} onChange={(event) => onSearchChange(event.target.value)} placeholder="搜尋" />
+        {onOpenAnalytics && (
+          <button
+            type="button"
+            data-glass-host=""
+            className="toolbar-action-button"
+            onClick={onOpenAnalytics}
+            title="檢視審片統計與交片報告"
+          >
+            <GlassLayer material="clear" blur={2} tint={0.5} pull optics={GLASS_CONTROL_GROUP_OPTICS} />
+            <span>統計報告</span>
+          </button>
+        )}
+        {onToggleSemanticMode && (
+          <button
+            type="button"
+            data-glass-host=""
+            className={semanticMode ? "toolbar-action-button active" : "toolbar-action-button"}
+            aria-pressed={semanticMode}
+            onClick={onToggleSemanticMode}
+            title={
+              semanticReady
+                ? "切換離線 CLIP 語意搜尋模式（支援中英文描述）"
+                : "前往設定下載選配離線語意搜尋模型（CLIP）"
+            }
+          >
+            <GlassLayer material="clear" blur={2} tint={0.5} pull optics={GLASS_CONTROL_GROUP_OPTICS} />
+            <span>{searchingSemantic ? "語意中…" : "語意"}</span>
+          </button>
+        )}
+        <label className="sr-only" htmlFor="photo-search">
+          {semanticMode ? "語意搜尋" : "搜尋"}
+        </label>
+        <input
+          id="photo-search"
+          value={search}
+          onChange={(event) => onSearchChange(event.target.value)}
+          placeholder={semanticMode ? "語意搜尋（例：夕陽、微笑人像、sunset）" : "搜尋"}
+        />
         <label className="sort-control">
           <span className="sr-only">排序</span>
           <select value={sortBy} onChange={(event) => onSortChange(event.target.value as SortOption)}>

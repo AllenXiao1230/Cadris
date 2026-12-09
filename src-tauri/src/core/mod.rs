@@ -1,11 +1,15 @@
 pub mod ai;
 pub mod assistance;
+pub mod color;
 pub mod copy_picks;
 pub mod db;
 pub mod export;
 pub mod paths;
 pub mod protocol;
 pub mod scan;
+pub mod secondary;
+pub mod semantic;
 pub mod sync;
 pub mod thumbnails;
+pub mod updater;
 pub mod watcher;

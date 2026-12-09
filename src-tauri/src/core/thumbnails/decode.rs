@@ -100,13 +100,19 @@ fn write_preview_image(
     temporary_path: &Path,
     variant: ThumbnailVariant,
     profile: &str,
+    icc_profile: Option<&[u8]>,
 ) -> Result<bool, String> {
     let thumbnail = resize_for_thumbnail(decoded, variant, profile)?;
     let file =
         fs::File::create(temporary_path).map_err(|error| format!("無法建立縮圖：{error}"))?;
     match variant {
         ThumbnailVariant::Original => {
-            PngEncoder::new_with_quality(file, CompressionType::Fast, FilterType::Sub)
+            let mut encoder =
+                PngEncoder::new_with_quality(file, CompressionType::Fast, FilterType::Sub);
+            if let Some(icc) = icc_profile.filter(|bytes| !bytes.is_empty()) {
+                let _ = encoder.set_icc_profile(icc.to_vec());
+            }
+            encoder
                 .write_image(
                     thumbnail.as_bytes(),
                     thumbnail.width(),
@@ -116,7 +122,14 @@ fn write_preview_image(
                 .map_err(|error| format!("無法寫入原始尺寸預覽：{error}"))?
         }
         ThumbnailVariant::Grid | ThumbnailVariant::Detail => {
-            image::codecs::jpeg::JpegEncoder::new_with_quality(file, variant.jpeg_quality(profile))
+            let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(
+                file,
+                variant.jpeg_quality(profile),
+            );
+            if let Some(icc) = icc_profile.filter(|bytes| !bytes.is_empty()) {
+                let _ = encoder.set_icc_profile(icc.to_vec());
+            }
+            encoder
                 .encode_image(&thumbnail)
                 .map_err(|error| format!("無法寫入縮圖：{error}"))?
         }
@@ -151,6 +164,7 @@ fn create_embedded_raw_thumbnail(
     let Ok(mut decoder) = reader.into_decoder() else {
         return Ok(false);
     };
+    let icc_profile = decoder.icc_profile().ok().flatten();
     let orientation = match decoder
         .orientation()
         .unwrap_or(image::metadata::Orientation::NoTransforms)
@@ -163,7 +177,13 @@ fn create_embedded_raw_thumbnail(
         return Ok(false);
     };
     decoded.apply_orientation(orientation);
-    write_preview_image(decoded, temporary_path, variant, profile)
+    write_preview_image(
+        decoded,
+        temporary_path,
+        variant,
+        profile,
+        icc_profile.as_deref(),
+    )
 }
 
 fn create_rust_thumbnail(
@@ -181,6 +201,7 @@ fn create_rust_thumbnail(
     let Ok(mut decoder) = reader.into_decoder() else {
         return Ok(false);
     };
+    let icc_profile = decoder.icc_profile().ok().flatten();
     let orientation = decoder
         .orientation()
         .unwrap_or(image::metadata::Orientation::NoTransforms);
@@ -188,7 +209,13 @@ fn create_rust_thumbnail(
         return Ok(false);
     };
     decoded.apply_orientation(orientation);
-    write_preview_image(decoded, temporary_path, variant, profile)
+    write_preview_image(
+        decoded,
+        temporary_path,
+        variant,
+        profile,
+        icc_profile.as_deref(),
+    )
 }
 
 /// Native macOS ImageIO decoder/encoder via C FFI (zero subprocess overhead for HEIC/RAW/AVIF).
@@ -774,7 +801,14 @@ mod windows_wic {
         let Some(decoded) = decode_wic_image(photo_path, variant, profile) else {
             return Ok(false);
         };
-        write_preview_image(decoded, temporary_path, variant, profile)
+        let icc_profile = crate::core::color::extract_file_icc_profile(photo_path);
+        write_preview_image(
+            decoded,
+            temporary_path,
+            variant,
+            profile,
+            icc_profile.as_deref(),
+        )
     }
 }
 

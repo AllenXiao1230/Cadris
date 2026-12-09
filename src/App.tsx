@@ -11,7 +11,7 @@ import {
 } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { open } from "@tauri-apps/plugin-dialog";
+import { open, save } from "@tauri-apps/plugin-dialog";
 import { AdvancedFilters } from "./components/gallery/AdvancedFilters";
 import { GalleryView } from "./components/gallery/GalleryView";
 import { AiAnalysisBar } from "./components/layout/AiAnalysisBar";
@@ -33,6 +33,7 @@ import { useDeliveryTools } from "./hooks/useDeliveryTools";
 import { usePhotoKeyboard } from "./hooks/usePhotoKeyboard";
 import { usePreferences } from "./hooks/usePreferences";
 import { useReviewActions } from "./hooks/useReviewActions";
+import { useSemanticSearch } from "./hooks/useSemanticSearch";
 import { useViewportPanZoom } from "./hooks/useViewportPanZoom";
 import { emptyAdvancedFilter, GRID_GAP, GRID_PADDING, shortcutGroups } from "./lib/constants";
 import {
@@ -58,6 +59,7 @@ import { tauriApi } from "./lib/tauriApi";
 import { clearThumbnailCache, preloadThumbnail } from "./lib/thumbnailCache";
 import type {
   AdvancedFilter,
+  AppUpdateInfo,
   BurstInfo,
   CacheStatus,
   Decision,
@@ -97,6 +99,11 @@ const AiBatchApplyDialog = lazy(() =>
 const CopyPicksDialog = lazy(() =>
   import("./components/layout/CopyPicksDialog").then((module) => ({
     default: module.CopyPicksDialog,
+  })),
+);
+const AnalyticsReportDialog = lazy(() =>
+  import("./components/layout/AnalyticsReportDialog").then((module) => ({
+    default: module.AnalyticsReportDialog,
   })),
 );
 
@@ -202,6 +209,11 @@ export default function App() {
   const [showFocusPeaking, setShowFocusPeaking] = useState(false);
   const [activeFaceIndex, setActiveFaceIndex] = useState(-1);
   const [aiBatchDialogOpen, setAiBatchDialogOpen] = useState(false);
+  const [analyticsOpen, setAnalyticsOpen] = useState(false);
+  const [secondaryOpen, setSecondaryOpen] = useState(false);
+  const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateError, setUpdateError] = useState<string | null>(null);
   const [resumeOffer, setResumeOffer] = useState<{
     photoName: string;
     relativePath: string;
@@ -224,6 +236,34 @@ export default function App() {
   const sessionSeqRef = useRef(0);
   const preferredActivePathRef = useRef<string | null>(null);
   const followActiveRef = useRef(false);
+
+  const notify = useCallback((message: string, undo = false) => {
+    setToast({ message, undo });
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setToast(null), undo ? 8000 : 3000);
+  }, []);
+
+  const {
+    semanticModelStatus,
+    semanticDownloadProgress,
+    downloadingSemantic,
+    semanticError,
+    semanticIndexProgress,
+    indexingSemantic,
+    semanticIndexedCount,
+    semanticMode,
+    setSemanticMode,
+    semanticMatches,
+    searchingSemantic,
+    downloadSemanticModels,
+    deleteSemanticModels,
+    indexSemanticLibrary,
+  } = useSemanticSearch({
+    root,
+    photos,
+    search,
+    notify,
+  });
 
   const {
     assistance,
@@ -253,6 +293,10 @@ export default function App() {
     return next;
   }, [photos]);
   const searchPaths = useMemo(() => new Set(searchResults ?? []), [searchResults]);
+  const semanticScoreByPath = useMemo(
+    () => new Map((semanticMatches ?? []).map((item) => [item.relativePath, item.score])),
+    [semanticMatches],
+  );
   const selectedPaths = useMemo(() => new Set(selection), [selection]);
   const photoByPath = useMemo(() => new Map(photos.map((photo) => [photo.relativePath, photo])), [photos]);
   const photoIndexByPath = useMemo(() => new Map(photos.map((photo, index) => [photo.relativePath, index])), [photos]);
@@ -302,12 +346,18 @@ export default function App() {
       if (advancedFilter.preview === "failed" && !failedPreviewPaths.has(photo.relativePath)) return false;
       if (advancedFilter.preview === "ready" && failedPreviewPaths.has(photo.relativePath)) return false;
       if (!term) return true;
+      if (semanticMode && semanticMatches) return semanticScoreByPath.has(photo.relativePath);
       if (searchResults) return searchPaths.has(photo.relativePath);
       return [photo.name, photo.camera, photo.lens]
         .filter((value): value is string => Boolean(value))
         .some((value) => value.toLocaleLowerCase().includes(term));
     });
     return matches.sort((left, right) => {
+      if (semanticMode && term && semanticMatches) {
+        const rightSem = semanticScoreByPath.get(right.relativePath) ?? -1;
+        const leftSem = semanticScoreByPath.get(left.relativePath) ?? -1;
+        if (rightSem !== leftSem) return rightSem - leftSem;
+      }
       if (sortBy === "name-desc") return comparePhotoNamesNumeric(right.name, left.name);
       if (sortBy === "captured-newest") {
         return (capturedAtMsByPath.get(right.relativePath) ?? 0) - (capturedAtMsByPath.get(left.relativePath) ?? 0)
@@ -325,7 +375,7 @@ export default function App() {
       }
       return comparePhotoNamesNumeric(left.name, right.name);
     });
-  }, [photos, filter, search, searchPaths, searchResults, sortBy, advancedFilter, assistanceByPath, failedPreviewPaths, capturedAtMsByPath]);
+  }, [photos, filter, search, searchPaths, searchResults, semanticMode, semanticMatches, semanticScoreByPath, sortBy, advancedFilter, assistanceByPath, failedPreviewPaths, capturedAtMsByPath]);
 
   const preLibraryItems = useMemo(() => buildLibraryItems(visible), [visible]);
   const preBurstGroups = useMemo(() => buildBurstGroups(preLibraryItems, burstGapMs), [preLibraryItems, burstGapMs]);
@@ -434,12 +484,6 @@ export default function App() {
   useEffect(() => {
     if (reviewed < stats.all && reviewCompleteDismissed) setReviewCompleteDismissed(false);
   }, [reviewed, stats.all, reviewCompleteDismissed]);
-
-  const notify = useCallback((message: string, undo = false) => {
-    setToast({ message, undo });
-    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = window.setTimeout(() => setToast(null), undo ? 8000 : 3000);
-  }, []);
 
   const closeSettings = useCallback(() => {
     setEditingShortcut(null);
@@ -755,7 +799,7 @@ export default function App() {
 
   useEffect(() => {
     const query = search.trim();
-    if (!root || !query) {
+    if (!root || !query || semanticMode) {
       setSearchResults(null);
       return;
     }
@@ -770,7 +814,7 @@ export default function App() {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [root, search]);
+  }, [root, search, semanticMode]);
 
   useEffect(() => {
     if (!root) return;
@@ -1294,6 +1338,143 @@ export default function App() {
     followActiveRef.current = false;
   }, [active, activeGalleryRow, cardHeight, columnCount, galleryRows, gridMode, libraryItems.length, rowStride, view]);
 
+  const toggleSemanticMode = useCallback(() => {
+    if (!semanticModelStatus?.allInstalled) {
+      openSettings();
+      notify("請先於「設定 → 離線語意搜尋」下載選配 CLIP 模型");
+      return;
+    }
+    if (!semanticMode && semanticIndexedCount === 0 && photos.length > 0) {
+      notify("尚未建立圖庫語意索引，請先點擊設定頁「建立圖庫語意索引」");
+    }
+    setSemanticMode((on) => !on);
+  }, [semanticModelStatus?.allInstalled, semanticMode, semanticIndexedCount, photos.length, openSettings, notify, setSemanticMode]);
+
+  const buildSecondaryPayload = useCallback(
+    async (photo: Photo | undefined) => {
+      let previewUrl: string | null = null;
+      if (root && photo) {
+        try {
+          previewUrl = await tauriApi.thumbnailFor({
+            root,
+            relativePath: photo.relativePath,
+            variant: "original",
+            profile: previewProfile,
+            cacheOnly: false,
+          });
+        } catch {
+          previewUrl = null;
+        }
+      }
+      return {
+        theme,
+        root: root || null,
+        relativePath: photo?.relativePath ?? null,
+        name: photo?.name ?? null,
+        previewUrl,
+        decision: photo?.decision ?? ("unreviewed" as Decision),
+        rating: photo?.rating ?? 0,
+        colorLabel: photo?.colorLabel ?? ("none" as const),
+        note: photo?.note ?? "",
+        camera: photo?.camera ?? null,
+        lens: photo?.lens ?? null,
+        exposure: photo?.exposure ?? null,
+        colorSpace: photo?.colorSpace ?? null,
+        capturedAt: photo?.capturedAt ?? null,
+        dimensions: photo?.dimensions ?? null,
+        zoomMode: "fit" as const,
+      };
+    },
+    [root, previewProfile, theme],
+  );
+
+  const toggleSecondaryDisplay = useCallback(async () => {
+    try {
+      if (secondaryOpen) {
+        await tauriApi.closeSecondaryDisplay();
+        setSecondaryOpen(false);
+        notify("已關閉雙螢幕審片預覽視窗");
+      } else {
+        const initial = await buildSecondaryPayload(current);
+        await tauriApi.openSecondaryDisplay(initial);
+        setSecondaryOpen(true);
+        notify("已開啟雙螢幕審片預覽視窗");
+      }
+    } catch (error) {
+      notify(String(error));
+    }
+  }, [secondaryOpen, buildSecondaryPayload, current, notify]);
+
+  useEffect(() => {
+    if (!secondaryOpen) return;
+    let cancelled = false;
+    void buildSecondaryPayload(current)
+      .then((payload) => {
+        if (cancelled) return;
+        return tauriApi.syncSecondaryDisplay(payload).then((stillOpen) => {
+          if (!cancelled && !stillOpen) setSecondaryOpen(false);
+        });
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [secondaryOpen, current, theme, buildSecondaryPayload]);
+
+  const checkForUpdates = useCallback(async () => {
+    if (checkingUpdate) return;
+    setCheckingUpdate(true);
+    setUpdateError(null);
+    try {
+      const info = await tauriApi.checkAppUpdate();
+      setUpdateInfo(info);
+      notify(info.message);
+    } catch (error) {
+      const message = String(error);
+      setUpdateError(message);
+      notify(message);
+    } finally {
+      setCheckingUpdate(false);
+    }
+  }, [checkingUpdate, notify]);
+
+  const openReleasePage = useCallback(
+    async (url: string) => {
+      try {
+        await tauriApi.openReleaseUrl(url);
+      } catch (error) {
+        notify(String(error));
+      }
+    },
+    [notify],
+  );
+
+  const exportAnalyticsReport = useCallback(
+    async (format: "md" | "json", content: string) => {
+      const folderName = root
+        ? root.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || "cadris"
+        : "cadris";
+      try {
+        const destination = await save({
+          defaultPath: `${folderName}-report.${format}`,
+          filters: [
+            {
+              name: format === "md" ? "Markdown 報告" : "JSON 統計資料",
+              extensions: [format],
+            },
+          ],
+          title: "匯出審片統計與交片報告",
+        });
+        if (!destination) return;
+        await tauriApi.exportReportFile(destination, content);
+        notify(`已匯出審片報告（.${format}）`);
+      } catch (error) {
+        notify(`無法匯出報告：${String(error)}`);
+      }
+    },
+    [root, notify],
+  );
+
   const commandPaletteItems = useCommandPaletteItems({
     root,
     scanning,
@@ -1336,6 +1517,14 @@ export default function App() {
     exportLibrary,
     applySmartCollection,
     notify,
+    openAnalyticsReport: () => setAnalyticsOpen(true),
+    secondaryOpen,
+    toggleSecondaryDisplay: () => void toggleSecondaryDisplay(),
+    semanticMode,
+    semanticReady: Boolean(semanticModelStatus?.allInstalled),
+    toggleSemanticMode,
+    indexSemanticLibrary,
+    checkForUpdates,
   });
 
   usePhotoKeyboard({
@@ -1346,7 +1535,7 @@ export default function App() {
     setShortcutStatus,
     settings,
     onCloseSettings: closeSettings,
-    commandPaletteOpen: commandPaletteOpen || aiBatchDialogOpen || copyPicksOpen,
+    commandPaletteOpen: commandPaletteOpen || aiBatchDialogOpen || copyPicksOpen || analyticsOpen,
     onToggleCommandPalette: () => setCommandPaletteOpen((openState) => !openState),
     onToggleFilmstrip: toggleFilmstrip,
     onToggleClipping: () => setShowClipping((on) => {
@@ -1391,8 +1580,10 @@ export default function App() {
         root={root}
         scanning={scanning}
         externalChanges={externalChanges}
+        secondaryOpen={secondaryOpen}
         onChooseFolder={() => void choose()}
         onRefreshLibrary={() => void scan(root)}
+        onToggleSecondaryDisplay={() => void toggleSecondaryDisplay()}
         onOpenCommandPalette={() => setCommandPaletteOpen(true)}
         onOpenSettings={openSettings}
       />
@@ -1409,11 +1600,16 @@ export default function App() {
             burstGroupCount={burstGroups.length}
             collapseBursts={collapseBursts}
             search={search}
+            semanticMode={semanticMode}
+            semanticReady={Boolean(semanticModelStatus?.allInstalled)}
+            searchingSemantic={searchingSemantic}
             sortBy={sortBy}
             onFilterChange={setFilter}
             onToggleAdvancedFilters={() => setShowAdvancedFilters((shown) => !shown)}
             onToggleCollapseBursts={toggleCollapseBursts}
             onSearchChange={setSearch}
+            onToggleSemanticMode={toggleSemanticMode}
+            onOpenAnalytics={() => setAnalyticsOpen(true)}
             onSortChange={setSortBy}
           />
 
@@ -1522,6 +1718,22 @@ export default function App() {
             onSyncInplaceXmp={() => void syncInplaceXmp()}
             onImportDecisions={(source) => void importExternalDecisions(source)}
             onExport={(format) => void exportLibrary(format)}
+            semanticModelStatus={semanticModelStatus}
+            semanticDownloadProgress={semanticDownloadProgress}
+            downloadingSemantic={downloadingSemantic}
+            semanticError={semanticError}
+            semanticIndexProgress={semanticIndexProgress}
+            indexingSemantic={indexingSemantic}
+            semanticIndexedCount={semanticIndexedCount}
+            totalPhotosCount={photos.length}
+            onDownloadSemanticModels={() => void downloadSemanticModels()}
+            onDeleteSemanticModels={() => void deleteSemanticModels()}
+            onIndexSemanticLibrary={() => void indexSemanticLibrary()}
+            updateInfo={updateInfo}
+            checkingUpdate={checkingUpdate}
+            updateError={updateError}
+            onCheckUpdate={() => void checkForUpdates()}
+            onOpenReleasePage={(url) => void openReleasePage(url)}
           />
         </Suspense>
       ) : !photos.length ? (
@@ -1717,6 +1929,21 @@ export default function App() {
             lastResult={copyPicksResult}
             onStartCopy={(params) => void startCopyPicks(params)}
             onClose={() => setCopyPicksOpen(false)}
+          />
+        </Suspense>
+      )}
+
+      {analyticsOpen && (
+        <Suspense fallback={null}>
+          <AnalyticsReportDialog
+            open={analyticsOpen}
+            libraryName={root ? root.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || root : "Cadris"}
+            allPhotos={photos}
+            visiblePhotos={visible}
+            assistanceByPath={assistance}
+            onClose={() => setAnalyticsOpen(false)}
+            onExportReport={exportAnalyticsReport}
+            onNotify={notify}
           />
         </Suspense>
       )}

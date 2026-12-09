@@ -88,6 +88,7 @@ pub struct Photo {
     pub dimensions: Option<String>,
     pub shooting: Option<String>,
     pub orientation: Option<String>,
+    pub color_space: Option<String>,
     pub decision: String,
     pub rating: u8,
     pub color_label: String,
@@ -383,6 +384,7 @@ pub struct IndexedPhoto {
     pub dimensions: Option<String>,
     pub shooting: Option<String>,
     pub orientation: Option<String>,
+    pub color_space: Option<String>,
     pub fingerprint: Option<String>,
 }
 
@@ -407,4 +409,72 @@ pub struct PhotoExif {
     pub dimensions: Option<String>,
     pub shooting: Option<String>,
     pub orientation: Option<String>,
+    pub color_space: Option<String>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppUpdateInfo {
+    pub current_version: String,
+    pub latest_version: Option<String>,
+    pub has_update: bool,
+    pub release_url: String,
+    pub release_notes: Option<String>,
+    pub published_at: Option<String>,
+    pub message: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SecondaryDisplayState {
+    pub theme: String,
+    pub root: Option<String>,
+    pub relative_path: Option<String>,
+    pub name: Option<String>,
+    pub preview_url: Option<String>,
+    pub decision: String,
+    pub rating: u8,
+    pub color_label: String,
+    pub note: String,
+    pub camera: Option<String>,
+    pub lens: Option<String>,
+    pub exposure: Option<String>,
+    pub color_space: Option<String>,
+    pub captured_at: Option<String>,
+    pub dimensions: Option<String>,
+    pub zoom_mode: String,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SemanticModelStatus {
+    pub models_dir: String,
+    pub all_installed: bool,
+    pub models: Vec<AiModelInfo>,
+    pub total_size_bytes: u64,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SemanticIndexProgress {
+    pub root: String,
+    pub processed: usize,
+    pub total: usize,
+    pub indexed: usize,
+    pub done: bool,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SemanticIndexResult {
+    pub total_photos: usize,
+    pub indexed_count: usize,
+    pub newly_computed: usize,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SemanticSearchMatch {
+    pub relative_path: String,
+    pub score: f32,
 }

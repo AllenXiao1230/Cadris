@@ -4,9 +4,9 @@ test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => {
     const root = "/library";
     const photos = [
-      { path: `${root}/one.JPG`, relativePath: "one.JPG", name: "one.JPG", extension: "JPG", size: 1000, modifiedAt: 1, decision: "unreviewed", rating: 5 },
-      { path: `${root}/two.RAF`, relativePath: "two.RAF", name: "two.RAF", extension: "RAF", size: 1000, modifiedAt: 1, decision: "unreviewed", rating: 0 },
-      { path: `${root}/three.JPG`, relativePath: "three.JPG", name: "three.JPG", extension: "JPG", size: 1000, modifiedAt: 1, decision: "unreviewed", rating: 0 },
+      { path: `${root}/one.JPG`, relativePath: "one.JPG", name: "one.JPG", extension: "JPG", size: 1000, modifiedAt: 1, camera: "FUJIFILM X-T5", lens: "XF 35mm F1.4", colorSpace: "Display P3", decision: "unreviewed", rating: 5 },
+      { path: `${root}/two.RAF`, relativePath: "two.RAF", name: "two.RAF", extension: "RAF", size: 1000, modifiedAt: 1, camera: "FUJIFILM X-T5", lens: "XF 35mm F1.4", decision: "unreviewed", rating: 0 },
+      { path: `${root}/three.JPG`, relativePath: "three.JPG", name: "three.JPG", extension: "JPG", size: 1000, modifiedAt: 1, camera: "Sony A7IV", lens: "FE 85mm F1.8", colorSpace: "Adobe RGB", decision: "unreviewed", rating: 0 },
     ];
     let callbackId = 0;
     const callbacks = new Map<number, (event: { event: string; payload: unknown }) => void>();
@@ -44,6 +44,17 @@ test.beforeEach(async ({ page }) => {
     testHost.__TAURI_INTERNALS__ = {
       invoke: async (command, args) => {
         if (command === "plugin:dialog|open") return root;
+        if (command === "plugin:dialog|save") return `${root}/report.md`;
+        if (command === "semantic_model_status") return { modelsDir: "/models/semantic", allInstalled: true, totalSizeBytes: 154943787, models: [{ id: "clip-vision-int8", name: "CLIP ViT-B/32 視覺編碼器（INT8）", description: "視覺向量", sizeBytes: 88648877, installed: true }] };
+        if (command === "semantic_index_count") return 3;
+        if (command === "index_semantic_library") return { totalPhotos: 3, indexedCount: 3, newlyComputed: 0 };
+        if (command === "semantic_search_library") return [{ relativePath: "three.JPG", score: 0.34 }, { relativePath: "one.JPG", score: 0.25 }];
+        if (command === "check_app_update") return { currentVersion: "0.4.0", latestVersion: "1.0.0", hasUpdate: true, releaseUrl: "https://github.com/AllenXiao1230/Cadris/releases/tag/v1.0.0", releaseNotes: "Windows WIC + Dual Monitor + CLIP", publishedAt: "2026-12-09T00:00:00Z", message: "發現新版本 v1.0.0（目前為 v0.4.0）" };
+        if (command === "open_release_url" || command === "export_report_file") return undefined;
+        if (command === "open_secondary_display" || command === "sync_secondary_display") return true;
+        if (command === "close_secondary_display") return undefined;
+        if (command === "secondary_display_state") return null;
+        if (command === "secondary_display_open") return false;
         if (command === "scan_library") {
           if (state.scanDelay) {
             testHost.__CADRIS_TEST__.emit("cadris://scan-progress", { root: args?.root ?? root, phase: "解析新增與變動照片", processed: 1, total: photos.length, photos: [] });
@@ -586,4 +597,73 @@ test("fits tall full-size photos inside loupe stage and resets to whole photo vi
   await expect(fitButton).toBeVisible();
   await fitButton.click();
   await expect(page.locator(".stage")).not.toHaveClass(/zoomed/);
+});
+
+test("displays wide-gamut color space in loupe and opens analytics report dialog", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "開啟照片資料夾" }).click();
+  await page.keyboard.press("z");
+  await page.getByRole("option", { name: /one\.JPG/ }).dblclick();
+  await expect(page.locator(".color-space-badge")).toHaveText("Display P3");
+  await page.keyboard.press("g");
+  await page.getByRole("button", { name: "統計報告" }).click();
+  const dialog = page.getByRole("dialog", { name: "審片統計與交片報告" });
+  await expect(dialog).toBeVisible();
+  await expect(dialog).toContainText("FUJIFILM X-T5");
+  await expect(dialog).toContainText("Display P3");
+  await dialog.getByRole("button", { name: "匯出 .md" }).click();
+  await expect(page.locator(".shortcut-toast")).toContainText("已匯出審片報告（.md）");
+  await dialog.getByRole("button", { name: "關閉", exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+});
+
+test("runs offline semantic search ranking and manual update check in settings", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "開啟照片資料夾" }).click();
+  const semanticToggle = page.getByRole("button", { name: "語意" });
+  await semanticToggle.click();
+  await expect(semanticToggle).toHaveAttribute("aria-pressed", "true");
+  const searchInput = page.locator("#photo-search");
+  await searchInput.fill("夕陽");
+  const options = page.getByRole("listbox", { name: "照片選取清單" }).getByRole("option");
+  await expect(options).toHaveCount(2);
+  await expect(options.nth(0)).toHaveAttribute("aria-label", /three\.JPG/);
+  await page.getByRole("button", { name: "設定" }).click();
+  await page.getByRole("button", { name: "檢查更新" }).click();
+  await expect(page.getByText("發現新版本 v1.0.0（目前為 v0.4.0）").first()).toBeVisible();
+  await expect(page.getByRole("button", { name: "前往下載 v1.0.0" })).toBeVisible();
+});
+
+test("renders secondary dual-monitor preview window and toggles 1:1 mode", async ({ page }) => {
+  await page.goto("/?window=secondary");
+  await expect(page.getByRole("heading", { name: "Cadris 雙螢幕預覽" })).toBeVisible();
+  await page.evaluate(() => {
+    window.dispatchEvent(new CustomEvent("cadris-secondary-sync", {
+      detail: {
+        theme: "ocean",
+        root: "/library",
+        relativePath: "one.JPG",
+        name: "one.JPG",
+        previewUrl: "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==",
+        decision: "keep",
+        rating: 5,
+        colorLabel: "blue",
+        note: "",
+        camera: "FUJIFILM X-T5",
+        lens: "XF 35mm F1.4",
+        exposure: "f/1.4 · 1/500s · ISO 160",
+        colorSpace: "Display P3",
+        capturedAt: "2026-12-09",
+        dimensions: "6240 × 4160",
+        zoomMode: "fit",
+      },
+    }));
+  });
+  await expect(page.locator(".secondary-image")).toBeVisible();
+  await expect(page.locator(".secondary-hud")).toContainText("one.JPG");
+  await expect(page.locator(".secondary-hud .color-space-badge")).toHaveText("Display P3");
+  await page.getByRole("button", { name: "1:1 細節" }).click();
+  await expect(page.locator(".secondary-stage")).toHaveClass(/native/);
+  await page.getByRole("button", { name: "適合畫面" }).click();
+  await expect(page.locator(".secondary-stage")).not.toHaveClass(/native/);
 });

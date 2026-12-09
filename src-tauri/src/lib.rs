@@ -8,9 +8,11 @@ use core::{
     ai::AiState,
     db::DbState,
     protocol::{preview_source_for_token, read_preview_response, PreviewState, PROTOCOL_POOL},
+    secondary::{close_secondary_window, SecondaryDisplayManager},
+    semantic::SemanticState,
     watcher::LibraryWatchState,
 };
-use tauri::Manager;
+use tauri::{Manager, WindowEvent};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -22,12 +24,19 @@ pub fn run() {
                 .app_data_dir()
                 .unwrap_or_else(|_| std::env::temp_dir().join("cadris"))
                 .join("models");
-            app.manage(AiState::new(models_dir));
+            app.manage(AiState::new(models_dir.clone()));
+            app.manage(SemanticState::new(models_dir.join("semantic")));
             Ok(())
         })
         .manage(DbState::default())
         .manage(LibraryWatchState::default())
         .manage(PreviewState::default())
+        .manage(SecondaryDisplayManager::default())
+        .on_window_event(|window, event| {
+            if window.label() == "main" && matches!(event, WindowEvent::Destroyed) {
+                let _ = close_secondary_window(window.app_handle());
+            }
+        })
         .register_asynchronous_uri_scheme_protocol("cadris-photo", |context, request, responder| {
             let token = request.uri().path().trim_start_matches('/').to_string();
             let source = preview_source_for_token(
@@ -49,6 +58,12 @@ pub fn run() {
             commands::library::download_ai_models,
             commands::library::delete_ai_models,
             commands::library::resolve_library_folder,
+            commands::library::semantic_model_status,
+            commands::library::download_semantic_models,
+            commands::library::delete_semantic_models,
+            commands::library::index_semantic_library,
+            commands::library::semantic_search_library,
+            commands::library::semantic_index_count,
             commands::decisions::save_decisions_batch,
             commands::decisions::save_ratings_batch,
             commands::decisions::save_color_labels_batch,
@@ -75,7 +90,15 @@ pub fn run() {
             commands::tools::repair_native_sync,
             commands::tools::cache_status,
             commands::tools::set_cache_limit,
-            commands::tools::clear_thumbnail_cache
+            commands::tools::clear_thumbnail_cache,
+            commands::tools::export_report_file,
+            commands::tools::check_app_update,
+            commands::tools::open_release_url,
+            commands::tools::open_secondary_display,
+            commands::tools::close_secondary_display,
+            commands::tools::sync_secondary_display,
+            commands::tools::secondary_display_state,
+            commands::tools::secondary_display_open
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

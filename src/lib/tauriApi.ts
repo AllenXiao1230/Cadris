@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
   AiModelStatus,
+  AppUpdateInfo,
   AssistanceResult,
   BatchDecisionSaveResult,
   BurstBestFrame,
@@ -16,6 +17,10 @@ import type {
   PreviewProfile,
   ReviewSession,
   ReviewSnapshot,
+  SecondaryDisplayState,
+  SemanticIndexResult,
+  SemanticModelStatus,
+  SemanticSearchMatch,
   SnapshotMergeResult,
   ThumbnailVariant,
   XmpSyncResult,
@@ -119,4 +124,28 @@ export const tauriApi = {
     invoke<AssistanceResult[]>("analyze_assistance", { root, relativePaths }),
   cachedAssistance: (root: string) =>
     invoke<AssistanceResult[]>("cached_assistance", { root }),
+
+  semanticModelStatus: () => invoke<SemanticModelStatus>("semantic_model_status"),
+  downloadSemanticModels: () => invoke<SemanticModelStatus>("download_semantic_models"),
+  deleteSemanticModels: () => invoke<SemanticModelStatus>("delete_semantic_models"),
+  indexSemanticLibrary: (root: string, relativePaths: string[]) =>
+    invoke<SemanticIndexResult>("index_semantic_library", { root, relativePaths }),
+  semanticSearchLibrary: (root: string, query: string, limit?: number) =>
+    invoke<SemanticSearchMatch[]>("semantic_search_library", { root, query, limit: limit ?? 200 }),
+  semanticIndexCount: (root: string) =>
+    invoke<number>("semantic_index_count", { root }),
+
+  exportReportFile: (destination: string, content: string) =>
+    invoke<void>("export_report_file", { destination, content }),
+  checkAppUpdate: () => invoke<AppUpdateInfo>("check_app_update"),
+  openReleaseUrl: (url: string) => invoke<void>("open_release_url", { url }),
+
+  openSecondaryDisplay: (initialState?: SecondaryDisplayState | null) =>
+    invoke<boolean>("open_secondary_display", { initialState: initialState ?? null }),
+  closeSecondaryDisplay: () => invoke<void>("close_secondary_display"),
+  syncSecondaryDisplay: (state: SecondaryDisplayState) =>
+    invoke<boolean>("sync_secondary_display", { state }),
+  secondaryDisplayState: () =>
+    invoke<SecondaryDisplayState | null>("secondary_display_state"),
+  secondaryDisplayOpen: () => invoke<boolean>("secondary_display_open"),
 };

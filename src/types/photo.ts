@@ -49,6 +49,7 @@ export type Photo = {
   dimensions?: string;
   shooting?: string;
   orientation?: string;
+  colorSpace?: string;
   decision: Decision;
   rating: number;
   colorLabel?: ColorLabel;
@@ -232,4 +233,53 @@ export type XmpSyncResult = {
 export type ImportDecisionsResult = {
   imported: number;
   skipped: number;
+};
+export type AppUpdateInfo = {
+  currentVersion: string;
+  latestVersion?: string | null;
+  hasUpdate: boolean;
+  releaseUrl: string;
+  releaseNotes?: string | null;
+  publishedAt?: string | null;
+  message: string;
+};
+export type SecondaryDisplayState = {
+  theme: Theme;
+  root: string | null;
+  relativePath: string | null;
+  name: string | null;
+  previewUrl: string | null;
+  decision: Decision;
+  rating: number;
+  colorLabel: ColorLabel;
+  note: string;
+  camera: string | null;
+  lens: string | null;
+  exposure: string | null;
+  colorSpace: string | null;
+  capturedAt: string | null;
+  dimensions: string | null;
+  zoomMode: "fit" | "1:1";
+};
+export type SemanticModelStatus = {
+  modelsDir: string;
+  allInstalled: boolean;
+  models: AiModelInfo[];
+  totalSizeBytes: number;
+};
+export type SemanticIndexProgress = {
+  root: string;
+  processed: number;
+  total: number;
+  indexed: number;
+  done: boolean;
+};
+export type SemanticIndexResult = {
+  totalPhotos: number;
+  indexedCount: number;
+  newlyComputed: number;
+};
+export type SemanticSearchMatch = {
+  relativePath: string;
+  score: number;
 };

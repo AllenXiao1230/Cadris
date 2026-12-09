@@ -25,11 +25,14 @@ Cadris/
 │   │   ├── thumbnailCache.ts          # 預覽來源 LRU 快取、世代防護與優先權排程佇列
 │   │   ├── thumbnailCache.test.ts     # 排程佇列、世代競爭與併發上限測試
 │   │   ├── imageDiagnostics.ts        # RGB 直方圖、曝光溢位與 Sobel 對焦峰值純演算法
-│   │   └── diagnosticsRunner.ts       # Web Worker 非同步影像診斷排程器（自動降級主執行緒）
+│   │   ├── diagnosticsRunner.ts       # Web Worker 非同步影像診斷排程器（自動降級主執行緒）
+│   │   ├── analytics.ts               # 審片統計、器材／曝光／色域彙整與 Markdown 交片報告格式化
+│   │   └── analytics.test.ts          # 審片統計與 Markdown 報表單元測試
 │   ├── workers/
 │   │   └── diagnostics.worker.ts      # 單張直方圖與疊層計算背景 Worker（Transferable）
 │   ├── hooks/
 │   │   ├── useAiAssistance.ts         # 離線 AI 模型狀態、快取還原、下載與分析進度管理
+│   │   ├── useSemanticSearch.ts       # 選配離線 CLIP 語意模型下載、向量索引與語意搜尋管理
 │   │   ├── useReviewActions.ts        # 旗標、星等、色彩標籤、備註、復原與批次套用邏輯
 │   │   ├── useDeliveryTools.ts        # 複製精選、XMP 合併、匯入決定與外部編輯器整合
 │   │   ├── useCommandPaletteItems.ts  # 命令面板動態指令與快捷鍵清單
@@ -38,10 +41,10 @@ Cadris/
 │   │   └── usePhotoKeyboard.ts        # 全域鍵盤操作與快捷鍵錄製
 │   └── components/
 │       ├── liquid-glass/              # WebGL2 液態玻璃引擎（源自 bilalgursen/liquid-glass：engine、dom-snapshot、GlassLayer、GlassLens）
-│       ├── common/                    # 跨檢視共用元件（CachedPhotoImage、ErrorBoundary、Icon）
-│       ├── layout/                    # 殼層版面元件（Header、Toolbar、BottomDock、Empty、Progress、Banner、CommandPalette、ResumeSessionBanner、CopyPicksDialog）
+│       ├── common/                    # 共用元件（CachedPhotoImage、ErrorBoundary、Icon）
+│       ├── layout/                    # 殼層版面元件（Header、Toolbar、BottomDock、Empty、Progress、Banner、CommandPalette、ResumeSessionBanner、CopyPicksDialog、AnalyticsReportDialog）
 │       ├── gallery/                   # 虛擬化圖庫、進階篩選與 AI 批次預覽（GalleryView、AdvancedFilters、AiBatchApplyDialog）
-│       ├── review/                    # 單張、直方圖、底片帶與多張比較檢視（LoupeView、LoupeHistogram、LoupeFilmstrip、CompareView）
+│       ├── review/                    # 單張、直方圖、底片帶、比較與雙螢幕視窗（LoupeView、LoupeHistogram、LoupeFilmstrip、CompareView、SecondaryLoupeApp）
 │       └── settings/                  # 設定頁面（SettingsPage）
 ├── src-tauri/                         # Rust + Tauri 2 桌面核心
 │   ├── capabilities/default.json      # 主視窗權限設定
@@ -72,8 +75,12 @@ Cadris/
 │       │   ├── watcher.rs             # 外部資料夾變更監看與事件節流
 │       │   ├── ai.rs                  # ONNX Runtime（CoreML / DirectML / CPU）與離線模型管理（含 OCEC 批次推論）
 │       │   ├── assistance.rs          # 多尺度清晰度、人像對焦、美學評分、SQLite 增量快取與最佳推薦
+│       │   ├── color.rs               # 廣色域 ICC Profile 解析（desc / mluc）與 JPEG/PNG/EXIF 色彩空間偵測
 │       │   ├── copy_picks.rs          # 非破壞精選照片複製、同檔略過與衝突自動改名
-│       │   └── export.rs              # CSV / JSON 與 quick-xml 標準 XMP Sidecar 讀寫合併
+│       │   ├── export.rs              # CSV / JSON 與 quick-xml 標準 XMP Sidecar 讀寫合併
+│       │   ├── secondary.rs           # 雙螢幕獨立審片預覽視窗管理與即時狀態同步
+│       │   ├── semantic.rs            # 選配離線 CLIP ViT-B/32 INT8 ONNX、純 Rust BPE 分詞與 SQLite 向量檢索
+│       │   └── updater.rs             # 手動 opt-in GitHub Releases 語意版本比對與安全開啟發行頁面
 │       └── tests.rs                   # Rust 單元與整合測試
 ├── docs/
 │   ├── architecture.md                # 本文件
@@ -165,7 +172,8 @@ Cadris 採「前端管理檢視與互動狀態、Rust 負責檔案系統與持�
 
 ## 資料庫與圖庫安全性
 
-- 每個照片資料夾內的 `.cadris/manifest.sqlite` 使用 SQLite WAL 模式（目前 schema 版本為 11），保存照片索引、全文搜尋表、旗標、星等、色彩標籤與單張備註、決策歷程、工作階段（含上次篩選條件 `active_filter`）、快照、連拍最佳照片、AI 分析結果快取（`ai_assistance_cache`）、路徑遷移衝突、預覽失敗紀錄與原生同步佇列（含 `color_label`）。
+- 每個照片資料夾內的 `.cadris/manifest.sqlite` 使用 SQLite WAL 模式（目前 schema 版本為 12），保存照片索引（含 `color_space`）、全文搜尋表、旗標、星等、色彩標籤與單張備註、決策歷程、工作階段（含上次篩選條件 `active_filter`）、快照、連拍最佳照片、AI 分析結果快取（`ai_assistance_cache`）、選配離線語意向量（`ai_semantic_embeddings`）、路徑遷移衝突、預覽失敗紀錄與原生同步佇列（含 `color_label`）。
+- **廣色域 ICC 完整保留**：`thumbnails/decode.rs` 在透過 Rust 解碼或 RAW 內嵌預覽重編 JPEG／PNG 縮圖時，會讀取來源 `icc_profile` 並原樣寫入輸出編碼器（`set_icc_profile`），讓 macOS WKWebView（ColorSync）與 Windows WebView2 精準呈現 Display P3／Adobe RGB 照片。
 - **非破壞性保證**：核心流程永不移動、重新命名或刪除原始照片檔案；清除快取只會移除 `.cadris/thumbnails/`，不會動到 `manifest.sqlite` 或原始照片。
 - **macOS Finder 標籤同步**：透過 `xattr` 讀寫 `com.apple.metadata:_kMDItemUserTags`（binary plist），透過 `native_sync_queue` 非同步單次合併寫入 `Cadris: Keep/Reject` 與 `Cadris: Red/Yellow/Blue/Purple` 標籤並完整保留其他既有標籤。失敗項目留在佇列供重試或修復。
 
