@@ -1,6 +1,10 @@
 use crate::{
     core::{
         ai::{AiState, FaceBox, LoadedOnnxModels},
+        db::{
+            read_ai_assistance_cache, read_indexed_photos, upsert_ai_assistance_cache,
+            CachedAssistanceFrame, DbState,
+        },
         paths::{library_photo_path, modified_at, unique_library_paths, worker_count},
         thumbnails::{
             extract_embedded_jpeg_preview, read_raw_exif_orientation, thumbnail_path,
@@ -382,6 +386,8 @@ fn evaluate_exposure_and_color(rgb: &image::RgbImage, luma: &[f32]) -> (f32, Opt
 
 struct AnalyzedFrame {
     relative_path: String,
+    size: u64,
+    modified_at: u64,
     hash: u64,
     blur_hint: bool,
     blink_hint: bool,
@@ -394,11 +400,60 @@ struct AnalyzedFrame {
     faces: Vec<FaceFocusMetric>,
     focus_note: Option<String>,
     engine: String,
+    model_signature: String,
+}
+
+impl From<CachedAssistanceFrame> for AnalyzedFrame {
+    fn from(cached: CachedAssistanceFrame) -> Self {
+        Self {
+            relative_path: cached.relative_path,
+            size: cached.size,
+            modified_at: cached.modified_at,
+            hash: cached.hash,
+            blur_hint: cached.blur_hint,
+            blink_hint: cached.blink_hint,
+            exposure_hint: cached.exposure_hint,
+            eye_hint: cached.eye_hint,
+            sharpness_score: cached.sharpness_score,
+            aesthetic_score: cached.aesthetic_score,
+            quality_score: cached.quality_score,
+            face_count: cached.face_count,
+            faces: cached.faces,
+            focus_note: cached.focus_note,
+            engine: cached.engine,
+            model_signature: cached.model_signature,
+        }
+    }
+}
+
+impl AnalyzedFrame {
+    fn to_cached(&self) -> CachedAssistanceFrame {
+        CachedAssistanceFrame {
+            relative_path: self.relative_path.clone(),
+            size: self.size,
+            modified_at: self.modified_at,
+            engine: self.engine.clone(),
+            model_signature: self.model_signature.clone(),
+            hash: self.hash,
+            blur_hint: self.blur_hint,
+            blink_hint: self.blink_hint,
+            exposure_hint: self.exposure_hint.clone(),
+            eye_hint: self.eye_hint.clone(),
+            sharpness_score: self.sharpness_score,
+            aesthetic_score: self.aesthetic_score,
+            quality_score: self.quality_score,
+            face_count: self.face_count,
+            faces: self.faces.clone(),
+            focus_note: self.focus_note.clone(),
+        }
+    }
 }
 
 fn analyze_single_frame(
     root: &Path,
     relative_path: String,
+    size: u64,
+    mtime: u64,
     models: Option<&LoadedOnnxModels>,
 ) -> Option<AnalyzedFrame> {
     let original = library_photo_path(root, &relative_path).ok()?;
@@ -487,9 +542,14 @@ fn analyze_single_frame(
     let engine = models
         .map(|loaded| loaded.engine_id.clone())
         .unwrap_or_else(|| "local-vision".into());
+    let model_signature = models
+        .map(|loaded| loaded.model_signature.clone())
+        .unwrap_or_else(|| "v1:local-vision".into());
 
     Some(AnalyzedFrame {
         relative_path,
+        size,
+        modified_at: mtime,
         hash,
         blur_hint,
         blink_hint,
@@ -502,6 +562,7 @@ fn analyze_single_frame(
         faces,
         focus_note,
         engine,
+        model_signature,
     })
 }
 
@@ -618,75 +679,7 @@ fn union_sets(parent: &mut [usize], a: usize, b: usize) {
     }
 }
 
-pub fn analyze_library_assistance(
-    root_path: &Path,
-    relative_paths: Vec<String>,
-    ai_state: Option<&AiState>,
-    app: Option<&tauri::AppHandle>,
-) -> Result<Vec<AssistanceResult>, String> {
-    let paths = unique_library_paths(root_path, relative_paths)?;
-    let total = paths.len();
-    let root_display = root_path.to_string_lossy().into_owned();
-    let loaded_models = ai_state.and_then(AiState::load_models);
-    let engine_id = loaded_models
-        .as_ref()
-        .map(|models| models.engine_id.clone())
-        .unwrap_or_else(|| "local-vision".into());
-
-    if let Some(app_handle) = app {
-        let _ = app_handle.emit(
-            "cadris://ai-analysis-progress",
-            AiAnalysisProgress {
-                root: root_display.clone(),
-                processed: 0,
-                total,
-                engine: engine_id.clone(),
-                done: total == 0,
-            },
-        );
-    }
-
-    let processed = Arc::new(AtomicUsize::new(0));
-    let last_emit = Arc::new(Mutex::new(Instant::now()));
-
-    let frames = AI_POOL.install(|| {
-        paths
-            .into_par_iter()
-            .filter_map(|relative_path| {
-                let analyzed =
-                    analyze_single_frame(root_path, relative_path, loaded_models.as_deref());
-                let done_count = processed.fetch_add(1, Ordering::Relaxed) + 1;
-                if let Some(app_handle) = app {
-                    let should_emit = done_count >= total
-                        || last_emit
-                            .try_lock()
-                            .map(|mut ts| {
-                                if ts.elapsed() >= Duration::from_millis(100) {
-                                    *ts = Instant::now();
-                                    true
-                                } else {
-                                    false
-                                }
-                            })
-                            .unwrap_or(false);
-                    if should_emit {
-                        let _ = app_handle.emit(
-                            "cadris://ai-analysis-progress",
-                            AiAnalysisProgress {
-                                root: root_display.clone(),
-                                processed: done_count.min(total),
-                                total,
-                                engine: engine_id.clone(),
-                                done: false,
-                            },
-                        );
-                    }
-                }
-                analyzed
-            })
-            .collect::<Vec<_>>()
-    });
-
+fn finalize_assistance_results(frames: Vec<AnalyzedFrame>) -> Vec<AssistanceResult> {
     let hash_entries = frames
         .iter()
         .map(|frame| (frame.relative_path.clone(), frame.hash))
@@ -794,6 +787,181 @@ pub fn analyze_library_assistance(
             engine: frame.engine,
         });
     }
+    result
+}
+
+pub fn load_cached_library_assistance(
+    root_path: &Path,
+    db: &DbState,
+    ai_state: Option<&AiState>,
+) -> Result<Vec<AssistanceResult>, String> {
+    let expected_signature = ai_state
+        .map(AiState::model_signature)
+        .unwrap_or_else(|| "v1:local-vision".into());
+    let (cached_map, indexed_photos) = db.with_manifest(root_path, |connection, _| {
+        Ok((
+            read_ai_assistance_cache(connection)?,
+            read_indexed_photos(connection)?,
+        ))
+    })?;
+    if cached_map.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut frames = Vec::new();
+    for (relative_path, cached) in cached_map {
+        if cached.model_signature != expected_signature {
+            continue;
+        }
+        let matches_photo = indexed_photos.get(&relative_path).is_some_and(|photo| {
+            photo.size == cached.size && photo.modified_at == cached.modified_at
+        });
+        if matches_photo {
+            frames.push(AnalyzedFrame::from(cached));
+        }
+    }
+    if frames.is_empty() {
+        return Ok(Vec::new());
+    }
+    frames.sort_by(|left, right| left.relative_path.cmp(&right.relative_path));
+    Ok(finalize_assistance_results(frames))
+}
+
+pub fn analyze_library_assistance(
+    root_path: &Path,
+    relative_paths: Vec<String>,
+    ai_state: Option<&AiState>,
+    db: Option<&DbState>,
+    app: Option<&tauri::AppHandle>,
+) -> Result<Vec<AssistanceResult>, String> {
+    let paths = unique_library_paths(root_path, relative_paths)?;
+    let total = paths.len();
+    let root_display = root_path.to_string_lossy().into_owned();
+    let loaded_models = ai_state.and_then(AiState::load_models);
+    let engine_id = loaded_models
+        .as_ref()
+        .map(|models| models.engine_id.clone())
+        .unwrap_or_else(|| "local-vision".into());
+    let model_signature = loaded_models
+        .as_ref()
+        .map(|models| models.model_signature.clone())
+        .unwrap_or_else(|| "v1:local-vision".into());
+
+    let cached_map = db
+        .and_then(|state| {
+            state
+                .with_manifest(root_path, |connection, _| {
+                    read_ai_assistance_cache(connection)
+                })
+                .ok()
+        })
+        .unwrap_or_default();
+
+    let mut cached_frames = Vec::new();
+    let mut pending_paths: Vec<(String, u64, u64)> = Vec::new();
+    for relative_path in paths {
+        let Ok(photo_path) = library_photo_path(root_path, &relative_path) else {
+            continue;
+        };
+        let Ok(metadata) = fs::metadata(&photo_path) else {
+            continue;
+        };
+        let size = metadata.len();
+        let mtime = modified_at(&metadata);
+        if let Some(cached) = cached_map.get(&relative_path) {
+            if cached.size == size
+                && cached.modified_at == mtime
+                && cached.engine == engine_id
+                && cached.model_signature == model_signature
+            {
+                cached_frames.push(AnalyzedFrame::from(cached.clone()));
+                continue;
+            }
+        }
+        pending_paths.push((relative_path, size, mtime));
+    }
+
+    let initial_processed = cached_frames.len();
+    if let Some(app_handle) = app {
+        let _ = app_handle.emit(
+            "cadris://ai-analysis-progress",
+            AiAnalysisProgress {
+                root: root_display.clone(),
+                processed: initial_processed.min(total),
+                total,
+                engine: engine_id.clone(),
+                done: total == 0 || pending_paths.is_empty(),
+            },
+        );
+    }
+
+    let processed = Arc::new(AtomicUsize::new(initial_processed));
+    let last_emit = Arc::new(Mutex::new(Instant::now()));
+
+    let new_frames = if pending_paths.is_empty() {
+        Vec::new()
+    } else {
+        AI_POOL.install(|| {
+            pending_paths
+                .into_par_iter()
+                .filter_map(|(relative_path, size, mtime)| {
+                    let analyzed = analyze_single_frame(
+                        root_path,
+                        relative_path,
+                        size,
+                        mtime,
+                        loaded_models.as_deref(),
+                    );
+                    let done_count = processed.fetch_add(1, Ordering::Relaxed) + 1;
+                    if let Some(app_handle) = app {
+                        let should_emit = done_count >= total
+                            || last_emit
+                                .try_lock()
+                                .map(|mut ts| {
+                                    if ts.elapsed() >= Duration::from_millis(100) {
+                                        *ts = Instant::now();
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                })
+                                .unwrap_or(false);
+                        if should_emit {
+                            let _ = app_handle.emit(
+                                "cadris://ai-analysis-progress",
+                                AiAnalysisProgress {
+                                    root: root_display.clone(),
+                                    processed: done_count.min(total),
+                                    total,
+                                    engine: engine_id.clone(),
+                                    done: false,
+                                },
+                            );
+                        }
+                    }
+                    analyzed
+                })
+                .collect::<Vec<_>>()
+        })
+    };
+
+    if let Some(db_state) = db {
+        if !new_frames.is_empty() {
+            let entries = new_frames
+                .iter()
+                .map(AnalyzedFrame::to_cached)
+                .collect::<Vec<_>>();
+            let _ = db_state.with_manifest(root_path, |connection, _| {
+                upsert_ai_assistance_cache(connection, &entries)
+            });
+        }
+    }
+
+    let mut frames = Vec::with_capacity(cached_frames.len() + new_frames.len());
+    frames.extend(cached_frames);
+    frames.extend(new_frames);
+    frames.sort_by(|left, right| left.relative_path.cmp(&right.relative_path));
+
+    let result = finalize_assistance_results(frames);
 
     if let Some(app_handle) = app {
         let _ = app_handle.emit(

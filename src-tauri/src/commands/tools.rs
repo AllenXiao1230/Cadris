@@ -237,9 +237,9 @@ pub async fn repair_native_sync(
             db.with_manifest(&root_path, |connection, _| {
                 connection
                     .execute(
-                        "INSERT INTO native_sync_queue(relative_path, decision, queued_at, attempts, last_error)
-                         SELECT relative_path, decision, unixepoch(), 0, NULL FROM decisions
-                         ON CONFLICT(relative_path) DO UPDATE SET decision = excluded.decision, queued_at = excluded.queued_at, attempts = 0, last_error = NULL",
+                        "INSERT INTO native_sync_queue(relative_path, decision, color_label, queued_at, attempts, last_error)
+                         SELECT relative_path, decision, color_label, unixepoch(), 0, NULL FROM decisions
+                         ON CONFLICT(relative_path) DO UPDATE SET decision = excluded.decision, color_label = excluded.color_label, queued_at = excluded.queued_at, attempts = 0, last_error = NULL",
                         [],
                     )
                     .map_err(|error| format!("無法重建 Finder 同步佇列：{error}"))?;

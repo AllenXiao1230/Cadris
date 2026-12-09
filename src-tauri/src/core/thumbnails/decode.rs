@@ -1,0 +1,583 @@
+use super::raw_preview::{
+    extract_embedded_jpeg_preview, read_raw_exif_orientation, RAW_EXTENSIONS,
+};
+use crate::{core::paths::image_extension, models::ThumbnailVariant};
+use fast_image_resize as fir;
+use image::{
+    codecs::png::{CompressionType, FilterType, PngEncoder},
+    ImageDecoder, ImageEncoder,
+};
+use std::{cell::RefCell, fs, io::Cursor, path::Path};
+
+#[cfg(target_os = "macos")]
+use std::{
+    process::{Command, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+
+thread_local! {
+    static THUMB_RESIZER: RefCell<fir::Resizer> = RefCell::new(fir::Resizer::new());
+}
+
+fn thumbnail_dimensions(width: u32, height: u32, edge: u32) -> (u32, u32) {
+    let longest = width.max(height);
+    if longest <= edge {
+        return (width, height);
+    }
+    let scale = edge as f64 / longest as f64;
+    (
+        (width as f64 * scale).round().max(1.0) as u32,
+        (height as f64 * scale).round().max(1.0) as u32,
+    )
+}
+
+fn resize_options_for(variant: ThumbnailVariant, profile: &str) -> fir::ResizeOptions {
+    let filter = match (variant, profile) {
+        (ThumbnailVariant::Grid, "speed") => fir::FilterType::Bilinear,
+        (ThumbnailVariant::Grid, "balanced") => fir::FilterType::CatmullRom,
+        _ => fir::FilterType::Lanczos3,
+    };
+    fir::ResizeOptions::new().resize_alg(fir::ResizeAlg::Convolution(filter))
+}
+
+fn resize_for_thumbnail(
+    decoded: image::DynamicImage,
+    variant: ThumbnailVariant,
+    profile: &str,
+) -> Result<image::DynamicImage, String> {
+    let preserve_alpha =
+        matches!(variant, ThumbnailVariant::Original) && decoded.color().has_alpha();
+    let options = resize_options_for(variant, profile);
+    if preserve_alpha {
+        let rgba = decoded.to_rgba8();
+        let (width, height) = rgba.dimensions();
+        let (thumbnail_width, thumbnail_height) = variant
+            .edge(profile)
+            .map(|edge| thumbnail_dimensions(width, height, edge))
+            .unwrap_or((width, height));
+        if (width, height) == (thumbnail_width, thumbnail_height) {
+            return Ok(image::DynamicImage::ImageRgba8(rgba));
+        }
+        let source =
+            fir::images::Image::from_vec_u8(width, height, rgba.into_raw(), fir::PixelType::U8x4)
+                .map_err(|error| format!("無法準備縮圖像素：{error}"))?;
+        let mut target =
+            fir::images::Image::new(thumbnail_width, thumbnail_height, fir::PixelType::U8x4);
+        THUMB_RESIZER
+            .with(|resizer| resizer.borrow_mut().resize(&source, &mut target, &options))
+            .map_err(|error| format!("無法縮放縮圖：{error}"))?;
+        let image =
+            image::RgbaImage::from_raw(thumbnail_width, thumbnail_height, target.into_vec())
+                .ok_or_else(|| "無法建立縮放後的縮圖".to_string())?;
+        return Ok(image::DynamicImage::ImageRgba8(image));
+    }
+
+    let rgb = decoded.to_rgb8();
+    let (width, height) = rgb.dimensions();
+    let (thumbnail_width, thumbnail_height) = variant
+        .edge(profile)
+        .map(|edge| thumbnail_dimensions(width, height, edge))
+        .unwrap_or((width, height));
+    if (width, height) == (thumbnail_width, thumbnail_height) {
+        return Ok(image::DynamicImage::ImageRgb8(rgb));
+    }
+    let source =
+        fir::images::Image::from_vec_u8(width, height, rgb.into_raw(), fir::PixelType::U8x3)
+            .map_err(|error| format!("無法準備縮圖像素：{error}"))?;
+    let mut target =
+        fir::images::Image::new(thumbnail_width, thumbnail_height, fir::PixelType::U8x3);
+    THUMB_RESIZER
+        .with(|resizer| resizer.borrow_mut().resize(&source, &mut target, &options))
+        .map_err(|error| format!("無法縮放縮圖：{error}"))?;
+    let image = image::RgbImage::from_raw(thumbnail_width, thumbnail_height, target.into_vec())
+        .ok_or_else(|| "無法建立縮放後的縮圖".to_string())?;
+    Ok(image::DynamicImage::ImageRgb8(image))
+}
+
+fn write_preview_image(
+    decoded: image::DynamicImage,
+    temporary_path: &Path,
+    variant: ThumbnailVariant,
+    profile: &str,
+) -> Result<bool, String> {
+    let thumbnail = resize_for_thumbnail(decoded, variant, profile)?;
+    let file =
+        fs::File::create(temporary_path).map_err(|error| format!("無法建立縮圖：{error}"))?;
+    match variant {
+        ThumbnailVariant::Original => {
+            PngEncoder::new_with_quality(file, CompressionType::Fast, FilterType::Sub)
+                .write_image(
+                    thumbnail.as_bytes(),
+                    thumbnail.width(),
+                    thumbnail.height(),
+                    thumbnail.color().into(),
+                )
+                .map_err(|error| format!("無法寫入原始尺寸預覽：{error}"))?
+        }
+        ThumbnailVariant::Grid | ThumbnailVariant::Detail => {
+            image::codecs::jpeg::JpegEncoder::new_with_quality(file, variant.jpeg_quality(profile))
+                .encode_image(&thumbnail)
+                .map_err(|error| format!("無法寫入縮圖：{error}"))?
+        }
+    }
+    Ok(true)
+}
+
+fn create_embedded_raw_thumbnail(
+    photo_path: &Path,
+    temporary_path: &Path,
+    variant: ThumbnailVariant,
+    profile: &str,
+) -> Result<bool, String> {
+    let Some(extension) = image_extension(photo_path) else {
+        return Ok(false);
+    };
+    if !RAW_EXTENSIONS.contains(&extension.as_str()) {
+        return Ok(false);
+    }
+    let min_edge = match variant {
+        ThumbnailVariant::Grid => 320,
+        ThumbnailVariant::Detail => 900,
+        ThumbnailVariant::Original => 1200,
+    };
+    let Some(bytes) = extract_embedded_jpeg_preview(photo_path, min_edge, variant.edge(profile))
+    else {
+        return Ok(false);
+    };
+    let Ok(reader) = image::ImageReader::new(Cursor::new(bytes)).with_guessed_format() else {
+        return Ok(false);
+    };
+    let Ok(mut decoder) = reader.into_decoder() else {
+        return Ok(false);
+    };
+    let orientation = match decoder
+        .orientation()
+        .unwrap_or(image::metadata::Orientation::NoTransforms)
+    {
+        image::metadata::Orientation::NoTransforms => read_raw_exif_orientation(photo_path)
+            .unwrap_or(image::metadata::Orientation::NoTransforms),
+        embedded_orientation => embedded_orientation,
+    };
+    let Ok(mut decoded) = image::DynamicImage::from_decoder(decoder) else {
+        return Ok(false);
+    };
+    decoded.apply_orientation(orientation);
+    write_preview_image(decoded, temporary_path, variant, profile)
+}
+
+fn create_rust_thumbnail(
+    photo_path: &Path,
+    temporary_path: &Path,
+    variant: ThumbnailVariant,
+    profile: &str,
+) -> Result<bool, String> {
+    let Ok(reader) = image::ImageReader::open(photo_path) else {
+        return Ok(false);
+    };
+    let Ok(reader) = reader.with_guessed_format() else {
+        return Ok(false);
+    };
+    let Ok(mut decoder) = reader.into_decoder() else {
+        return Ok(false);
+    };
+    let orientation = decoder
+        .orientation()
+        .unwrap_or(image::metadata::Orientation::NoTransforms);
+    let Ok(mut decoded) = image::DynamicImage::from_decoder(decoder) else {
+        return Ok(false);
+    };
+    decoded.apply_orientation(orientation);
+    write_preview_image(decoded, temporary_path, variant, profile)
+}
+
+/// Native macOS ImageIO decoder/encoder via C FFI (zero subprocess overhead for HEIC/RAW/AVIF).
+#[cfg(target_os = "macos")]
+mod macos_imageio {
+    use crate::models::ThumbnailVariant;
+    use std::{ffi::c_void, os::unix::ffi::OsStrExt, path::Path, ptr};
+
+    type CFTypeRef = *const c_void;
+    type CFAllocatorRef = *const c_void;
+    type CFURLRef = *const c_void;
+    type CFStringRef = *const c_void;
+    type CFNumberRef = *const c_void;
+    type CFDictionaryRef = *const c_void;
+    type CGImageSourceRef = *const c_void;
+    type CGImageDestinationRef = *const c_void;
+    type CGImageRef = *const c_void;
+
+    const CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
+    const CF_NUMBER_SINT32_TYPE: isize = 3;
+    const CF_NUMBER_FLOAT64_TYPE: isize = 6;
+    const ORIGINAL_MAX_EDGE: i32 = 16_384;
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    extern "C" {
+        static kCFBooleanTrue: CFTypeRef;
+        static kCFTypeDictionaryKeyCallBacks: c_void;
+        static kCFTypeDictionaryValueCallBacks: c_void;
+
+        fn CFRelease(cf: CFTypeRef);
+        fn CFURLCreateFromFileSystemRepresentation(
+            allocator: CFAllocatorRef,
+            buffer: *const u8,
+            buf_len: isize,
+            is_directory: u8,
+        ) -> CFURLRef;
+        fn CFStringCreateWithBytes(
+            alloc: CFAllocatorRef,
+            bytes: *const u8,
+            num_bytes: isize,
+            encoding: u32,
+            is_external_representation: u8,
+        ) -> CFStringRef;
+        fn CFNumberCreate(
+            allocator: CFAllocatorRef,
+            the_type: isize,
+            value_ptr: *const c_void,
+        ) -> CFNumberRef;
+        fn CFDictionaryCreate(
+            allocator: CFAllocatorRef,
+            keys: *const CFTypeRef,
+            values: *const CFTypeRef,
+            num_values: isize,
+            key_callbacks: *const c_void,
+            value_callbacks: *const c_void,
+        ) -> CFDictionaryRef;
+    }
+
+    #[link(name = "ImageIO", kind = "framework")]
+    extern "C" {
+        static kCGImageSourceCreateThumbnailFromImageAlways: CFStringRef;
+        static kCGImageSourceCreateThumbnailWithTransform: CFStringRef;
+        static kCGImageSourceThumbnailMaxPixelSize: CFStringRef;
+        static kCGImageDestinationLossyCompressionQuality: CFStringRef;
+
+        fn CGImageSourceCreateWithURL(url: CFURLRef, options: CFDictionaryRef) -> CGImageSourceRef;
+        fn CGImageSourceCreateThumbnailAtIndex(
+            isrc: CGImageSourceRef,
+            index: usize,
+            options: CFDictionaryRef,
+        ) -> CGImageRef;
+        fn CGImageDestinationCreateWithURL(
+            url: CFURLRef,
+            uti: CFStringRef,
+            count: usize,
+            options: CFDictionaryRef,
+        ) -> CGImageDestinationRef;
+        fn CGImageDestinationAddImage(
+            idst: CGImageDestinationRef,
+            image: CGImageRef,
+            properties: CFDictionaryRef,
+        );
+        fn CGImageDestinationFinalize(idst: CGImageDestinationRef) -> bool;
+    }
+
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        fn CGImageRelease(image: CGImageRef);
+    }
+
+    struct CfOwned(CFTypeRef);
+
+    impl CfOwned {
+        fn wrap(ptr: CFTypeRef) -> Option<Self> {
+            (!ptr.is_null()).then_some(Self(ptr))
+        }
+
+        fn as_ptr(&self) -> CFTypeRef {
+            self.0
+        }
+    }
+
+    impl Drop for CfOwned {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe {
+                    CFRelease(self.0);
+                }
+            }
+        }
+    }
+
+    struct CgImageOwned(CGImageRef);
+
+    impl CgImageOwned {
+        fn wrap(ptr: CGImageRef) -> Option<Self> {
+            (!ptr.is_null()).then_some(Self(ptr))
+        }
+
+        fn as_ptr(&self) -> CGImageRef {
+            self.0
+        }
+    }
+
+    impl Drop for CgImageOwned {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe {
+                    CGImageRelease(self.0);
+                }
+            }
+        }
+    }
+
+    fn cf_url(path: &Path) -> Option<CfOwned> {
+        let bytes = path.as_os_str().as_bytes();
+        let raw = unsafe {
+            CFURLCreateFromFileSystemRepresentation(
+                ptr::null(),
+                bytes.as_ptr(),
+                bytes.len() as isize,
+                0,
+            )
+        };
+        CfOwned::wrap(raw)
+    }
+
+    fn cf_string(text: &str) -> Option<CfOwned> {
+        let raw = unsafe {
+            CFStringCreateWithBytes(
+                ptr::null(),
+                text.as_ptr(),
+                text.len() as isize,
+                CF_STRING_ENCODING_UTF8,
+                0,
+            )
+        };
+        CfOwned::wrap(raw)
+    }
+
+    fn cf_number_i32(value: i32) -> Option<CfOwned> {
+        let raw = unsafe {
+            CFNumberCreate(
+                ptr::null(),
+                CF_NUMBER_SINT32_TYPE,
+                (&value as *const i32).cast::<c_void>(),
+            )
+        };
+        CfOwned::wrap(raw)
+    }
+
+    fn cf_number_f64(value: f64) -> Option<CfOwned> {
+        let raw = unsafe {
+            CFNumberCreate(
+                ptr::null(),
+                CF_NUMBER_FLOAT64_TYPE,
+                (&value as *const f64).cast::<c_void>(),
+            )
+        };
+        CfOwned::wrap(raw)
+    }
+
+    fn cf_dictionary(keys: &[CFTypeRef], values: &[CFTypeRef]) -> Option<CfOwned> {
+        debug_assert_eq!(keys.len(), values.len());
+        let raw = unsafe {
+            CFDictionaryCreate(
+                ptr::null(),
+                keys.as_ptr(),
+                values.as_ptr(),
+                keys.len() as isize,
+                &kCFTypeDictionaryKeyCallBacks as *const c_void,
+                &kCFTypeDictionaryValueCallBacks as *const c_void,
+            )
+        };
+        CfOwned::wrap(raw)
+    }
+
+    pub(super) fn create_imageio_thumbnail(
+        photo_path: &Path,
+        temporary_path: &Path,
+        variant: ThumbnailVariant,
+        profile: &str,
+    ) -> bool {
+        let Some(src_url) = cf_url(photo_path) else {
+            return false;
+        };
+        let Some(dst_url) = cf_url(temporary_path) else {
+            return false;
+        };
+        let Some(source) =
+            CfOwned::wrap(unsafe { CGImageSourceCreateWithURL(src_url.as_ptr(), ptr::null()) })
+        else {
+            return false;
+        };
+
+        let max_edge = variant
+            .edge(profile)
+            .map(|edge| edge.min(ORIGINAL_MAX_EDGE as u32) as i32)
+            .unwrap_or(ORIGINAL_MAX_EDGE);
+        let Some(max_edge_num) = cf_number_i32(max_edge) else {
+            return false;
+        };
+
+        let thumb_keys = unsafe {
+            [
+                kCGImageSourceCreateThumbnailFromImageAlways,
+                kCGImageSourceCreateThumbnailWithTransform,
+                kCGImageSourceThumbnailMaxPixelSize,
+            ]
+        };
+        let thumb_vals = unsafe { [kCFBooleanTrue, kCFBooleanTrue, max_edge_num.as_ptr()] };
+        let Some(thumb_options) = cf_dictionary(&thumb_keys, &thumb_vals) else {
+            return false;
+        };
+
+        let Some(cg_image) = CgImageOwned::wrap(unsafe {
+            CGImageSourceCreateThumbnailAtIndex(source.as_ptr(), 0, thumb_options.as_ptr())
+        }) else {
+            return false;
+        };
+
+        let uti_name = if matches!(variant, ThumbnailVariant::Original) {
+            "public.png"
+        } else {
+            "public.jpeg"
+        };
+        let Some(uti) = cf_string(uti_name) else {
+            return false;
+        };
+        let Some(destination) = CfOwned::wrap(unsafe {
+            CGImageDestinationCreateWithURL(dst_url.as_ptr(), uti.as_ptr(), 1, ptr::null())
+        }) else {
+            return false;
+        };
+
+        let dest_props = if matches!(variant, ThumbnailVariant::Original) {
+            None
+        } else {
+            let quality = (variant.jpeg_quality(profile) as f64 / 100.0).clamp(0.1, 1.0);
+            let quality_num = cf_number_f64(quality);
+            quality_num.and_then(|num| {
+                let keys = unsafe { [kCGImageDestinationLossyCompressionQuality] };
+                let vals = [num.as_ptr()];
+                cf_dictionary(&keys, &vals)
+            })
+        };
+
+        unsafe {
+            CGImageDestinationAddImage(
+                destination.as_ptr(),
+                cg_image.as_ptr(),
+                dest_props.as_ref().map_or(ptr::null(), CfOwned::as_ptr),
+            );
+            CGImageDestinationFinalize(destination.as_ptr()) && temporary_path.is_file()
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn create_macos_imageio_thumbnail(
+    photo_path: &Path,
+    temporary_path: &Path,
+    variant: ThumbnailVariant,
+    profile: &str,
+) -> bool {
+    macos_imageio::create_imageio_thumbnail(photo_path, temporary_path, variant, profile)
+}
+
+#[cfg(target_os = "macos")]
+fn create_sips_thumbnail(
+    photo_path: &Path,
+    temporary_path: &Path,
+    variant: ThumbnailVariant,
+    profile: &str,
+) -> Result<bool, String> {
+    const SIPS_TIMEOUT: Duration = Duration::from_secs(30);
+    let mut command = Command::new("/usr/bin/sips");
+    let format = if matches!(variant, ThumbnailVariant::Original) {
+        "png"
+    } else {
+        "jpeg"
+    };
+    command
+        .args(["-s", "format", format])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    if !matches!(variant, ThumbnailVariant::Original) {
+        command.args([
+            "-s",
+            "formatOptions",
+            &variant.jpeg_quality(profile).to_string(),
+        ]);
+    }
+    if let Some(edge) = variant.edge(profile) {
+        command.args(["-Z", &edge.to_string()]);
+    }
+    let mut child = command
+        .arg(photo_path)
+        .arg("--out")
+        .arg(temporary_path)
+        .spawn()
+        .map_err(|error| format!("無法啟動 macOS 影像預覽：{error}"))?;
+    let deadline = Instant::now() + SIPS_TIMEOUT;
+    let mut poll_ms = 5_u64;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Ok(status.success() && temporary_path.is_file()),
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err("macOS 影像預覽轉換逾時".into());
+                }
+                thread::sleep(Duration::from_millis(poll_ms));
+                poll_ms = (poll_ms + 3).min(20);
+            }
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("無法等待 macOS 影像預覽：{error}"));
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn create_platform_thumbnail(
+    photo_path: &Path,
+    temporary_path: &Path,
+    variant: ThumbnailVariant,
+    profile: &str,
+) -> Result<bool, String> {
+    if create_macos_imageio_thumbnail(photo_path, temporary_path, variant, profile) {
+        return Ok(true);
+    }
+    let _ = fs::remove_file(temporary_path);
+    create_sips_thumbnail(photo_path, temporary_path, variant, profile)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn create_platform_thumbnail(
+    _: &Path,
+    _: &Path,
+    _: ThumbnailVariant,
+    _: &str,
+) -> Result<bool, String> {
+    Ok(false)
+}
+
+pub(super) fn generate_thumbnail_file(
+    photo_path: &Path,
+    temporary_path: &Path,
+    variant: ThumbnailVariant,
+    profile: &str,
+) -> Result<bool, String> {
+    // For RAW grid/detail previews, extract embedded JPEG first (30-100x faster than full RAW demosaic).
+    if !matches!(variant, ThumbnailVariant::Original)
+        && create_embedded_raw_thumbnail(photo_path, temporary_path, variant, profile)?
+    {
+        return Ok(true);
+    }
+    if create_rust_thumbnail(photo_path, temporary_path, variant, profile)? {
+        return Ok(true);
+    }
+    if create_platform_thumbnail(photo_path, temporary_path, variant, profile)? {
+        return Ok(true);
+    }
+    if matches!(variant, ThumbnailVariant::Original) {
+        return create_embedded_raw_thumbnail(photo_path, temporary_path, variant, profile);
+    }
+    Ok(false)
+}

@@ -117,4 +117,6 @@ export const tauriApi = {
   deleteAiModels: () => invoke<AiModelStatus>("delete_ai_models"),
   analyzeAssistance: (root: string, relativePaths: string[]) =>
     invoke<AssistanceResult[]>("analyze_assistance", { root, relativePaths }),
+  cachedAssistance: (root: string) =>
+    invoke<AssistanceResult[]>("cached_assistance", { root }),
 };

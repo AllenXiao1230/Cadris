@@ -6,6 +6,22 @@
 
 ## 2026-12-09
 
+### 任務 12：完成 4 大方向系統性效能、架構與標準化優化（Schema v11 + ImageIO + Web Worker + Code Splitting + `quick-xml`）與 `v1.0.0` 規劃更新
+- **狀態**：已完成
+- **主要變更**：
+  - **1. AI 分析結果 SQLite 持久化與增量重算（Schema v11）**：於 `.cadris/manifest.sqlite` 新增 `ai_assistance_cache` 表（以 `relative_path`、`size`、`modified_at`、`engine`、`model_signature` 驗證有效性）與 `cached_assistance` IPC；重開圖庫秒級還原既有 AI 分數與人臉座標，重跑 AI 分析僅重算新增、修改或模型版本升級的照片。
+  - **2. 前後端效能與流暢度升級**：
+    - **色彩標籤非同步同步佇列**：Schema v11 為 `native_sync_queue` 新增 `color_label` 欄位，重構 `core/sync.rs` 統一透過 `sync_native_metadata` 單次 `xattr` 讀寫同時同步旗標與色彩標籤，並以 `flush_and_spawn_native_sync` 非同步批次處理，消除大量色標同步卡頓。
+    - **macOS 原生 `ImageIO` FFI 縮圖解碼**：於 `src-tauri/src/core/thumbnails/decode.rs` 新增 RAII 安全封裝之 `CoreFoundation` / `ImageIO` / `CoreGraphics` FFI，直接於行程內硬體加速解碼 HEIC／RAW 與生成縮圖並自動套用 EXIF 旋轉，免除每張啟動 `/usr/bin/sips` 行程開銷（保留 `sips` 作為退路）。
+    - **ONNX OCEC 雙眼批次推論**：於 `core/ai.rs` 自動偵測動態 batch 維度，當左右眼裁切皆存在且模型支援時以 `[2, 3, H, W]` 單次前向推論完成（不支援時自動降級單張推論）。
+    - **單張診斷移出主執行緒（Web Worker + 共用降採樣緩衝）**：新增 `src/workers/diagnostics.worker.ts` 與 `src/lib/diagnosticsRunner.ts`，`LoupeView.tsx` 對每張已載入照片只擷取並快取一份降採樣像素，透過 Transferable 送入背景 Worker 計算 RGB 直方圖、過曝／死黑溢位與 Sobel 對焦峰值，並直接傳給 `LoupeHistogram.tsx` 繪製。
+  - **3. 架構模組化拆分與 Code Splitting**：
+    - `src-tauri/src/core/thumbnails.rs`（1,270 行）拆為 `thumbnails/{mod.rs, raw_preview.rs, cache.rs, decode.rs}`。
+    - `src/App.tsx`（2,327 行 → 1,748 行）抽出 `useReviewActions.ts`、`useDeliveryTools.ts`、`useCommandPaletteItems.ts` 三個領域 hook，並將 `SettingsPage`、`CommandPalette`、`AiBatchApplyDialog`、`CopyPicksDialog` 改為 `React.lazy` + `<Suspense>` 獨立 chunk 延遲載入。
+  - **4. 標準 XML 解析器重寫 XMP 讀寫**：引入 `quick-xml 0.37` 重寫 `core/export.rs` 的 `merge_xmp_content` 與 `parse_xmp_metadata`，完整支援單引號屬性、子元素形式（`<xmp:Rating>4</xmp:Rating>`）與多 `<rdf:Description>` 區塊，同時無損保留 Adobe Camera Raw / Lightroom / IPTC 標籤並清除衝突殘留節點。
+  - **5. 持續規劃 `v1.0.0`（Milestone 4）**：於路線圖補齊 Windows 原生 WIC 解碼架構設計、`ort 2.0` 正式版升級檢核清單與雙平台 GitHub Release 簽署發行管線規劃，並同步更新 `docs/architecture.md`。
+- **驗證結果**：`cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、Rust `38/38`（含 SQLite AI 快取重用／失效、`quick-xml` 多區塊 XMP、色標佇列合併同步、macOS `ImageIO` 原生解碼與 CoreML 3 模型實機推論）、主題對比 `56/56`、Vitest `26/26`、`tsc`、`vite build`（成功輸出 4 個 lazy chunk 與獨立 `diagnostics.worker` chunk）、`impeccable detect`（0 缺陷）、Playwright Chrome E2E `34/34` 全數通過。
+
 ### 任務 11：修正單張檢視整張縮放與離線 AI 模型下載問題
 - **狀態**：已完成
 - **主要變更**：

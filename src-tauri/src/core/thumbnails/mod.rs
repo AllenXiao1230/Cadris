@@ -1,0 +1,222 @@
+mod cache;
+mod decode;
+mod raw_preview;
+
+pub use cache::{
+    cache_status_from_disk, has_cached_thumbnail, prune_thumbnail_cache_to_limit,
+    scan_cache_directory, thumbnail_path, touch_thumbnail_cache, valid_thumbnail_cache,
+};
+#[cfg(target_os = "macos")]
+#[cfg(test)]
+pub(crate) use decode::create_macos_imageio_thumbnail;
+pub use raw_preview::extract_embedded_jpeg_preview;
+pub(crate) use raw_preview::read_raw_exif_orientation;
+
+use crate::{
+    core::{
+        db::DbState,
+        paths::{image_extension, library_photo_path, modified_at, worker_count},
+    },
+    models::{PreviewSource, ThumbnailVariant},
+};
+use cache::{spawn_background_prune_thumbnail_cache, touch_thumbnail_cache_if_stale};
+use decode::generate_thumbnail_file;
+use rayon::{ThreadPool, ThreadPoolBuilder};
+use std::{
+    collections::HashMap,
+    fs,
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicU64, AtomicUsize, Ordering},
+        Arc, LazyLock, Mutex,
+    },
+};
+
+static THUMBNAIL_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+static THUMBNAIL_PRUNE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+static FOREGROUND_THUMBNAIL_ACTIVE: AtomicUsize = AtomicUsize::new(0);
+
+static INFLIGHT_THUMBNAILS: LazyLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+pub static THUMBNAIL_POOL: LazyLock<ThreadPool> = LazyLock::new(|| {
+    ThreadPoolBuilder::new()
+        .num_threads(worker_count(6))
+        .thread_name(|index| format!("cadris-thumbnail-{index}"))
+        .build()
+        .expect("建立 Cadris 縮圖工作池失敗")
+});
+
+pub static WARMUP_POOL: LazyLock<ThreadPool> = LazyLock::new(|| {
+    ThreadPoolBuilder::new()
+        .num_threads(worker_count(2))
+        .thread_name(|index| format!("cadris-warmup-{index}"))
+        .build()
+        .expect("建立 Cadris 縮圖預熱工作池失敗")
+});
+
+pub struct ForegroundThumbnailGuard;
+
+impl ForegroundThumbnailGuard {
+    pub fn enter() -> Self {
+        FOREGROUND_THUMBNAIL_ACTIVE.fetch_add(1, Ordering::AcqRel);
+        Self
+    }
+}
+
+impl Drop for ForegroundThumbnailGuard {
+    fn drop(&mut self) {
+        FOREGROUND_THUMBNAIL_ACTIVE.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+pub fn foreground_thumbnails_active() -> bool {
+    FOREGROUND_THUMBNAIL_ACTIVE.load(Ordering::Acquire) > 0
+}
+
+struct InflightThumbnailLock {
+    key: PathBuf,
+    mutex: Arc<Mutex<()>>,
+}
+
+impl InflightThumbnailLock {
+    fn acquire(path: &Path) -> Self {
+        let key = path.to_path_buf();
+        let mutex = {
+            let mut map = INFLIGHT_THUMBNAILS
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            map.entry(key.clone())
+                .or_insert_with(|| Arc::new(Mutex::new(())))
+                .clone()
+        };
+        Self { key, mutex }
+    }
+}
+
+impl Drop for InflightThumbnailLock {
+    fn drop(&mut self) {
+        if let Ok(mut map) = INFLIGHT_THUMBNAILS.lock() {
+            if map.get(&self.key).is_some_and(|entry| {
+                Arc::ptr_eq(entry, &self.mutex) && Arc::strong_count(entry) <= 2
+            }) {
+                map.remove(&self.key);
+            }
+        }
+    }
+}
+
+fn temporary_thumbnail_path(cached_path: &Path) -> PathBuf {
+    let sequence = THUMBNAIL_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let stem = cached_path
+        .file_stem()
+        .and_then(|name| name.to_str())
+        .unwrap_or("thumbnail");
+    let extension = cached_path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .unwrap_or("jpg");
+    cached_path.with_file_name(format!(
+        "{stem}-{}-{sequence}.tmp.{extension}",
+        std::process::id()
+    ))
+}
+
+fn original_image_mime(extension: &str) -> Option<&'static str> {
+    match extension {
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "png" => Some("image/png"),
+        "webp" => Some("image/webp"),
+        _ => None,
+    }
+}
+
+pub fn original_image_source(
+    root: &Path,
+    relative_path: &str,
+) -> Result<Option<PreviewSource>, String> {
+    let photo_path = library_photo_path(root, relative_path)?;
+    let Some(extension) = image_extension(&photo_path) else {
+        return Ok(None);
+    };
+    let Some(mime) = original_image_mime(&extension) else {
+        return Ok(None);
+    };
+    Ok(Some(PreviewSource {
+        path: photo_path,
+        mime,
+    }))
+}
+
+pub fn build_thumbnail(
+    root: &Path,
+    relative_path: &str,
+    variant: ThumbnailVariant,
+    profile: &str,
+    cache_only: bool,
+    db: Option<&DbState>,
+) -> Result<Option<String>, String> {
+    let photo_path = library_photo_path(root, relative_path)?;
+    let metadata =
+        fs::metadata(&photo_path).map_err(|error| format!("無法讀取影像資料：{error}"))?;
+    let cached_path = thumbnail_path(
+        root,
+        relative_path,
+        metadata.len(),
+        modified_at(&metadata),
+        variant,
+        profile,
+    );
+    if valid_thumbnail_cache(&cached_path) {
+        touch_thumbnail_cache_if_stale(&cached_path);
+        return Ok(Some(cached_path.to_string_lossy().into()));
+    }
+    if cache_only {
+        if cached_path.exists() {
+            let _ = fs::remove_file(&cached_path);
+        }
+        return Ok(None);
+    }
+
+    let inflight = InflightThumbnailLock::acquire(&cached_path);
+    let _guard = inflight
+        .mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if valid_thumbnail_cache(&cached_path) {
+        touch_thumbnail_cache_if_stale(&cached_path);
+        return Ok(Some(cached_path.to_string_lossy().into()));
+    }
+    if cached_path.exists() {
+        let _ = fs::remove_file(&cached_path);
+    }
+
+    let parent = cached_path
+        .parent()
+        .ok_or_else(|| "無法建立縮圖快取位置".to_string())?;
+    fs::create_dir_all(parent).map_err(|error| format!("無法建立縮圖快取：{error}"))?;
+    let temporary_path = temporary_thumbnail_path(&cached_path);
+    let created = match generate_thumbnail_file(&photo_path, &temporary_path, variant, profile) {
+        Ok(created) => created,
+        Err(error) => {
+            let _ = fs::remove_file(&temporary_path);
+            return Err(error);
+        }
+    };
+    if !created {
+        let _ = fs::remove_file(&temporary_path);
+        return Ok(None);
+    }
+    if let Err(error) = fs::rename(&temporary_path, &cached_path) {
+        let _ = fs::remove_file(&temporary_path);
+        return Err(format!("無法完成縮圖快取：{error}"));
+    }
+    touch_thumbnail_cache(&cached_path);
+    if THUMBNAIL_PRUNE_SEQUENCE
+        .fetch_add(1, Ordering::Relaxed)
+        .is_multiple_of(64)
+    {
+        spawn_background_prune_thumbnail_cache(root, db, &cached_path);
+    }
+    Ok(Some(cached_path.to_string_lossy().into()))
+}

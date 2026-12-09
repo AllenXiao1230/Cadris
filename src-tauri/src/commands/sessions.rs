@@ -2,7 +2,8 @@ use crate::{
     commands::run_blocking,
     core::{
         db::{
-            current_decision_with_updated_at, history_batch_id, record_decision_history, DbState,
+            current_color_label, current_decision_with_updated_at, history_batch_id,
+            record_decision_history, DbState,
         },
         paths::library_photo_path,
         sync::flush_native_sync_queue_detached,
@@ -288,12 +289,13 @@ pub(crate) fn merge_review_snapshot_impl(
                 )
                 .map_err(|error| format!("無法合併決定快照：{error}"))?;
             if cfg!(target_os = "macos") {
+                let color_label = current_color_label(&transaction, &entry.relative_path)?;
                 transaction
                     .execute(
-                        "INSERT INTO native_sync_queue(relative_path, decision, queued_at, attempts, last_error)
-                         VALUES (?1, ?2, unixepoch(), 0, NULL)
-                         ON CONFLICT(relative_path) DO UPDATE SET decision = excluded.decision, queued_at = excluded.queued_at, attempts = 0, last_error = NULL",
-                        params![&entry.relative_path, &entry.decision],
+                        "INSERT INTO native_sync_queue(relative_path, decision, color_label, queued_at, attempts, last_error)
+                         VALUES (?1, ?2, ?3, unixepoch(), 0, NULL)
+                         ON CONFLICT(relative_path) DO UPDATE SET decision = excluded.decision, color_label = excluded.color_label, queued_at = excluded.queued_at, attempts = 0, last_error = NULL",
+                        params![&entry.relative_path, &entry.decision, color_label],
                     )
                     .map_err(|error| format!("無法排入 Finder 標籤同步：{error}"))?;
             }
@@ -406,21 +408,27 @@ pub(crate) fn resolve_decision_migration_impl(
                 return Err("目標照片已有決定，為避免覆寫，Cadris 未做任何變更。".into());
             }
             if cfg!(target_os = "macos") {
-                let applied_decision: String = transaction
+                let (applied_decision, applied_color): (String, String) = transaction
                     .query_row(
-                        "SELECT decision FROM decisions WHERE relative_path = ?1",
+                        "SELECT decision, color_label FROM decisions WHERE relative_path = ?1",
                         [&target_path],
-                        |row| row.get(0),
+                        |row| {
+                            Ok((
+                                row.get::<_, String>(0)?,
+                                row.get::<_, Option<String>>(1)?
+                                    .unwrap_or_else(|| "none".into()),
+                            ))
+                        },
                     )
-                    .unwrap_or_else(|_| "unreviewed".into());
+                    .unwrap_or_else(|_| ("unreviewed".into(), "none".into()));
                 transaction
                     .execute(
-                        "INSERT INTO native_sync_queue(relative_path, decision, queued_at, attempts, last_error)
-                         VALUES (?1, ?2, unixepoch(), 0, NULL)
+                        "INSERT INTO native_sync_queue(relative_path, decision, color_label, queued_at, attempts, last_error)
+                         VALUES (?1, ?2, ?3, unixepoch(), 0, NULL)
                          ON CONFLICT(relative_path) DO UPDATE SET
-                            decision = excluded.decision, queued_at = excluded.queued_at,
-                            attempts = 0, last_error = NULL",
-                        params![target_path, applied_decision],
+                            decision = excluded.decision, color_label = excluded.color_label,
+                            queued_at = excluded.queued_at, attempts = 0, last_error = NULL",
+                        params![target_path, applied_decision, applied_color],
                     )
                     .map_err(|error| format!("無法排入 Finder 標籤同步：{error}"))?;
             }

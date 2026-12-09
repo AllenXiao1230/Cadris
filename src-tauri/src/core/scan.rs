@@ -421,12 +421,12 @@ pub fn migrate_renamed_decisions(
             if migrated > 0 {
                 transaction
                     .execute(
-                        "INSERT INTO native_sync_queue(relative_path, decision, queued_at, attempts, last_error)
-                         SELECT ?1, decision, queued_at, attempts, last_error
+                        "INSERT INTO native_sync_queue(relative_path, decision, color_label, queued_at, attempts, last_error)
+                         SELECT ?1, decision, color_label, queued_at, attempts, last_error
                          FROM native_sync_queue WHERE relative_path = ?2
                          ON CONFLICT(relative_path) DO UPDATE SET
-                            decision = excluded.decision, queued_at = excluded.queued_at,
-                            attempts = 0, last_error = NULL",
+                            decision = excluded.decision, color_label = excluded.color_label,
+                            queued_at = excluded.queued_at, attempts = 0, last_error = NULL",
                         params![new_paths[0], old_paths[0]],
                     )
                     .map_err(|error| format!("無法保留重新命名照片的同步項目：{error}"))?;

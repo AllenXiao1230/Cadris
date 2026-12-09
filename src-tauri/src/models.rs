@@ -204,7 +204,7 @@ pub struct DecisionMigrationConflict {
     pub candidate_paths: Vec<String>,
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FaceFocusMetric {
     pub x1: f32,

@@ -1,21 +1,18 @@
 use crate::{
     commands::run_blocking,
     core::{
-        db::{current_decision, history_batch_id, record_decision_history, DbState},
+        db::{
+            current_color_label, current_decision, history_batch_id, record_decision_history,
+            DbState,
+        },
         paths::{library_photo_path, unique_library_paths},
-        sync::{flush_native_sync_queue_detached, sync_native_color_label},
+        sync::{flush_and_spawn_native_sync, flush_native_sync_queue_detached},
     },
     models::{BatchDecisionSaveResult, BurstBestFrame, DecisionHistoryEntry},
 };
 use rusqlite::params;
-use std::{
-    path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, Ordering},
-    thread,
-};
+use std::path::{Path, PathBuf};
 use tauri::State;
-
-static NATIVE_SYNC_WORKER_ACTIVE: AtomicBool = AtomicBool::new(false);
 
 pub(crate) fn save_decisions_batch_impl(
     db: &DbState,
@@ -47,17 +44,18 @@ pub(crate) fn save_decisions_batch_impl(
                 .map_err(|error| format!("無法準備旗標寫入：{error}"))?;
             let mut enqueue_sync = transaction
                 .prepare_cached(
-                    "INSERT INTO native_sync_queue(relative_path, decision, queued_at, attempts, last_error)
-                     VALUES (?1, ?2, unixepoch(), 0, NULL)
+                    "INSERT INTO native_sync_queue(relative_path, decision, color_label, queued_at, attempts, last_error)
+                     VALUES (?1, ?2, ?3, unixepoch(), 0, NULL)
                      ON CONFLICT(relative_path) DO UPDATE SET
-                        decision = excluded.decision, queued_at = excluded.queued_at,
-                        attempts = 0, last_error = NULL",
+                        decision = excluded.decision, color_label = excluded.color_label,
+                        queued_at = excluded.queued_at, attempts = 0, last_error = NULL",
                 )
                 .map_err(|error| format!("無法準備 Finder 標籤同步：{error}"))?;
 
             for relative_path in &relative_paths {
                 let (previous_decision, previous_rating) =
                     current_decision(&transaction, relative_path)?;
+                let color_label = current_color_label(&transaction, relative_path)?;
                 upsert_decision
                     .execute(params![relative_path, decision])
                     .map_err(|error| format!("無法儲存旗標：{error}"))?;
@@ -72,7 +70,7 @@ pub(crate) fn save_decisions_batch_impl(
                 )?;
                 if cfg!(target_os = "macos") {
                     enqueue_sync
-                        .execute(params![relative_path, decision])
+                        .execute(params![relative_path, decision, color_label])
                         .map_err(|error| format!("無法排入 Finder 標籤同步：{error}"))?;
                 }
             }
@@ -83,35 +81,7 @@ pub(crate) fn save_decisions_batch_impl(
         Ok(())
     })?;
 
-    let (native_synced, pending_native_sync) =
-        flush_native_sync_queue_detached(db, root, 32, false)?;
-
-    if cfg!(target_os = "macos")
-        && native_synced > 0
-        && pending_native_sync > 0
-        && NATIVE_SYNC_WORKER_ACTIVE
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed)
-            .is_ok()
-    {
-        let bg_db = db.clone();
-        let bg_root = root.to_path_buf();
-        if thread::Builder::new()
-            .name("cadris-native-sync".into())
-            .spawn(move || {
-                while let Ok((synced, remaining)) =
-                    flush_native_sync_queue_detached(&bg_db, &bg_root, 128, false)
-                {
-                    if synced == 0 || remaining == 0 {
-                        break;
-                    }
-                }
-                NATIVE_SYNC_WORKER_ACTIVE.store(false, Ordering::Release);
-            })
-            .is_err()
-        {
-            NATIVE_SYNC_WORKER_ACTIVE.store(false, Ordering::Release);
-        }
-    }
+    let (native_synced, pending_native_sync) = flush_and_spawn_native_sync(db, root)?;
 
     Ok(BatchDecisionSaveResult {
         native_synced,
@@ -215,9 +185,24 @@ pub(crate) fn save_color_labels_batch_impl(
                      ON CONFLICT(relative_path) DO UPDATE SET color_label = excluded.color_label, updated_at = unixepoch()",
                 )
                 .map_err(|error| format!("無法準備色彩標籤寫入：{error}"))?;
+            let mut enqueue_sync = transaction
+                .prepare_cached(
+                    "INSERT INTO native_sync_queue(relative_path, decision, color_label, queued_at, attempts, last_error)
+                     VALUES (?1, ?2, ?3, unixepoch(), 0, NULL)
+                     ON CONFLICT(relative_path) DO UPDATE SET
+                        decision = excluded.decision, color_label = excluded.color_label,
+                        queued_at = excluded.queued_at, attempts = 0, last_error = NULL",
+                )
+                .map_err(|error| format!("無法準備 Finder 標籤同步：{error}"))?;
             for relative_path in &relative_paths {
+                let (decision, _) = current_decision(&transaction, relative_path)?;
                 stmt.execute(params![relative_path, color_label])
                     .map_err(|error| format!("無法儲存色彩標籤：{error}"))?;
+                if cfg!(target_os = "macos") {
+                    enqueue_sync
+                        .execute(params![relative_path, decision, color_label])
+                        .map_err(|error| format!("無法排入 Finder 標籤同步：{error}"))?;
+                }
             }
         }
         transaction
@@ -225,13 +210,7 @@ pub(crate) fn save_color_labels_batch_impl(
             .map_err(|error| format!("無法完成批次儲存色彩標籤：{error}"))
     })?;
 
-    if cfg!(target_os = "macos") {
-        for relative_path in &relative_paths {
-            if let Ok(path) = library_photo_path(root, relative_path) {
-                let _ = sync_native_color_label(&path, color_label);
-            }
-        }
-    }
+    let _ = flush_and_spawn_native_sync(db, root)?;
     Ok(())
 }
 
@@ -350,12 +329,13 @@ pub async fn restore_history_entry(
                 )
                 .map_err(|error| format!("無法還原決定：{error}"))?;
             if cfg!(target_os = "macos") {
+                let color_label = current_color_label(&transaction, &entry.0)?;
                 transaction
                     .execute(
-                        "INSERT INTO native_sync_queue(relative_path, decision, queued_at, attempts, last_error)
-                         VALUES (?1, ?2, unixepoch(), 0, NULL)
-                         ON CONFLICT(relative_path) DO UPDATE SET decision = excluded.decision, queued_at = excluded.queued_at, attempts = 0, last_error = NULL",
-                        params![entry.0, entry.1],
+                        "INSERT INTO native_sync_queue(relative_path, decision, color_label, queued_at, attempts, last_error)
+                         VALUES (?1, ?2, ?3, unixepoch(), 0, NULL)
+                         ON CONFLICT(relative_path) DO UPDATE SET decision = excluded.decision, color_label = excluded.color_label, queued_at = excluded.queued_at, attempts = 0, last_error = NULL",
+                        params![entry.0, entry.1, color_label],
                     )
                     .map_err(|error| format!("無法排入 Finder 標籤同步：{error}"))?;
             }

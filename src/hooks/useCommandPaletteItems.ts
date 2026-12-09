@@ -1,0 +1,348 @@
+import { useMemo, type Dispatch, type SetStateAction } from "react";
+import type { CommandItem } from "../components/layout/CommandPalette";
+import { emptyAdvancedFilter, themeLabels } from "../lib/constants";
+import { isMacPlatform, shortcutLabel } from "../lib/format";
+import type {
+  AdvancedFilter,
+  Decision,
+  Photo,
+  RecentLibrary,
+  ShortcutMap,
+  Theme,
+  View,
+} from "../types/photo";
+
+type UseCommandPaletteItemsOptions = {
+  root: string;
+  scanning: boolean;
+  photosCount: number;
+  current: Photo | undefined;
+  comparisonCount: number;
+  burstGroupCount: number;
+  collapseBursts: boolean;
+  filmstripOpen: boolean;
+  analyzingAi: boolean;
+  aiAnalyzedCount: number;
+  showClipping: boolean;
+  showFocusPeaking: boolean;
+  settings: boolean;
+  shortcuts: ShortcutMap;
+  stats: { all: number; unreviewed: number; keep: number; reject: number };
+  theme: Theme;
+  recentLibraries: RecentLibrary[];
+  setSettings: Dispatch<SetStateAction<boolean>>;
+  setView: Dispatch<SetStateAction<View>>;
+  setFilter: Dispatch<SetStateAction<"all" | Decision>>;
+  setAdvancedFilter: Dispatch<SetStateAction<AdvancedFilter>>;
+  setShowClipping: Dispatch<SetStateAction<boolean>>;
+  setShowFocusPeaking: Dispatch<SetStateAction<boolean>>;
+  setAiBatchDialogOpen: Dispatch<SetStateAction<boolean>>;
+  setTheme: (theme: Theme) => void;
+  openSettings: () => void;
+  closeSettings: () => void;
+  choose: () => Promise<void>;
+  scan: (folder: string) => Promise<void>;
+  openComparison: () => void;
+  toggleCollapseBursts: () => void;
+  toggleFilmstrip: () => void;
+  runAssistance: () => Promise<void>;
+  saveSnapshot: () => Promise<void>;
+  openCopyPicks: () => void;
+  syncInplaceXmp: () => Promise<void>;
+  revealCurrentPhoto: () => void;
+  openCurrentInExternalEditor: () => void;
+  exportLibrary: (format: "csv" | "json" | "xmp") => Promise<void>;
+  applySmartCollection: (value: string) => void;
+  notify: (message: string, undo?: boolean) => void;
+};
+
+export function useCommandPaletteItems({
+  root,
+  scanning,
+  photosCount,
+  current,
+  comparisonCount,
+  burstGroupCount,
+  collapseBursts,
+  filmstripOpen,
+  analyzingAi,
+  aiAnalyzedCount,
+  showClipping,
+  showFocusPeaking,
+  settings,
+  shortcuts,
+  stats,
+  theme,
+  recentLibraries,
+  setSettings,
+  setView,
+  setFilter,
+  setAdvancedFilter,
+  setShowClipping,
+  setShowFocusPeaking,
+  setAiBatchDialogOpen,
+  setTheme,
+  openSettings,
+  closeSettings,
+  choose,
+  scan,
+  openComparison,
+  toggleCollapseBursts,
+  toggleFilmstrip,
+  runAssistance,
+  saveSnapshot,
+  openCopyPicks,
+  syncInplaceXmp,
+  revealCurrentPhoto,
+  openCurrentInExternalEditor,
+  exportLibrary,
+  applySmartCollection,
+  notify,
+}: UseCommandPaletteItemsOptions): CommandItem[] {
+  return useMemo<CommandItem[]>(() => {
+    const hasPhotos = photosCount > 0;
+    const actions: CommandItem[] = [
+      {
+        id: "action:open-folder",
+        group: "操作",
+        label: root ? "更換照片資料夾" : "開啟照片資料夾",
+        keywords: "open folder library 資料夾 圖庫",
+        onSelect: () => { setSettings(false); void choose(); },
+      },
+      {
+        id: "action:refresh",
+        group: "操作",
+        label: "重新整理目前圖庫",
+        keywords: "refresh reload rescan 重新整理",
+        disabled: !root || scanning,
+        onSelect: () => { setSettings(false); void scan(root); },
+      },
+      {
+        id: "action:view-grid",
+        group: "操作",
+        label: "切換至圖庫格狀檢視",
+        shortcut: shortcutLabel(shortcuts.grid),
+        keywords: "grid gallery 格狀 圖庫",
+        disabled: !hasPhotos,
+        onSelect: () => { setSettings(false); setView("grid"); },
+      },
+      {
+        id: "action:view-loupe",
+        group: "操作",
+        label: "切換至單張細節檢視",
+        shortcut: shortcutLabel(shortcuts["toggle-view"]),
+        keywords: "loupe single detail 單張",
+        disabled: !current,
+        onSelect: () => { setSettings(false); setView("loupe"); },
+      },
+      {
+        id: "action:view-compare",
+        group: "操作",
+        label: `開啟並排比較（${comparisonCount} 張）`,
+        keywords: "compare side by side 並排 比較",
+        disabled: comparisonCount < 2,
+        onSelect: () => { setSettings(false); openComparison(); },
+      },
+      {
+        id: "action:toggle-burst-collapse",
+        group: "操作",
+        label: collapseBursts ? "展開所有連拍堆疊" : `收合連拍堆疊（${burstGroupCount} 組）`,
+        keywords: "burst stack collapse expand 連拍 堆疊",
+        disabled: !burstGroupCount,
+        onSelect: () => { setSettings(false); toggleCollapseBursts(); },
+      },
+      {
+        id: "action:toggle-filmstrip",
+        group: "操作",
+        label: filmstripOpen ? "隱藏單張底部底片帶" : "顯示單張底部底片帶",
+        shortcut: shortcutLabel(shortcuts["toggle-filmstrip"]),
+        keywords: "filmstrip strip loupe 底片帶",
+        disabled: !hasPhotos,
+        onSelect: () => { setSettings(false); toggleFilmstrip(); },
+      },
+      {
+        id: "action:run-ai",
+        group: "操作",
+        label: "執行本機 AI 評分分析",
+        keywords: "ai analyze quality score 評分",
+        disabled: !root || !hasPhotos || analyzingAi,
+        onSelect: () => { void runAssistance(); },
+      },
+      {
+        id: "action:ai-batch-apply",
+        group: "操作",
+        label: "依 AI 建議套用旗標（預覽）",
+        keywords: "ai batch apply keep reject 批次 套用",
+        disabled: !root || aiAnalyzedCount === 0,
+        onSelect: () => { setSettings(false); setAiBatchDialogOpen(true); },
+      },
+      {
+        id: "action:toggle-clipping",
+        group: "操作",
+        label: showClipping ? "關閉過曝／死黑警示" : "開啟過曝／死黑警示",
+        shortcut: shortcutLabel(shortcuts["toggle-clipping"]),
+        keywords: "clipping highlight shadow exposure 過曝 死黑 溢位",
+        disabled: !current,
+        onSelect: () => { setSettings(false); setView("loupe"); setShowClipping((v) => !v); },
+      },
+      {
+        id: "action:toggle-focus-peaking",
+        group: "操作",
+        label: showFocusPeaking ? "關閉對焦峰值" : "開啟對焦峰值",
+        shortcut: shortcutLabel(shortcuts["toggle-focus-peaking"]),
+        keywords: "focus peaking sharpness 對焦 峰值",
+        disabled: !current,
+        onSelect: () => { setSettings(false); setView("loupe"); setShowFocusPeaking((v) => !v); },
+      },
+      {
+        id: "action:snapshot",
+        group: "操作",
+        label: "建立可攜決定快照",
+        keywords: "snapshot backup 快照",
+        disabled: !root || !hasPhotos,
+        onSelect: () => { void saveSnapshot(); },
+      },
+      {
+        id: "action:copy-picks",
+        group: "操作",
+        label: "複製精選照片至資料夾…",
+        keywords: "copy picks export deliver 複製 精選 交片",
+        disabled: !root || !hasPhotos,
+        onSelect: () => { setSettings(false); openCopyPicks(); },
+      },
+      {
+        id: "action:sync-xmp-inplace",
+        group: "操作",
+        label: "寫入同目錄 .xmp Sidecar（安全合併）",
+        keywords: "xmp sidecar lightroom capture one 同步 合併",
+        disabled: !root || !hasPhotos,
+        onSelect: () => { void syncInplaceXmp(); },
+      },
+      {
+        id: "action:reveal-current",
+        group: "操作",
+        label: isMacPlatform() ? "在 Finder 中顯示目前照片" : "在檔案總管中顯示目前照片",
+        shortcut: isMacPlatform() ? "⌘R" : "Ctrl+R",
+        keywords: "reveal finder explorer show file 顯示 檔案",
+        disabled: !root || !current,
+        onSelect: revealCurrentPhoto,
+      },
+      {
+        id: "action:open-external-editor",
+        group: "操作",
+        label: "以外部修圖軟體開啟目前照片",
+        shortcut: isMacPlatform() ? "⌘E" : "Ctrl+E",
+        keywords: "edit external lightroom photoshop capture one 編輯器",
+        disabled: !root || !current,
+        onSelect: openCurrentInExternalEditor,
+      },
+      {
+        id: "action:export-csv",
+        group: "操作",
+        label: "匯出決定清單（CSV）",
+        keywords: "export csv 匯出",
+        disabled: !root || !hasPhotos,
+        onSelect: () => { void exportLibrary("csv"); },
+      },
+      {
+        id: "action:export-json",
+        group: "操作",
+        label: "匯出決定清單（JSON）",
+        keywords: "export json 匯出",
+        disabled: !root || !hasPhotos,
+        onSelect: () => { void exportLibrary("json"); },
+      },
+      {
+        id: "action:export-xmp",
+        group: "操作",
+        label: "匯出 Lightroom XMP Sidecar",
+        keywords: "export xmp lightroom sidecar 匯出",
+        disabled: !root || !hasPhotos,
+        onSelect: () => { void exportLibrary("xmp"); },
+      },
+      {
+        id: "action:settings",
+        group: "操作",
+        label: settings ? "關閉設定" : "開啟設定與快捷鍵",
+        keywords: "settings preferences shortcuts theme 設定 快捷鍵",
+        onSelect: () => { if (settings) closeSettings(); else openSettings(); },
+      },
+    ];
+
+    const filters: CommandItem[] = [
+      { id: "filter:all", group: "篩選", label: `全部照片（${stats.all}）`, keywords: "all filter 全部", disabled: !hasPhotos, onSelect: () => { setSettings(false); setFilter("all"); setAdvancedFilter(emptyAdvancedFilter); } },
+      { id: "filter:unreviewed", group: "篩選", label: `僅顯示未審（${stats.unreviewed}）`, keywords: "unreviewed pending 未審", disabled: !hasPhotos, onSelect: () => { setSettings(false); applySmartCollection("unreviewed"); } },
+      { id: "filter:keep", group: "篩選", label: `僅顯示保留（${stats.keep}）`, keywords: "keep picks 保留", disabled: !hasPhotos, onSelect: () => { setSettings(false); applySmartCollection("keep"); } },
+      { id: "filter:reject", group: "篩選", label: `僅顯示淘汰（${stats.reject}）`, keywords: "reject 淘汰", disabled: !hasPhotos, onSelect: () => { setSettings(false); applySmartCollection("reject"); } },
+      { id: "smart:burst", group: "智慧集合", label: "智慧集合：僅顯示連拍照片", keywords: "burst smart 連拍", disabled: !hasPhotos, onSelect: () => { setSettings(false); applySmartCollection("burst"); } },
+      { id: "smart:pair", group: "智慧集合", label: "智慧集合：僅顯示 RAW + JPEG 配對", keywords: "raw jpeg pair 配對", disabled: !hasPhotos, onSelect: () => { setSettings(false); applySmartCollection("pair"); } },
+      { id: "smart:rated", group: "智慧集合", label: "智慧集合：已評等照片（1–5 星）", keywords: "rated stars 星等", disabled: !hasPhotos, onSelect: () => { setSettings(false); applySmartCollection("rated"); } },
+      { id: "smart:ai-best", group: "智慧集合", label: "智慧集合：AI 推薦最佳照片", keywords: "ai best recommended 推薦", disabled: !hasPhotos, onSelect: () => { setSettings(false); applySmartCollection("ai-best"); } },
+    ];
+
+    const themeCommands: CommandItem[] = (Object.entries(themeLabels) as [Theme, string][]).map(([nextTheme, label]) => ({
+      id: `theme:${nextTheme}`,
+      group: "主題",
+      label: `切換主題：${label}`,
+      subtitle: theme === nextTheme ? "目前使用" : undefined,
+      keywords: `theme appearance ${nextTheme} ${label} 主題 外觀`,
+      onSelect: () => { setTheme(nextTheme); notify(`已切換至「${label}」主題`); },
+    }));
+
+    const recentCommands: CommandItem[] = recentLibraries.map((entry) => ({
+      id: `recent:${entry.path}`,
+      group: "最近開啟的圖庫",
+      label: entry.name,
+      subtitle: `${entry.reviewedCount} / ${entry.totalCount} · ${entry.path}`,
+      keywords: `recent library folder ${entry.name} ${entry.path} 最近`,
+      onSelect: () => { setSettings(false); void scan(entry.path); },
+    }));
+
+    return [...actions, ...filters, ...themeCommands, ...recentCommands];
+  }, [
+    aiAnalyzedCount,
+    analyzingAi,
+    applySmartCollection,
+    burstGroupCount,
+    choose,
+    closeSettings,
+    collapseBursts,
+    comparisonCount,
+    current,
+    exportLibrary,
+    filmstripOpen,
+    notify,
+    openComparison,
+    openCopyPicks,
+    openCurrentInExternalEditor,
+    openSettings,
+    photosCount,
+    recentLibraries,
+    revealCurrentPhoto,
+    root,
+    runAssistance,
+    saveSnapshot,
+    scan,
+    scanning,
+    setAdvancedFilter,
+    setAiBatchDialogOpen,
+    setFilter,
+    setSettings,
+    setShowClipping,
+    setShowFocusPeaking,
+    setTheme,
+    setView,
+    settings,
+    shortcuts,
+    showClipping,
+    showFocusPeaking,
+    stats.all,
+    stats.keep,
+    stats.reject,
+    stats.unreviewed,
+    syncInplaceXmp,
+    theme,
+    toggleCollapseBursts,
+    toggleFilmstrip,
+  ]);
+}

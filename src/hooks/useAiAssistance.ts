@@ -62,6 +62,23 @@ export function useAiAssistance({
   }, []);
 
   useEffect(() => {
+    if (!root) return;
+    const generation = libraryGenerationRef.current;
+    let cancelled = false;
+    void tauriApi.cachedAssistance(root)
+      .then((items) => {
+        if (cancelled || libraryGenerationRef.current !== generation || !Array.isArray(items) || !items.length) {
+          return;
+        }
+        setAssistance((prev) => (Object.keys(prev).length > 0 ? prev : Object.fromEntries(items.map((item) => [item.relativePath, item]))));
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [root, libraryGenerationRef]);
+
+  useEffect(() => {
     let active = true;
     let unlisten: (() => void) | undefined;
     void listen<AiAnalysisProgress>("cadris://ai-analysis-progress", (event) => {

@@ -5,10 +5,15 @@ use crate::{
     },
     models::{ExportRequest, ImportDecisionsResult, XmpSyncResult},
 };
+use quick_xml::{
+    events::{BytesEnd, BytesStart, BytesText, Event},
+    Reader, Writer,
+};
 use rusqlite::{params, Connection};
 use std::{
     collections::{BTreeMap, HashSet},
     fs,
+    io::Cursor,
     path::{Path, PathBuf},
 };
 
@@ -61,15 +66,6 @@ fn xml_escape(value: &str) -> String {
     out
 }
 
-fn xml_unescape(value: &str) -> String {
-    value
-        .replace("&quot;", "\"")
-        .replace("&apos;", "'")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&amp;", "&")
-}
-
 fn xmp_label_for(decision: &str, color_label: &str) -> &'static str {
     match color_label {
         "red" => "Red",
@@ -84,6 +80,319 @@ fn xmp_label_for(decision: &str, color_label: &str) -> &'static str {
     }
 }
 
+fn build_fresh_xmp(decision: &str, rating: u8, color_label: &str, note: &str) -> String {
+    let label = xmp_label_for(decision, color_label);
+    let trimmed_note = note.trim();
+    if trimmed_note.is_empty() {
+        format!(
+            "<?xpacket begin=\"\u{feff}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?><x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"><rdf:Description xmlns:xmp=\"http://ns.adobe.com/xap/1.0/\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmp:Rating=\"{rating}\" xmp:Label=\"{label}\" /></rdf:RDF></x:xmpmeta><?xpacket end=\"w\"?>"
+        )
+    } else {
+        format!(
+            "<?xpacket begin=\"\u{feff}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?><x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"><rdf:Description xmlns:xmp=\"http://ns.adobe.com/xap/1.0/\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmp:Rating=\"{rating}\" xmp:Label=\"{label}\"><dc:description><rdf:Alt><rdf:li xml:lang=\"x-default\">{}</rdf:li></rdf:Alt></dc:description></rdf:Description></rdf:RDF></x:xmpmeta><?xpacket end=\"w\"?>",
+            xml_escape(trimmed_note)
+        )
+    }
+}
+
+fn write_dc_description(writer: &mut Writer<Cursor<Vec<u8>>>, note: &str) -> Result<(), String> {
+    writer
+        .write_event(Event::Start(BytesStart::new("dc:description")))
+        .map_err(|e| e.to_string())?;
+    writer
+        .write_event(Event::Start(BytesStart::new("rdf:Alt")))
+        .map_err(|e| e.to_string())?;
+    let mut li = BytesStart::new("rdf:li");
+    li.push_attribute(("xml:lang", "x-default"));
+    writer
+        .write_event(Event::Start(li))
+        .map_err(|e| e.to_string())?;
+    writer
+        .write_event(Event::Text(BytesText::new(note)))
+        .map_err(|e| e.to_string())?;
+    writer
+        .write_event(Event::End(BytesEnd::new("rdf:li")))
+        .map_err(|e| e.to_string())?;
+    writer
+        .write_event(Event::End(BytesEnd::new("rdf:Alt")))
+        .map_err(|e| e.to_string())?;
+    writer
+        .write_event(Event::End(BytesEnd::new("dc:description")))
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn is_rdf_description(name: &[u8]) -> bool {
+    name == b"rdf:Description" || name == b"Description"
+}
+
+fn is_xmp_rating_tag(name: &[u8]) -> bool {
+    name == b"xmp:Rating" || name == b"xap:Rating"
+}
+
+fn is_xmp_label_tag(name: &[u8]) -> bool {
+    name == b"xmp:Label" || name == b"xap:Label"
+}
+
+fn is_dc_description_tag(name: &[u8]) -> bool {
+    name == b"dc:description"
+}
+
+fn rebuild_description_start(
+    element: &BytesStart<'_>,
+    reader: &Reader<&[u8]>,
+    is_primary: bool,
+    rating_str: &str,
+    label: &str,
+    need_dc_ns: bool,
+) -> Result<BytesStart<'static>, String> {
+    let tag_name = String::from_utf8_lossy(element.name().as_ref()).into_owned();
+    let mut rebuilt = BytesStart::new(tag_name);
+    let mut has_xmp_ns = false;
+    let mut has_dc_ns = false;
+
+    for attr in element.attributes() {
+        let attr = attr.map_err(|error| error.to_string())?;
+        let key = attr.key.as_ref();
+        if key == b"xmlns:xmp" {
+            has_xmp_ns = true;
+        } else if key == b"xmlns:dc" {
+            has_dc_ns = true;
+        }
+        if is_xmp_rating_tag(key) || is_xmp_label_tag(key) {
+            continue;
+        }
+        let key_str = String::from_utf8_lossy(key).into_owned();
+        let val = attr
+            .decode_and_unescape_value(reader.decoder())
+            .map_err(|error| error.to_string())?;
+        rebuilt.push_attribute((key_str.as_str(), val.as_ref()));
+    }
+
+    if is_primary {
+        if !has_xmp_ns {
+            rebuilt.push_attribute(("xmlns:xmp", "http://ns.adobe.com/xap/1.0/"));
+        }
+        if need_dc_ns && !has_dc_ns {
+            rebuilt.push_attribute(("xmlns:dc", "http://purl.org/dc/elements/1.1/"));
+        }
+        rebuilt.push_attribute(("xmp:Rating", rating_str));
+        rebuilt.push_attribute(("xmp:Label", label));
+    }
+
+    Ok(rebuilt.into_owned())
+}
+
+fn merge_existing_xmp_xml(
+    raw: &str,
+    decision: &str,
+    rating: u8,
+    color_label: &str,
+    note: &str,
+) -> Result<Option<String>, String> {
+    let label = xmp_label_for(decision, color_label);
+    let rating_str = rating.to_string();
+    let trimmed_note = note.trim();
+
+    let mut reader = Reader::from_str(raw);
+    reader.config_mut().trim_text(false);
+    let mut writer = Writer::new(Cursor::new(Vec::with_capacity(raw.len() + 256)));
+
+    let mut found_description = false;
+    let mut primary_open = false;
+    let mut primary_depth: usize = 0;
+    let mut secondary_open = false;
+    let mut secondary_depth: usize = 0;
+    let mut skip_depth: usize = 0;
+    let mut wrote_description = false;
+
+    loop {
+        match reader.read_event() {
+            Ok(Event::Eof) => break,
+            Ok(Event::Start(e)) => {
+                let name = e.name().as_ref().to_vec();
+                if skip_depth > 0 {
+                    skip_depth += 1;
+                    continue;
+                }
+                if !primary_open && !secondary_open && is_rdf_description(&name) {
+                    if !found_description {
+                        found_description = true;
+                        primary_open = true;
+                        primary_depth = 1;
+                        let rebuilt = rebuild_description_start(
+                            &e,
+                            &reader,
+                            true,
+                            &rating_str,
+                            label,
+                            !trimmed_note.is_empty(),
+                        )?;
+                        writer
+                            .write_event(Event::Start(rebuilt))
+                            .map_err(|err| err.to_string())?;
+                    } else {
+                        secondary_open = true;
+                        secondary_depth = 1;
+                        let rebuilt = rebuild_description_start(
+                            &e,
+                            &reader,
+                            false,
+                            &rating_str,
+                            label,
+                            false,
+                        )?;
+                        writer
+                            .write_event(Event::Start(rebuilt))
+                            .map_err(|err| err.to_string())?;
+                    }
+                    continue;
+                }
+                if primary_open {
+                    if primary_depth == 1
+                        && (is_xmp_rating_tag(&name)
+                            || is_xmp_label_tag(&name)
+                            || (!trimmed_note.is_empty() && is_dc_description_tag(&name)))
+                    {
+                        if !trimmed_note.is_empty()
+                            && is_dc_description_tag(&name)
+                            && !wrote_description
+                        {
+                            write_dc_description(&mut writer, trimmed_note)?;
+                            wrote_description = true;
+                        }
+                        skip_depth = 1;
+                        continue;
+                    }
+                    primary_depth += 1;
+                } else if secondary_open {
+                    if secondary_depth == 1
+                        && (is_xmp_rating_tag(&name)
+                            || is_xmp_label_tag(&name)
+                            || (!trimmed_note.is_empty() && is_dc_description_tag(&name)))
+                    {
+                        skip_depth = 1;
+                        continue;
+                    }
+                    secondary_depth += 1;
+                }
+                writer
+                    .write_event(Event::Start(e.into_owned()))
+                    .map_err(|err| err.to_string())?;
+            }
+            Ok(Event::Empty(e)) => {
+                let name = e.name().as_ref().to_vec();
+                if skip_depth > 0 {
+                    continue;
+                }
+                if !primary_open && !secondary_open && is_rdf_description(&name) {
+                    if !found_description {
+                        found_description = true;
+                        let rebuilt = rebuild_description_start(
+                            &e,
+                            &reader,
+                            true,
+                            &rating_str,
+                            label,
+                            !trimmed_note.is_empty(),
+                        )?;
+                        if trimmed_note.is_empty() {
+                            writer
+                                .write_event(Event::Empty(rebuilt))
+                                .map_err(|err| err.to_string())?;
+                        } else {
+                            let tag_name =
+                                String::from_utf8_lossy(rebuilt.name().as_ref()).into_owned();
+                            writer
+                                .write_event(Event::Start(rebuilt))
+                                .map_err(|err| err.to_string())?;
+                            write_dc_description(&mut writer, trimmed_note)?;
+                            wrote_description = true;
+                            writer
+                                .write_event(Event::End(BytesEnd::new(tag_name)))
+                                .map_err(|err| err.to_string())?;
+                        }
+                    } else {
+                        let rebuilt = rebuild_description_start(
+                            &e,
+                            &reader,
+                            false,
+                            &rating_str,
+                            label,
+                            false,
+                        )?;
+                        writer
+                            .write_event(Event::Empty(rebuilt))
+                            .map_err(|err| err.to_string())?;
+                    }
+                    continue;
+                }
+                if (primary_open && primary_depth == 1) || (secondary_open && secondary_depth == 1)
+                {
+                    if is_xmp_rating_tag(&name) || is_xmp_label_tag(&name) {
+                        continue;
+                    }
+                    if primary_open
+                        && primary_depth == 1
+                        && !trimmed_note.is_empty()
+                        && is_dc_description_tag(&name)
+                    {
+                        if !wrote_description {
+                            write_dc_description(&mut writer, trimmed_note)?;
+                            wrote_description = true;
+                        }
+                        continue;
+                    }
+                }
+                writer
+                    .write_event(Event::Empty(e.into_owned()))
+                    .map_err(|err| err.to_string())?;
+            }
+            Ok(Event::End(e)) => {
+                if skip_depth > 0 {
+                    skip_depth -= 1;
+                    continue;
+                }
+                if primary_open {
+                    primary_depth -= 1;
+                    if primary_depth == 0 {
+                        if !trimmed_note.is_empty() && !wrote_description {
+                            write_dc_description(&mut writer, trimmed_note)?;
+                            wrote_description = true;
+                        }
+                        primary_open = false;
+                    }
+                } else if secondary_open {
+                    secondary_depth -= 1;
+                    if secondary_depth == 0 {
+                        secondary_open = false;
+                    }
+                }
+                writer
+                    .write_event(Event::End(e.into_owned()))
+                    .map_err(|err| err.to_string())?;
+            }
+            Ok(event) => {
+                if skip_depth > 0 {
+                    continue;
+                }
+                writer
+                    .write_event(event.into_owned())
+                    .map_err(|err| err.to_string())?;
+            }
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+
+    if !found_description {
+        return Ok(None);
+    }
+    let bytes = writer.into_inner().into_inner();
+    String::from_utf8(bytes)
+        .map(Some)
+        .map_err(|error| error.to_string())
+}
+
 /// Safely creates or merges `xmp:Rating`, `xmp:Label`, and `dc:description` inside an XMP sidecar
 /// while preserving all existing Adobe Camera Raw / Lightroom / Capture One / IPTC tags.
 pub fn merge_xmp_content(
@@ -93,141 +402,162 @@ pub fn merge_xmp_content(
     color_label: &str,
     note: &str,
 ) -> String {
-    let label = xmp_label_for(decision, color_label);
-    let trimmed_note = note.trim();
-    let Some(raw) = existing.filter(|text| text.contains("<rdf:Description")) else {
-        let desc_block = if trimmed_note.is_empty() {
-            String::new()
-        } else {
-            format!(
-                "<dc:description><rdf:Alt><rdf:li xml:lang=\"x-default\">{}</rdf:li></rdf:Alt></dc:description>",
-                xml_escape(trimmed_note)
-            )
-        };
-        return if desc_block.is_empty() {
-            format!(
-                "<?xpacket begin=\"\u{feff}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?><x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"><rdf:Description xmlns:xmp=\"http://ns.adobe.com/xap/1.0/\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmp:Rating=\"{rating}\" xmp:Label=\"{label}\" /></rdf:RDF></x:xmpmeta><?xpacket end=\"w\"?>"
-            )
-        } else {
-            format!(
-                "<?xpacket begin=\"\u{feff}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?><x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"><rdf:Description xmlns:xmp=\"http://ns.adobe.com/xap/1.0/\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmp:Rating=\"{rating}\" xmp:Label=\"{label}\">{desc_block}</rdf:Description></rdf:RDF></x:xmpmeta><?xpacket end=\"w\"?>"
-            )
-        };
-    };
-
-    let mut content = raw.to_string();
-    let Some(desc_start) = content.find("<rdf:Description") else {
-        return merge_xmp_content(None, decision, rating, color_label, note);
-    };
-    let Some(rel_end) = content[desc_start..].find('>') else {
-        return merge_xmp_content(None, decision, rating, color_label, note);
-    };
-    let tag_end = desc_start + rel_end;
-    let self_closing = content[desc_start..tag_end].trim_end().ends_with('/');
-    let open_end = if self_closing {
-        content[desc_start..tag_end]
-            .rfind('/')
-            .map(|idx| desc_start + idx)
-            .unwrap_or(tag_end)
-    } else {
-        tag_end
-    };
-
-    let mut open_tag = content[desc_start..open_end].to_string();
-    if !open_tag.contains("xmlns:xmp=") {
-        open_tag.push_str(" xmlns:xmp=\"http://ns.adobe.com/xap/1.0/\"");
-    }
-    if !trimmed_note.is_empty() && !open_tag.contains("xmlns:dc=") && !content.contains("xmlns:dc=")
-    {
-        open_tag.push_str(" xmlns:dc=\"http://purl.org/dc/elements/1.1/\"");
-    }
-    open_tag = upsert_xml_attribute(&open_tag, "xmp:Rating", &rating.to_string());
-    open_tag = upsert_xml_attribute(&open_tag, "xmp:Label", label);
-
-    if self_closing {
-        if trimmed_note.is_empty() {
-            content.replace_range(desc_start..=tag_end, &format!("{open_tag} />"));
-        } else {
-            let desc_block = format!(
-                "<dc:description><rdf:Alt><rdf:li xml:lang=\"x-default\">{}</rdf:li></rdf:Alt></dc:description>",
-                xml_escape(trimmed_note)
-            );
-            content.replace_range(
-                desc_start..=tag_end,
-                &format!("{open_tag}>{desc_block}</rdf:Description>"),
-            );
-        }
-    } else {
-        content.replace_range(desc_start..tag_end, &open_tag);
-        if !trimmed_note.is_empty() {
-            let desc_block = format!(
-                "<dc:description><rdf:Alt><rdf:li xml:lang=\"x-default\">{}</rdf:li></rdf:Alt></dc:description>",
-                xml_escape(trimmed_note)
-            );
-            if let (Some(ds), Some(de)) = (
-                content.find("<dc:description"),
-                content.find("</dc:description>"),
-            ) {
-                if de > ds {
-                    content.replace_range(ds..de + "</dc:description>".len(), &desc_block);
-                }
-            } else if let Some(close_desc) = content.find("</rdf:Description>") {
-                content.insert_str(close_desc, &desc_block);
-            }
+    if let Some(raw) = existing {
+        if let Ok(Some(merged)) = merge_existing_xmp_xml(raw, decision, rating, color_label, note) {
+            return merged;
         }
     }
-
-    content
+    build_fresh_xmp(decision, rating, color_label, note)
 }
 
-fn upsert_xml_attribute(tag: &str, name: &str, value: &str) -> String {
-    let pattern = format!("{name}=\"");
-    if let Some(start) = tag.find(&pattern) {
-        let val_start = start + pattern.len();
-        if let Some(rel_end) = tag[val_start..].find('"') {
-            let mut updated = tag.to_string();
-            updated.replace_range(val_start..val_start + rel_end, &xml_escape(value));
-            return updated;
-        }
+fn apply_xmp_label_value(
+    raw_label: &str,
+    decision: &mut Option<String>,
+    color_label: &mut Option<String>,
+) {
+    let label_lower = raw_label.trim().to_ascii_lowercase();
+    match label_lower.as_str() {
+        "cadris keep" | "keep" | "pick" | "select" => *decision = Some("keep".to_string()),
+        "cadris reject" | "reject" => *decision = Some("reject".to_string()),
+        _ => {}
     }
-    format!("{tag} {name}=\"{}\"", xml_escape(value))
-}
-
-fn extract_xml_attribute(content: &str, name: &str) -> Option<String> {
-    let pattern = format!("{name}=\"");
-    let start = content.find(&pattern)? + pattern.len();
-    let end = start + content[start..].find('"')?;
-    Some(xml_unescape(&content[start..end]))
+    match label_lower.as_str() {
+        "red" | "紅" => *color_label = Some("red".to_string()),
+        "yellow" | "黃" => *color_label = Some("yellow".to_string()),
+        "blue" | "藍" => *color_label = Some("blue".to_string()),
+        "purple" | "紫" => *color_label = Some("purple".to_string()),
+        _ => {}
+    }
 }
 
 pub fn parse_xmp_metadata(
     content: &str,
 ) -> (Option<String>, Option<u8>, Option<String>, Option<String>) {
-    let rating = extract_xml_attribute(content, "xmp:Rating")
-        .and_then(|value| value.trim().parse::<u8>().ok())
-        .map(|value| value.min(5));
-    let label_raw = extract_xml_attribute(content, "xmp:Label").unwrap_or_default();
-    let label_lower = label_raw.trim().to_ascii_lowercase();
-    let decision = match label_lower.as_str() {
-        "cadris keep" | "keep" | "pick" | "select" => Some("keep".to_string()),
-        "cadris reject" | "reject" => Some("reject".to_string()),
-        _ => None,
-    };
-    let color_label = match label_lower.as_str() {
-        "red" | "紅" => Some("red".to_string()),
-        "yellow" | "黃" => Some("yellow".to_string()),
-        "blue" | "藍" => Some("blue".to_string()),
-        "purple" | "紫" => Some("purple".to_string()),
-        _ => None,
-    };
-    let note = content.find("<dc:description").and_then(|start| {
-        let tail = &content[start..];
-        let li_start = tail.find("<rdf:li")?;
-        let gt = tail[li_start..].find('>')? + li_start + 1;
-        let li_end = tail[gt..].find("</rdf:li>")? + gt;
-        let text = xml_unescape(tail[gt..li_end].trim());
-        (!text.is_empty()).then_some(text)
-    });
+    let mut reader = Reader::from_str(content);
+    reader.config_mut().trim_text(false);
+
+    let mut decision: Option<String> = None;
+    let mut rating: Option<u8> = None;
+    let mut color_label: Option<String> = None;
+    let mut note: Option<String> = None;
+    let mut note_is_default = false;
+
+    let mut in_rating = false;
+    let mut in_label = false;
+    let mut in_dc_description = false;
+    let mut in_rdf_li = false;
+    let mut current_li_default = false;
+    let mut text_buf = String::new();
+
+    let inspect_description_attrs =
+        |element: &BytesStart<'_>,
+         reader: &Reader<&[u8]>,
+         decision: &mut Option<String>,
+         rating: &mut Option<u8>,
+         color_label: &mut Option<String>| {
+            for attr in element.attributes().flatten() {
+                let key = attr.key.as_ref();
+                let Ok(val) = attr.decode_and_unescape_value(reader.decoder()) else {
+                    continue;
+                };
+                if is_xmp_rating_tag(key) {
+                    if let Ok(parsed) = val.trim().parse::<u8>() {
+                        *rating = Some(parsed.min(5));
+                    }
+                } else if is_xmp_label_tag(key) {
+                    apply_xmp_label_value(val.as_ref(), decision, color_label);
+                }
+            }
+        };
+
+    loop {
+        match reader.read_event() {
+            Ok(Event::Eof) => break,
+            Ok(Event::Start(e)) => {
+                let name = e.name().as_ref().to_vec();
+                if is_rdf_description(&name) {
+                    inspect_description_attrs(
+                        &e,
+                        &reader,
+                        &mut decision,
+                        &mut rating,
+                        &mut color_label,
+                    );
+                } else if is_xmp_rating_tag(&name) {
+                    in_rating = true;
+                    text_buf.clear();
+                } else if is_xmp_label_tag(&name) {
+                    in_label = true;
+                    text_buf.clear();
+                } else if is_dc_description_tag(&name) {
+                    in_dc_description = true;
+                } else if in_dc_description && (name == b"rdf:li" || name == b"li") {
+                    in_rdf_li = true;
+                    text_buf.clear();
+                    current_li_default = e.attributes().flatten().any(|attr| {
+                        attr.key.as_ref() == b"xml:lang"
+                            && attr
+                                .decode_and_unescape_value(reader.decoder())
+                                .is_ok_and(|value| value.eq_ignore_ascii_case("x-default"))
+                    });
+                }
+            }
+            Ok(Event::Empty(e)) => {
+                let name = e.name().as_ref().to_vec();
+                if is_rdf_description(&name) {
+                    inspect_description_attrs(
+                        &e,
+                        &reader,
+                        &mut decision,
+                        &mut rating,
+                        &mut color_label,
+                    );
+                }
+            }
+            Ok(Event::Text(e)) => {
+                if in_rating || in_label || in_rdf_li {
+                    if let Ok(decoded) = e.unescape() {
+                        text_buf.push_str(decoded.as_ref());
+                    }
+                }
+            }
+            Ok(Event::CData(e)) => {
+                if in_rating || in_label || in_rdf_li {
+                    text_buf.push_str(&String::from_utf8_lossy(e.as_ref()));
+                }
+            }
+            Ok(Event::End(e)) => {
+                let name = e.name().as_ref().to_vec();
+                if in_rating && is_xmp_rating_tag(&name) {
+                    if let Ok(parsed) = text_buf.trim().parse::<u8>() {
+                        rating = Some(parsed.min(5));
+                    }
+                    in_rating = false;
+                    text_buf.clear();
+                } else if in_label && is_xmp_label_tag(&name) {
+                    apply_xmp_label_value(&text_buf, &mut decision, &mut color_label);
+                    in_label = false;
+                    text_buf.clear();
+                } else if in_rdf_li && (name == b"rdf:li" || name == b"li") {
+                    let trimmed = text_buf.trim();
+                    if !trimmed.is_empty()
+                        && (note.is_none() || (current_li_default && !note_is_default))
+                    {
+                        note = Some(trimmed.to_string());
+                        note_is_default = current_li_default;
+                    }
+                    in_rdf_li = false;
+                    current_li_default = false;
+                    text_buf.clear();
+                } else if in_dc_description && is_dc_description_tag(&name) {
+                    in_dc_description = false;
+                }
+            }
+            Err(_) => break,
+            _ => {}
+        }
+    }
+
     (decision, rating, color_label, note)
 }
 

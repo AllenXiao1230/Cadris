@@ -1,4 +1,4 @@
-use crate::models::{IndexedPhoto, Photo};
+use crate::models::{FaceFocusMetric, IndexedPhoto, Photo};
 use rusqlite::{params, Connection};
 use std::{
     collections::{HashMap, HashSet},
@@ -11,8 +11,28 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-const MANIFEST_SCHEMA_VERSION: u32 = 10;
+const MANIFEST_SCHEMA_VERSION: u32 = 11;
 static BATCH_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Clone, Debug)]
+pub struct CachedAssistanceFrame {
+    pub relative_path: String,
+    pub size: u64,
+    pub modified_at: u64,
+    pub engine: String,
+    pub model_signature: String,
+    pub hash: u64,
+    pub blur_hint: bool,
+    pub blink_hint: bool,
+    pub exposure_hint: Option<String>,
+    pub eye_hint: Option<String>,
+    pub sharpness_score: u8,
+    pub aesthetic_score: Option<u8>,
+    pub quality_score: u8,
+    pub face_count: u8,
+    pub faces: Vec<FaceFocusMetric>,
+    pub focus_note: Option<String>,
+}
 
 struct CachedManifest {
     root: PathBuf,
@@ -133,9 +153,29 @@ pub fn open_manifest(root: &Path) -> Result<Connection, String> {
                 CREATE TABLE IF NOT EXISTS native_sync_queue (
                     relative_path TEXT PRIMARY KEY NOT NULL,
                     decision TEXT NOT NULL,
+                    color_label TEXT NOT NULL DEFAULT 'none',
                     queued_at INTEGER NOT NULL,
                     attempts INTEGER NOT NULL DEFAULT 0,
                     last_error TEXT
+                );
+                CREATE TABLE IF NOT EXISTS ai_assistance_cache (
+                    relative_path TEXT PRIMARY KEY NOT NULL,
+                    size INTEGER NOT NULL,
+                    modified_at INTEGER NOT NULL,
+                    engine TEXT NOT NULL,
+                    model_signature TEXT NOT NULL,
+                    hash INTEGER NOT NULL,
+                    blur_hint INTEGER NOT NULL,
+                    blink_hint INTEGER NOT NULL,
+                    exposure_hint TEXT,
+                    eye_hint TEXT,
+                    sharpness_score INTEGER NOT NULL,
+                    aesthetic_score INTEGER,
+                    quality_score INTEGER NOT NULL,
+                    face_count INTEGER NOT NULL,
+                    faces_json TEXT NOT NULL,
+                    focus_note TEXT,
+                    updated_at INTEGER NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS library_photos (
                     relative_path TEXT PRIMARY KEY NOT NULL,
@@ -259,6 +299,14 @@ pub fn open_manifest(root: &Path) -> Result<Connection, String> {
                 "TEXT NOT NULL DEFAULT 'none'",
             )?;
             add_table_column(&connection, "decisions", "note", "TEXT NOT NULL DEFAULT ''")?;
+        }
+        if current_version < 11 {
+            add_table_column(
+                &connection,
+                "native_sync_queue",
+                "color_label",
+                "TEXT NOT NULL DEFAULT 'none'",
+            )?;
         }
         connection
             .execute_batch(&format!("PRAGMA user_version = {MANIFEST_SCHEMA_VERSION};"))
@@ -467,6 +515,9 @@ pub fn index_photos(
                    AND NOT EXISTS (SELECT 1 FROM decision_migration_conflicts WHERE old_path = ?1)",
             )
             .map_err(|error| format!("無法準備同步佇列清理：{error}"))?;
+        let mut delete_ai_cache = transaction
+            .prepare_cached("DELETE FROM ai_assistance_cache WHERE relative_path = ?1")
+            .map_err(|error| format!("無法準備 AI 快取清理：{error}"))?;
         for removed_path in existing
             .keys()
             .filter(|relative_path| !current_paths.contains(relative_path.as_str()))
@@ -480,6 +531,9 @@ pub fn index_photos(
             delete_sync
                 .execute([removed_path])
                 .map_err(|error| format!("無法移除過期同步佇列：{error}"))?;
+            delete_ai_cache
+                .execute([removed_path])
+                .map_err(|error| format!("無法移除過期 AI 快取：{error}"))?;
         }
         for photo in photos {
             let fingerprint = fingerprints
@@ -633,6 +687,133 @@ pub fn current_decision_with_updated_at(
         Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
         Err(error) => Err(format!("無法讀取既有決定：{error}")),
     }
+}
+
+pub fn current_color_label(
+    connection: &rusqlite::Transaction<'_>,
+    relative_path: &str,
+) -> Result<String, String> {
+    let mut statement = connection
+        .prepare_cached("SELECT color_label FROM decisions WHERE relative_path = ?1")
+        .map_err(|error| format!("無法讀取既有色彩標籤：{error}"))?;
+    match statement.query_row([relative_path], |row| {
+        Ok(row
+            .get::<_, Option<String>>(0)?
+            .unwrap_or_else(|| "none".into()))
+    }) {
+        Ok(value) => Ok(value),
+        Err(rusqlite::Error::QueryReturnedNoRows) => Ok("none".into()),
+        Err(error) => Err(format!("無法讀取既有色彩標籤：{error}")),
+    }
+}
+
+pub fn read_ai_assistance_cache(
+    connection: &Connection,
+) -> Result<HashMap<String, CachedAssistanceFrame>, String> {
+    let mut statement = connection
+        .prepare_cached(
+            "SELECT relative_path, size, modified_at, engine, model_signature, hash,
+                    blur_hint, blink_hint, exposure_hint, eye_hint, sharpness_score,
+                    aesthetic_score, quality_score, face_count, faces_json, focus_note
+             FROM ai_assistance_cache",
+        )
+        .map_err(|error| format!("無法讀取 AI 分析快取：{error}"))?;
+    let rows = statement
+        .query_map([], |row| {
+            let faces_json: String = row.get(14)?;
+            let faces =
+                serde_json::from_str::<Vec<FaceFocusMetric>>(&faces_json).unwrap_or_default();
+            Ok((
+                row.get::<_, String>(0)?,
+                CachedAssistanceFrame {
+                    relative_path: row.get(0)?,
+                    size: row.get::<_, i64>(1)? as u64,
+                    modified_at: row.get::<_, i64>(2)? as u64,
+                    engine: row.get(3)?,
+                    model_signature: row.get(4)?,
+                    hash: row.get::<_, i64>(5)? as u64,
+                    blur_hint: row.get::<_, i64>(6)? != 0,
+                    blink_hint: row.get::<_, i64>(7)? != 0,
+                    exposure_hint: row.get(8)?,
+                    eye_hint: row.get(9)?,
+                    sharpness_score: row.get::<_, u8>(10)?,
+                    aesthetic_score: row.get::<_, Option<u8>>(11)?,
+                    quality_score: row.get::<_, u8>(12)?,
+                    face_count: row.get::<_, u8>(13)?,
+                    faces,
+                    focus_note: row.get(15)?,
+                },
+            ))
+        })
+        .map_err(|error| format!("無法讀取 AI 分析快取：{error}"))?;
+    rows.map(|row| row.map_err(|error| format!("無法讀取 AI 分析快取：{error}")))
+        .collect()
+}
+
+pub fn upsert_ai_assistance_cache(
+    connection: &mut Connection,
+    entries: &[CachedAssistanceFrame],
+) -> Result<(), String> {
+    if entries.is_empty() {
+        return Ok(());
+    }
+    let transaction = connection
+        .transaction()
+        .map_err(|error| format!("無法開始寫入 AI 分析快取：{error}"))?;
+    {
+        let mut stmt = transaction
+            .prepare_cached(
+                "INSERT INTO ai_assistance_cache(
+                    relative_path, size, modified_at, engine, model_signature, hash,
+                    blur_hint, blink_hint, exposure_hint, eye_hint, sharpness_score,
+                    aesthetic_score, quality_score, face_count, faces_json, focus_note, updated_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, unixepoch())
+                 ON CONFLICT(relative_path) DO UPDATE SET
+                    size = excluded.size,
+                    modified_at = excluded.modified_at,
+                    engine = excluded.engine,
+                    model_signature = excluded.model_signature,
+                    hash = excluded.hash,
+                    blur_hint = excluded.blur_hint,
+                    blink_hint = excluded.blink_hint,
+                    exposure_hint = excluded.exposure_hint,
+                    eye_hint = excluded.eye_hint,
+                    sharpness_score = excluded.sharpness_score,
+                    aesthetic_score = excluded.aesthetic_score,
+                    quality_score = excluded.quality_score,
+                    face_count = excluded.face_count,
+                    faces_json = excluded.faces_json,
+                    focus_note = excluded.focus_note,
+                    updated_at = unixepoch()",
+            )
+            .map_err(|error| format!("無法準備 AI 分析快取寫入：{error}"))?;
+        for entry in entries {
+            let faces_json = serde_json::to_string(&entry.faces)
+                .map_err(|error| format!("無法序列化人臉資訊：{error}"))?;
+            stmt.execute(params![
+                &entry.relative_path,
+                entry.size as i64,
+                entry.modified_at as i64,
+                &entry.engine,
+                &entry.model_signature,
+                entry.hash as i64,
+                i64::from(entry.blur_hint),
+                i64::from(entry.blink_hint),
+                &entry.exposure_hint,
+                &entry.eye_hint,
+                entry.sharpness_score,
+                entry.aesthetic_score,
+                entry.quality_score,
+                entry.face_count,
+                faces_json,
+                &entry.focus_note,
+            ])
+            .map_err(|error| format!("無法儲存 AI 分析快取：{error}"))?;
+        }
+    }
+    transaction
+        .commit()
+        .map_err(|error| format!("無法完成寫入 AI 分析快取：{error}"))
 }
 
 pub fn configured_cache_limit_mb(connection: &Connection) -> u64 {

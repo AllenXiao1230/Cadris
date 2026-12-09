@@ -2,7 +2,7 @@ use crate::{
     commands::run_blocking,
     core::{
         ai::AiState,
-        assistance::analyze_library_assistance,
+        assistance::{analyze_library_assistance, load_cached_library_assistance},
         db::{search_index, DbState},
         protocol::{evict_preview_outside_root, register_preview_source, PreviewState},
         scan::scan_library_worker,
@@ -126,20 +126,35 @@ pub fn watch_library(
 #[tauri::command]
 pub async fn analyze_assistance(
     app: tauri::AppHandle,
+    db: State<'_, DbState>,
     ai_state: State<'_, AiState>,
     root: String,
     relative_paths: Vec<String>,
 ) -> Result<Vec<AssistanceResult>, String> {
+    let db = db.inner().clone();
     let ai_state = ai_state.inner().clone();
     run_blocking(move || {
         analyze_library_assistance(
             Path::new(&root),
             relative_paths,
             Some(&ai_state),
+            Some(&db),
             Some(&app),
         )
     })
     .await
+}
+
+#[tauri::command]
+pub async fn cached_assistance(
+    db: State<'_, DbState>,
+    ai_state: State<'_, AiState>,
+    root: String,
+) -> Result<Vec<AssistanceResult>, String> {
+    let db = db.inner().clone();
+    let ai_state = ai_state.inner().clone();
+    run_blocking(move || load_cached_library_assistance(Path::new(&root), &db, Some(&ai_state)))
+        .await
 }
 
 #[tauri::command]

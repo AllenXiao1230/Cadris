@@ -2,7 +2,8 @@ import { useCallback, useEffect, useRef, useState, type PointerEvent, type RefOb
 import { colorLabels, defaultShortcuts, labels, LOUPE_MAX_SCALE, LOUPE_MIN_SCALE } from "../../lib/constants";
 import { bytes, isMacPlatform, ratingLabel, shortcutLabel } from "../../lib/format";
 import { GLASS_LIVE_OVERLAY_OPTICS } from "../../lib/glassOptics";
-import { buildClippingOverlay, buildFocusPeakingOverlay } from "../../lib/imageDiagnostics";
+import { runImageDiagnostics } from "../../lib/diagnosticsRunner";
+import type { HistogramData } from "../../lib/imageDiagnostics";
 import type {
   AssistanceResult,
   BurstInfo,
@@ -150,9 +151,18 @@ export function LoupeView({
 }: LoupeViewProps) {
   const [fitScale, setFitScale] = useState(1);
   const [loadedImage, setLoadedImage] = useState<HTMLImageElement | null>(null);
+  const [histogram, setHistogram] = useState<HistogramData | null>(null);
   const [noteDraft, setNoteDraft] = useState(current.note ?? "");
   const noteTimerRef = useRef<number | null>(null);
   const overlayCanvasRef = useRef<HTMLCanvasElement>(null);
+  const sampleCacheRef = useRef<{
+    key: string;
+    maxEdge: number;
+    width: number;
+    height: number;
+    pixels: Uint8ClampedArray;
+  } | null>(null);
+  const histogramKeyRef = useRef<string | null>(null);
   const scaleRef = useRef(scale);
   scaleRef.current = scale;
   const onScaleRef = useRef(onScale);
@@ -172,6 +182,9 @@ export function LoupeView({
   useEffect(() => {
     setFitScale(1);
     setLoadedImage(null);
+    setHistogram(null);
+    sampleCacheRef.current = null;
+    histogramKeyRef.current = null;
     if (noteTimerRef.current !== null) {
       window.clearTimeout(noteTimerRef.current);
       noteTimerRef.current = null;
@@ -234,44 +247,95 @@ export function LoupeView({
   };
 
   useEffect(() => {
+    const needOverlay = showClipping || showFocusPeaking;
     const canvas = overlayCanvasRef.current;
-    if (!canvas) return;
-    if ((!showClipping && !showFocusPeaking) || !loadedImage || !loadedImage.complete || loadedImage.naturalWidth < 2) {
-      const ctx = canvas.getContext("2d");
-      ctx?.clearRect(0, 0, canvas.width, canvas.height);
+    if (!loadedImage || !loadedImage.complete || loadedImage.naturalWidth < 2 || loadedImage.naturalHeight < 2) {
+      if (canvas) {
+        const ctx = canvas.getContext("2d");
+        ctx?.clearRect(0, 0, canvas.width, canvas.height);
+      }
+      setHistogram(null);
       return;
     }
-    const maxEdge = 960;
-    const ratio = Math.min(1, maxEdge / Math.max(loadedImage.naturalWidth, loadedImage.naturalHeight));
-    const w = Math.max(2, Math.round(loadedImage.naturalWidth * ratio));
-    const h = Math.max(2, Math.round(loadedImage.naturalHeight * ratio));
-    canvas.width = w;
-    canvas.height = h;
-    const ctx = canvas.getContext("2d", { willReadFrequently: true });
-    if (!ctx) return;
-    try {
-      ctx.drawImage(loadedImage, 0, 0, w, h);
-      const source = ctx.getImageData(0, 0, w, h).data;
-      const combined = new Uint8ClampedArray(source.length);
-      if (showFocusPeaking) {
-        const peaking = buildFocusPeakingOverlay(source, w, h);
-        combined.set(peaking);
+
+    const imageKey = `${current.relativePath}|${loadedImage.currentSrc || loadedImage.src}`;
+    const targetMaxEdge = needOverlay ? 720 : 256;
+    const needHistogram = histogramKeyRef.current !== imageKey;
+    if (!needOverlay && !needHistogram) {
+      if (canvas) {
+        const ctx = canvas.getContext("2d");
+        ctx?.clearRect(0, 0, canvas.width, canvas.height);
       }
-      if (showClipping) {
-        const clipping = buildClippingOverlay(source);
-        for (let i = 0; i < clipping.length; i += 4) {
-          if (clipping[i + 3] > 0) {
-            combined[i] = clipping[i];
-            combined[i + 1] = clipping[i + 1];
-            combined[i + 2] = clipping[i + 2];
-            combined[i + 3] = clipping[i + 3];
-          }
-        }
-      }
-      ctx.putImageData(new ImageData(combined, w, h), 0, 0);
-    } catch {
-      ctx.clearRect(0, 0, w, h);
+      return;
     }
+
+    let sample = sampleCacheRef.current;
+    if (!sample || sample.key !== imageKey || sample.maxEdge < targetMaxEdge) {
+      try {
+        const ratio = Math.min(1, targetMaxEdge / Math.max(loadedImage.naturalWidth, loadedImage.naturalHeight));
+        const w = Math.max(2, Math.round(loadedImage.naturalWidth * ratio));
+        const h = Math.max(2, Math.round(loadedImage.naturalHeight * ratio));
+        const offscreen = document.createElement("canvas");
+        offscreen.width = w;
+        offscreen.height = h;
+        const offCtx = offscreen.getContext("2d", { willReadFrequently: true });
+        if (!offCtx) {
+          setHistogram(null);
+          return;
+        }
+        offCtx.drawImage(loadedImage, 0, 0, w, h);
+        const pixels = offCtx.getImageData(0, 0, w, h).data;
+        sample = { key: imageKey, maxEdge: targetMaxEdge, width: w, height: h, pixels };
+        sampleCacheRef.current = sample;
+      } catch {
+        setHistogram(null);
+        if (canvas) {
+          const ctx = canvas.getContext("2d");
+          ctx?.clearRect(0, 0, canvas.width, canvas.height);
+        }
+        return;
+      }
+    }
+
+    let cancelled = false;
+    void runImageDiagnostics({
+      source: sample.pixels,
+      width: sample.width,
+      height: sample.height,
+      needHistogram,
+      needClipping: showClipping,
+      needPeaking: showFocusPeaking,
+    }).then((result) => {
+      if (cancelled) return;
+      if (result.histogram) {
+        histogramKeyRef.current = imageKey;
+        setHistogram(result.histogram);
+      }
+      const overlayCanvas = overlayCanvasRef.current;
+      if (!overlayCanvas) return;
+      if (!needOverlay || !result.overlay) {
+        const ctx = overlayCanvas.getContext("2d");
+        ctx?.clearRect(0, 0, overlayCanvas.width, overlayCanvas.height);
+        return;
+      }
+      overlayCanvas.width = result.width;
+      overlayCanvas.height = result.height;
+      const ctx = overlayCanvas.getContext("2d");
+      if (!ctx) return;
+      try {
+        ctx.putImageData(
+          new ImageData(new Uint8ClampedArray(result.overlay), result.width, result.height),
+          0,
+          0,
+        );
+      } catch {
+        ctx.clearRect(0, 0, result.width, result.height);
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
   }, [loadedImage, current.relativePath, showClipping, showFocusPeaking]);
 
   const actualScale = fitScale * scale;
@@ -404,7 +468,7 @@ export function LoupeView({
         <span className={`loupe-decision-pill ${current.decision}`}>{labels[current.decision]}</span>
         <h2>{current.name}</h2>
         <p>{current.relativePath}</p>
-        <LoupeHistogram imageElement={loadedImage} imageKey={current.relativePath} />
+        <LoupeHistogram histogram={histogram} />
         {assistance?.faces && assistance.faces.length > 0 && onFocusFace && (
           <section className="face-focus-strip" aria-label="人臉對焦檢視">
             <b>人臉對焦（按 {shortcutLabel(shortcuts["cycle-face-focus"])} 巡檢）</b>

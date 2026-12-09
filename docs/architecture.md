@@ -23,9 +23,16 @@ Cadris/
 │   │   ├── library.ts                 # RAW 配對、連拍分組、多選、快取鍵與格點導覽
 │   │   ├── library.test.ts            # 圖庫規則 Node 單元測試
 │   │   ├── thumbnailCache.ts          # 預覽來源 LRU 快取、世代防護與優先權排程佇列
-│   │   └── thumbnailCache.test.ts     # 排程佇列、世代競爭與併發上限測試
+│   │   ├── thumbnailCache.test.ts     # 排程佇列、世代競爭與併發上限測試
+│   │   ├── imageDiagnostics.ts        # RGB 直方圖、曝光溢位與 Sobel 對焦峰值純演算法
+│   │   └── diagnosticsRunner.ts       # Web Worker 非同步影像診斷排程器（自動降級主執行緒）
+│   ├── workers/
+│   │   └── diagnostics.worker.ts      # 單張直方圖與疊層計算背景 Worker（Transferable）
 │   ├── hooks/
-│   │   ├── useAiAssistance.ts         # 離線 AI 模型狀態、下載與分析進度管理
+│   │   ├── useAiAssistance.ts         # 離線 AI 模型狀態、快取還原、下載與分析進度管理
+│   │   ├── useReviewActions.ts        # 旗標、星等、色彩標籤、備註、復原與批次套用邏輯
+│   │   ├── useDeliveryTools.ts        # 複製精選、XMP 合併、匯入決定與外部編輯器整合
+│   │   ├── useCommandPaletteItems.ts  # 命令面板動態指令與快捷鍵清單
 │   │   ├── usePreferences.ts          # 偏好設定狀態與持久化同步
 │   │   ├── useViewportPanZoom.ts      # 單張／比較檢視縮放與平移控制
 │   │   └── usePhotoKeyboard.ts        # 全域鍵盤操作與快捷鍵錄製
@@ -55,13 +62,17 @@ Cadris/
 │       │   ├── db.rs                  # SQLite manifest 開啟、遷移與全文索引
 │       │   ├── paths.rs               # 路徑邊界檢查、副檔名過濾與安全枚舉
 │       │   ├── scan.rs                # 並行掃描、EXIF 解析、BLAKE3 指紋與重命名遷移
-│       │   ├── thumbnails.rs          # 影像解碼、縮圖生成與 LRU 磁碟快取修剪
+│       │   ├── thumbnails/            # 模組化影像解碼與快取子系統
+│       │   │   ├── mod.rs             # 執行緒池、in-flight 鎖與縮圖生成入口
+│       │   │   ├── raw_preview.rs     # TIFF / RAF / Canon CR3 內嵌 JPEG 預覽擷取
+│       │   │   ├── decode.rs          # Rust 解碼、macOS ImageIO FFI 與 sips 退路
+│       │   │   └── cache.rs           # BLAKE3 快取鍵、魔術位元組驗證與 LRU 修剪
 │       │   ├── protocol.rs            # 自訂 cadris-photo URI 協定與 token 映射
-│       │   ├── sync.rs                # macOS Finder xattr 標籤寫入與重試佇列
+│       │   ├── sync.rs                # macOS Finder xattr 旗標／色標合併寫入與非同步重試佇列
 │       │   ├── watcher.rs             # 外部資料夾變更監看與事件節流
-│       │   ├── ai.rs                  # ONNX Runtime（CoreML / DirectML / CPU）與離線模型管理
-│       │   ├── assistance.rs          # 多尺度清晰度、人像對焦、NIMA 美學評分與最佳照片推薦
-│       │   └── export.rs              # CSV / JSON / XMP 非破壞式匯出
+│       │   ├── ai.rs                  # ONNX Runtime（CoreML / DirectML / CPU）與離線模型管理（含 OCEC 批次推論）
+│       │   ├── assistance.rs          # 多尺度清晰度、人像對焦、美學評分、SQLite 增量快取與最佳推薦
+│       │   └── export.rs              # CSV / JSON 與 quick-xml 標準 XMP Sidecar 讀寫合併
 │       └── tests.rs                   # Rust 單元與整合測試
 ├── docs/
 │   ├── architecture.md                # 本文件
@@ -97,7 +108,8 @@ Cadris 採「前端管理檢視與互動狀態、Rust 負責檔案系統與持�
 | `commands::library` | `search_library` | 使用 SQLite FTS 索引搜尋檔名、相機、鏡頭等中繼資料 |
 | `commands::library` | `thumbnail_for` | 取得或生成 `grid` / `detail` / `original` 預覽並註冊 `cadris-photo` URL |
 | `commands::library` | `watch_library` | 啟動目前圖庫資料夾的外部檔案變更監看 |
-| `commands::library` | `analyze_assistance` | 以本機視覺引擎與已安裝 ONNX 模型（NIMA 美學 + UltraFace 人像對焦）分析模糊、曝光、相似度與推薦最佳照片 |
+| `commands::library` | `analyze_assistance` | 以本機視覺引擎與已安裝 ONNX 模型增量分析模糊、閉眼、曝光、相似度並將結果快取至 SQLite |
+| `commands::library` | `cached_assistance` | 重開圖庫時從 SQLite `ai_assistance_cache` 秒級還原相符版本的 AI 分析結果 |
 | `commands::library` | `ai_model_status` | 查詢目前硬體加速器（CoreML / DirectML / CPU）與離線 ONNX 模型安裝狀態 |
 | `commands::library` | `download_ai_models` | 下載並驗證離線 ONNX 模型至應用程式資料目錄（發送 `cadris://ai-download-progress`） |
 | `commands::library` | `delete_ai_models` | 移除已下載的離線 ONNX 模型檔案以釋放空間 |
@@ -151,9 +163,9 @@ Cadris 採「前端管理檢視與互動狀態、Rust 負責檔案系統與持�
 
 ## 資料庫與圖庫安全性
 
-- 每個照片資料夾內的 `.cadris/manifest.sqlite` 使用 SQLite WAL 模式（目前 schema 版本為 10），保存照片索引、全文搜尋表、旗標、星等、色彩標籤與單張備註、決策歷程、工作階段（含上次篩選條件 `active_filter`）、快照、連拍最佳照片、路徑遷移衝突、預覽失敗紀錄與原生同步佇列。
+- 每個照片資料夾內的 `.cadris/manifest.sqlite` 使用 SQLite WAL 模式（目前 schema 版本為 11），保存照片索引、全文搜尋表、旗標、星等、色彩標籤與單張備註、決策歷程、工作階段（含上次篩選條件 `active_filter`）、快照、連拍最佳照片、AI 分析結果快取（`ai_assistance_cache`）、路徑遷移衝突、預覽失敗紀錄與原生同步佇列（含 `color_label`）。
 - **非破壞性保證**：核心流程永不移動、重新命名或刪除原始照片檔案；清除快取只會移除 `.cadris/thumbnails/`，不會動到 `manifest.sqlite` 或原始照片。
-- **macOS Finder 標籤同步**：透過 `xattr` 讀寫 `com.apple.metadata:_kMDItemUserTags`（binary plist），只管理 `Cadris: Keep` 與 `Cadris: Reject` 兩個標籤並完整保留其他既有標籤。失敗項目留在 `native_sync_queue` 供重試或修復。
+- **macOS Finder 標籤同步**：透過 `xattr` 讀寫 `com.apple.metadata:_kMDItemUserTags`（binary plist），透過 `native_sync_queue` 非同步單次合併寫入 `Cadris: Keep/Reject` 與 `Cadris: Red/Yellow/Blue/Purple` 標籤並完整保留其他既有標籤。失敗項目留在佇列供重試或修復。
 
 ## 測試與品質把關
 

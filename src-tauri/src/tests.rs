@@ -770,6 +770,7 @@ fn ai_assistance_distinguishes_sharp_and_blurry_frames_and_picks_best() {
         vec!["frame-sharp.jpg".into(), "frame-blurry.jpg".into()],
         Some(&ai_state),
         None,
+        None,
     )
     .unwrap();
     assert_eq!(results.len(), 2);
@@ -826,9 +827,14 @@ fn onnx_models_run_end_to_end_when_present() {
         eye_prob.is_some_and(|prob| (0.0..=1.0).contains(&prob)),
         "expected OCEC blink probability in 0..=1, got {eye_prob:?}"
     );
-    let results =
-        analyze_library_assistance(&directory, vec!["sample.jpg".into()], Some(&ai_state), None)
-            .unwrap();
+    let results = analyze_library_assistance(
+        &directory,
+        vec!["sample.jpg".into()],
+        Some(&ai_state),
+        None,
+        None,
+    )
+    .unwrap();
     assert_eq!(results.len(), 1);
     let entry = &results[0];
     assert!(
@@ -1353,4 +1359,195 @@ fn ai_download_agent_uses_native_tls_and_fetches_models_when_enabled() {
         blake3::hash(&bytes).to_hex().as_str(),
         "5c56c4a533b78e6639f2f36379f6aec283315fb32db52687295839d6a9a9602b"
     );
+}
+
+#[test]
+fn ai_assistance_cache_reuses_unchanged_frames_and_invalidates_on_change() {
+    use crate::core::assistance::load_cached_library_assistance;
+    use crate::core::db::read_ai_assistance_cache;
+
+    let root = test_directory("ai-cache-sqlite");
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+
+    let mut sharp = image::RgbImage::new(180, 140);
+    for (x, y, px) in sharp.enumerate_pixels_mut() {
+        let hi = ((x / 3) + (y / 3)) % 2 == 0;
+        let v = if hi { 235 } else { 20 };
+        *px = image::Rgb([v, v, v]);
+    }
+    let photo_path = root.join("shot.jpg");
+    sharp.save(&photo_path).unwrap();
+
+    let db = DbState::default();
+    let metadata = fs::metadata(&photo_path).unwrap();
+    let mut indexed_photo = test_photo(&root, "shot.jpg");
+    indexed_photo.size = metadata.len();
+    indexed_photo.modified_at = crate::core::paths::modified_at(&metadata);
+    let mut fps = HashMap::new();
+    fps.insert("shot.jpg".into(), "fp-1".into());
+    db.with_manifest(&root, |connection, _| {
+        index_photos(connection, &[indexed_photo], &fps, &HashMap::new())
+    })
+    .unwrap();
+
+    let first =
+        analyze_library_assistance(&root, vec!["shot.jpg".into()], None, Some(&db), None).unwrap();
+    assert_eq!(first.len(), 1);
+
+    let cached_rows = db
+        .with_manifest(&root, |connection, _| read_ai_assistance_cache(connection))
+        .unwrap();
+    assert_eq!(cached_rows.len(), 1);
+    assert_eq!(
+        cached_rows["shot.jpg"].quality_score,
+        first[0].quality_score
+    );
+
+    // Mutate cached score in SQLite to prove second run + load_cached_library_assistance actually reuse SQLite cache.
+    db.with_manifest(&root, |connection, _| {
+        connection
+            .execute(
+                "UPDATE ai_assistance_cache SET quality_score = 91 WHERE relative_path = 'shot.jpg'",
+                [],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    })
+    .unwrap();
+
+    let restored = load_cached_library_assistance(&root, &db, None).unwrap();
+    assert_eq!(restored.len(), 1);
+    assert_eq!(restored[0].quality_score, 91);
+
+    let reused =
+        analyze_library_assistance(&root, vec!["shot.jpg".into()], None, Some(&db), None).unwrap();
+    assert_eq!(reused[0].quality_score, 91);
+
+    // Modify photo bytes so size changes -> cache must invalidate and recompute real score.
+    let blurry = image::RgbImage::from_pixel(120, 90, image::Rgb([128, 128, 128]));
+    blurry.save(&photo_path).unwrap();
+    let recomputed =
+        analyze_library_assistance(&root, vec!["shot.jpg".into()], None, Some(&db), None).unwrap();
+    assert_ne!(recomputed[0].quality_score, 91);
+    assert!(recomputed[0].blur_hint);
+
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn xmp_quick_xml_handles_single_quotes_child_elements_and_multiple_descriptions() {
+    use crate::core::export::{merge_xmp_content, parse_xmp_metadata};
+
+    let external_xmp = r#"<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?>
+<x:xmpmeta xmlns:x='adobe:ns:meta/'>
+  <rdf:RDF xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'>
+    <rdf:Description rdf:about='' xmlns:xmp='http://ns.adobe.com/xap/1.0/' xmlns:crs='http://ns.adobe.com/camera-raw-settings/1.0/' crs:Exposure2012='+0.75'>
+      <xmp:Rating>4</xmp:Rating>
+      <xmp:Label>Blue</xmp:Label>
+      <crs:ToneCurvePV2012><rdf:Seq><rdf:li>0, 0</rdf:li></rdf:Seq></crs:ToneCurvePV2012>
+    </rdf:Description>
+    <rdf:Description rdf:about='' xmlns:dc='http://purl.org/dc/elements/1.1/' xmp:Rating='2'>
+      <dc:description><rdf:Alt><rdf:li xml:lang='x-default'>光影 &amp; 構圖佳</rdf:li></rdf:Alt></dc:description>
+      <dc:subject><rdf:Bag><rdf:li>Portrait</rdf:li></rdf:Bag></dc:subject>
+    </rdf:Description>
+  </rdf:RDF>
+</x:xmpmeta>
+<?xpacket end="w"?>"#;
+
+    let (decision, rating, color_label, note) = parse_xmp_metadata(external_xmp);
+    assert_eq!(decision, None);
+    assert_eq!(rating, Some(2));
+    assert_eq!(color_label.as_deref(), Some("blue"));
+    assert_eq!(note.as_deref(), Some("光影 & 構圖佳"));
+
+    let merged = merge_xmp_content(Some(external_xmp), "keep", 5, "purple", "客戶首選 <主圖>");
+    // Preserves Adobe Camera Raw settings & secondary description subject tags.
+    assert!(merged.contains("crs:Exposure2012=\"+0.75\""));
+    assert!(merged.contains("<crs:ToneCurvePV2012>"));
+    assert!(merged.contains("<rdf:li>Portrait</rdf:li>"));
+    // Removes stale conflicting child <xmp:Rating> / <xmp:Label> elements.
+    assert!(!merged.contains("<xmp:Rating>"));
+    assert!(!merged.contains("<xmp:Label>"));
+
+    let (_, parsed_rating, parsed_color, parsed_note) = parse_xmp_metadata(&merged);
+    assert_eq!(parsed_rating, Some(5));
+    assert_eq!(parsed_color.as_deref(), Some("purple"));
+    assert_eq!(parsed_note.as_deref(), Some("客戶首選 <主圖>"));
+}
+
+#[test]
+fn color_label_sync_enqueues_and_writes_combined_finder_tags() {
+    use crate::commands::decisions::{save_color_labels_batch_impl, save_decisions_batch_impl};
+    use crate::core::sync::read_native_finder_tags;
+
+    let root = test_directory("color-sync-queue");
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+    let photo = root.join("frame.jpg");
+    fs::write(&photo, b"jpeg-placeholder").unwrap();
+
+    let db = DbState::default();
+    save_decisions_batch_impl(&db, &root, vec!["frame.jpg".into()], "keep").unwrap();
+    save_color_labels_batch_impl(&db, &root, vec!["frame.jpg".into()], "blue").unwrap();
+
+    #[cfg(target_os = "macos")]
+    {
+        let tags = read_native_finder_tags(&photo);
+        assert!(
+            tags.iter().any(|tag| tag.starts_with("Cadris: Keep")),
+            "expected Cadris: Keep tag to be preserved, got {tags:?}"
+        );
+        assert!(
+            tags.iter().any(|tag| tag.starts_with("Cadris: Blue")),
+            "expected Cadris: Blue tag to be written, got {tags:?}"
+        );
+    }
+
+    let status = db
+        .with_manifest(&root, |connection, _| read_native_sync_status(connection))
+        .unwrap();
+    assert_eq!(status.pending, 0);
+
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_imageio_decodes_jpeg_and_png_thumbnails() {
+    use crate::core::thumbnails::{create_macos_imageio_thumbnail, valid_thumbnail_cache};
+
+    let root = test_directory("macos-imageio-test");
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+
+    let source = root.join("source.png");
+    let img = image::RgbImage::from_fn(800, 600, |x, y| {
+        image::Rgb([(x % 256) as u8, (y % 256) as u8, 180])
+    });
+    img.save(&source).unwrap();
+
+    let out_jpg = root.join("grid.jpg");
+    assert!(create_macos_imageio_thumbnail(
+        &source,
+        &out_jpg,
+        ThumbnailVariant::Grid,
+        "balanced"
+    ));
+    assert!(valid_thumbnail_cache(&out_jpg));
+    let (w, h) = image::image_dimensions(&out_jpg).unwrap();
+    assert_eq!(w.max(h), ThumbnailVariant::Grid.edge("balanced").unwrap());
+
+    let out_png = root.join("original.png");
+    assert!(create_macos_imageio_thumbnail(
+        &source,
+        &out_png,
+        ThumbnailVariant::Original,
+        "balanced"
+    ));
+    assert!(valid_thumbnail_cache(&out_png));
+    let (ow, oh) = image::image_dimensions(&out_png).unwrap();
+    assert_eq!((ow, oh), (800, 600));
+
+    fs::remove_dir_all(&root).unwrap();
 }

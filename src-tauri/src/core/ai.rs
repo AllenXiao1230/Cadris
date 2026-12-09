@@ -112,7 +112,9 @@ pub struct LoadedOnnxModels {
     pub ultraface: Option<Mutex<Session>>,
     pub eye_blink: Option<Mutex<Session>>,
     pub eye_blink_hw: (u32, u32),
+    pub eye_blink_dynamic_batch: bool,
     pub engine_id: String,
+    pub model_signature: String,
 }
 
 #[derive(Clone)]
@@ -203,6 +205,19 @@ impl AiState {
             all_installed,
             models,
         }
+    }
+
+    pub fn model_signature(&self) -> String {
+        if let Ok(guard) = self.loaded.lock() {
+            if let Some(cached) = guard.as_ref() {
+                return cached.model_signature.clone();
+            }
+        }
+        format_model_signature(
+            self.is_installed(NIMA_SPEC),
+            self.is_installed(ULTRAFACE_SPEC),
+            self.is_installed(OCEC_BLINK_SPEC),
+        )
     }
 
     pub fn invalidate_sessions(&self) {
@@ -383,6 +398,7 @@ impl AiState {
         };
 
         let mut eye_blink_hw = (24_u32, 40_u32);
+        let mut eye_blink_dynamic_batch = false;
         let eye_blink = if has_blink {
             build_session(env, &blink_path)
                 .ok()
@@ -391,6 +407,7 @@ impl AiState {
                     if let Some((h, w)) = inspect_nchw_input_hw(&session) {
                         eye_blink_hw = (h, w);
                     }
+                    eye_blink_dynamic_batch = inspect_dynamic_batch(&session);
                     Mutex::new(session)
                 })
         } else {
@@ -401,12 +418,17 @@ impl AiState {
             return None;
         }
 
+        let model_signature =
+            format_model_signature(nima.is_some(), ultraface.is_some(), eye_blink.is_some());
+
         let loaded = Arc::new(LoadedOnnxModels {
             nima,
             ultraface,
             eye_blink,
             eye_blink_hw,
+            eye_blink_dynamic_batch,
             engine_id: Self::engine_id_for_accelerator(used_accelerator).into(),
+            model_signature,
         });
         if let Ok(mut guard) = self.loaded.lock() {
             *guard = Some(loaded.clone());
@@ -645,9 +667,7 @@ impl LoadedOnnxModels {
         nms_faces(candidates, 0.35, 8)
     }
 
-    /// Runs OCEC (`[1, 3, H, W]` RGB `[0..1]`) on a cropped eye patch and returns `prob_open` in `0.0..=1.0`.
-    pub fn predict_eye_patch_open_prob(&self, eye_rgb: &image::RgbImage) -> Option<f32> {
-        let session_mutex = self.eye_blink.as_ref()?;
+    fn prepare_eye_patch_nchw(&self, eye_rgb: &image::RgbImage) -> Option<Vec<f32>> {
         let (dst_h, dst_w) = self.eye_blink_hw;
         let (src_w, src_h) = eye_rgb.dimensions();
         if src_w < 4 || src_h < 4 || dst_w == 0 || dst_h == 0 {
@@ -670,6 +690,14 @@ impl LoadedOnnxModels {
             input_data[plane + pixel_index] = chunk[1] as f32 / 255.0;
             input_data[2 * plane + pixel_index] = chunk[2] as f32 / 255.0;
         }
+        Some(input_data)
+    }
+
+    /// Runs OCEC (`[1, 3, H, W]` RGB `[0..1]`) on a cropped eye patch and returns `prob_open` in `0.0..=1.0`.
+    pub fn predict_eye_patch_open_prob(&self, eye_rgb: &image::RgbImage) -> Option<f32> {
+        let session_mutex = self.eye_blink.as_ref()?;
+        let (dst_h, dst_w) = self.eye_blink_hw;
+        let input_data = self.prepare_eye_patch_nchw(eye_rgb)?;
         let tensor =
             Tensor::from_array(([1_usize, 3, dst_h as usize, dst_w as usize], input_data)).ok()?;
         let mut session = session_mutex.lock().ok()?;
@@ -683,6 +711,42 @@ impl LoadedOnnxModels {
             return None;
         }
         Some(raw.clamp(0.0, 1.0))
+    }
+
+    /// Runs a single batched OCEC forward pass (`[N, 3, H, W]`) when dynamic batch is supported.
+    fn predict_eye_patches_batch(&self, crops: &[image::RgbImage]) -> Option<Vec<f32>> {
+        if crops.is_empty() || !self.eye_blink_dynamic_batch {
+            return None;
+        }
+        let session_mutex = self.eye_blink.as_ref()?;
+        let (dst_h, dst_w) = self.eye_blink_hw;
+        let per_crop_len = 3 * (dst_w as usize) * (dst_h as usize);
+        let mut batch_data = Vec::with_capacity(crops.len() * per_crop_len);
+        for crop in crops {
+            batch_data.extend_from_slice(&self.prepare_eye_patch_nchw(crop)?);
+        }
+        let batch = crops.len();
+        let tensor =
+            Tensor::from_array(([batch, 3, dst_h as usize, dst_w as usize], batch_data)).ok()?;
+        let mut session = session_mutex.lock().ok()?;
+        let outputs = session.run(ort::inputs![tensor]).ok()?;
+        if outputs.len() == 0 {
+            return None;
+        }
+        let (_, values) = outputs[0].try_extract_tensor::<f32>().ok()?;
+        if values.len() < batch {
+            return None;
+        }
+        let stride = values.len() / batch;
+        let mut probs = Vec::with_capacity(batch);
+        for index in 0..batch {
+            let raw = values[index * stride];
+            if !raw.is_finite() {
+                return None;
+            }
+            probs.push(raw.clamp(0.0, 1.0));
+        }
+        Some(probs)
     }
 
     /// Estimates eye-open probability for a detected face by scoring left & right anatomical eye bands.
@@ -700,7 +764,7 @@ impl LoadedOnnxModels {
             (fx0 + fw * 0.12, fy0 + fh * 0.22, fw * 0.36, fh * 0.26),
             (fx0 + fw * 0.52, fy0 + fh * 0.22, fw * 0.36, fh * 0.26),
         ];
-        let mut probs = Vec::with_capacity(2);
+        let mut crops = Vec::with_capacity(2);
         for (rx, ry, rw, rh) in regions {
             let x0 = (rx.floor() as i64).clamp(0, img_w.saturating_sub(1) as i64) as u32;
             let y0 = (ry.floor() as i64).clamp(0, img_h.saturating_sub(1) as i64) as u32;
@@ -709,11 +773,24 @@ impl LoadedOnnxModels {
             if w < 6 || h < 4 {
                 continue;
             }
-            let crop = image::imageops::crop_imm(rgb, x0, y0, w, h).to_image();
-            if let Some(prob) = self.predict_eye_patch_open_prob(&crop) {
-                probs.push(prob);
-            }
+            crops.push(image::imageops::crop_imm(rgb, x0, y0, w, h).to_image());
         }
+        if crops.is_empty() {
+            return None;
+        }
+        let probs = if crops.len() > 1 {
+            self.predict_eye_patches_batch(&crops).unwrap_or_else(|| {
+                crops
+                    .iter()
+                    .filter_map(|crop| self.predict_eye_patch_open_prob(crop))
+                    .collect()
+            })
+        } else {
+            crops
+                .iter()
+                .filter_map(|crop| self.predict_eye_patch_open_prob(crop))
+                .collect()
+        };
         if probs.is_empty() {
             return None;
         }
@@ -725,6 +802,24 @@ impl LoadedOnnxModels {
     }
 }
 
+fn format_model_signature(has_nima: bool, has_ultraface: bool, has_blink: bool) -> String {
+    let mut parts = Vec::new();
+    if has_nima {
+        parts.push(NIMA_SPEC.id);
+    }
+    if has_ultraface {
+        parts.push(ULTRAFACE_SPEC.id);
+    }
+    if has_blink {
+        parts.push(OCEC_BLINK_SPEC.id);
+    }
+    if parts.is_empty() {
+        "v1:local-vision".into()
+    } else {
+        format!("v1:{}", parts.join("+"))
+    }
+}
+
 fn inspect_nchw_input_hw(session: &Session) -> Option<(u32, u32)> {
     let input = session.inputs().first()?;
     let shape = input.dtype().tensor_shape()?;
@@ -733,6 +828,14 @@ fn inspect_nchw_input_hw(session: &Session) -> Option<(u32, u32)> {
     } else {
         None
     }
+}
+
+fn inspect_dynamic_batch(session: &Session) -> bool {
+    session
+        .inputs()
+        .first()
+        .and_then(|input| input.dtype().tensor_shape())
+        .is_some_and(|shape| !shape.is_empty() && shape[0] < 0)
 }
 
 fn iou(a: FaceBox, b: FaceBox) -> f32 {

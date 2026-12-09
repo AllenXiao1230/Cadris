@@ -44,6 +44,7 @@ pub fn run() {
             commands::library::thumbnail_for,
             commands::library::watch_library,
             commands::library::analyze_assistance,
+            commands::library::cached_assistance,
             commands::library::ai_model_status,
             commands::library::download_ai_models,
             commands::library::delete_ai_models,
