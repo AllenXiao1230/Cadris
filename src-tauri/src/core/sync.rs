@@ -75,7 +75,7 @@ pub fn sync_native_metadata(_: &Path, _: &str, _: &str) -> Result<bool, String> 
     Ok(false)
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 pub fn sync_native_decision(path: &Path, decision: &str) -> Result<bool, String> {
     sync_native_metadata(path, decision, "none")
 }

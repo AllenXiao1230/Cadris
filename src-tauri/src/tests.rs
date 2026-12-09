@@ -1479,7 +1479,6 @@ fn xmp_quick_xml_handles_single_quotes_child_elements_and_multiple_descriptions(
 #[test]
 fn color_label_sync_enqueues_and_writes_combined_finder_tags() {
     use crate::commands::decisions::{save_color_labels_batch_impl, save_decisions_batch_impl};
-    use crate::core::sync::read_native_finder_tags;
 
     let root = test_directory("color-sync-queue");
     let _ = fs::remove_dir_all(&root);
@@ -1493,6 +1492,8 @@ fn color_label_sync_enqueues_and_writes_combined_finder_tags() {
 
     #[cfg(target_os = "macos")]
     {
+        use crate::core::sync::read_native_finder_tags;
+
         let tags = read_native_finder_tags(&photo);
         assert!(
             tags.iter().any(|tag| tag.starts_with("Cadris: Keep")),

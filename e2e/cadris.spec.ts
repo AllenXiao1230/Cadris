@@ -11,9 +11,10 @@ test.beforeEach(async ({ page }) => {
     let callbackId = 0;
     const callbacks = new Map<number, (event: { event: string; payload: unknown }) => void>();
     const eventListeners = new Map<string, number[]>();
+    const originalPreviewResolvers: (() => void)[] = [];
     const state = { failDecisionSave: false, scanDelay: false, thumbnailFails: false, originalPreviewDelay: false, fullSizeOriginalPreview: false, savedSession: null as unknown, thumbnailVariants: [] as string[], decisionWrites: [] as string[][], ratingWrites: [] as { paths: string[]; rating: number }[], sessionWrites: [] as boolean[] };
     const testHost = window as unknown as {
-      __CADRIS_TEST__: { failDecisionSave: boolean; scanDelay: boolean; thumbnailFails: boolean; originalPreviewDelay: boolean; fullSizeOriginalPreview: boolean; savedSession: unknown; thumbnailVariants: string[]; decisionWrites: string[][]; ratingWrites: { paths: string[]; rating: number }[]; sessionWrites: boolean[]; emit: (event: string, payload: unknown) => void };
+      __CADRIS_TEST__: { failDecisionSave: boolean; scanDelay: boolean; thumbnailFails: boolean; originalPreviewDelay: boolean; fullSizeOriginalPreview: boolean; savedSession: unknown; thumbnailVariants: string[]; decisionWrites: string[][]; ratingWrites: { paths: string[]; rating: number }[]; sessionWrites: boolean[]; releaseOriginalPreview: () => void; emit: (event: string, payload: unknown) => void };
       __TAURI_INTERNALS__: { invoke: (command: string, args?: { root?: string; variant?: string; event?: string; handler?: number; relativePaths?: string[]; rating?: number; paused?: boolean }) => Promise<unknown>; transformCallback: (callback: (event: { event: string; payload: unknown }) => void) => number; unregisterCallback: () => void };
       __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener: () => void };
     };
@@ -34,6 +35,10 @@ test.beforeEach(async ({ page }) => {
       get decisionWrites() { return state.decisionWrites; },
       get ratingWrites() { return state.ratingWrites; },
       get sessionWrites() { return state.sessionWrites; },
+      releaseOriginalPreview: () => {
+        state.originalPreviewDelay = false;
+        while (originalPreviewResolvers.length) originalPreviewResolvers.shift()?.();
+      },
       emit: (event, payload) => eventListeners.get(event)?.forEach((id) => callbacks.get(id)?.({ event, payload })),
     };
     testHost.__TAURI_INTERNALS__ = {
@@ -46,7 +51,19 @@ test.beforeEach(async ({ page }) => {
           }
           return photos;
         }
-        if (command === "thumbnail_for") { state.thumbnailVariants.push(args?.variant ?? ""); if (args?.variant === "original" && state.originalPreviewDelay) await new Promise((resolve) => window.setTimeout(resolve, 350)); return state.thumbnailFails ? null : args?.variant === "original" && state.fullSizeOriginalPreview ? "data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%27%20width%3D%272400%27%20height%3D%271600%27%3E%3Crect%20width%3D%272400%27%20height%3D%271600%27%20fill%3D%27%236b7cff%27%2F%3E%3C%2Fsvg%3E" : "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="; }
+        if (command === "thumbnail_for") {
+          state.thumbnailVariants.push(args?.variant ?? "");
+          if (args?.variant === "original" && state.originalPreviewDelay) {
+            await new Promise<void>((resolve) => {
+              const timer = window.setTimeout(resolve, 5000);
+              originalPreviewResolvers.push(() => {
+                window.clearTimeout(timer);
+                resolve();
+              });
+            });
+          }
+          return state.thumbnailFails ? null : args?.variant === "original" && state.fullSizeOriginalPreview ? "data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%27%20width%3D%272400%27%20height%3D%271600%27%3E%3Crect%20width%3D%272400%27%20height%3D%271600%27%20fill%3D%27%236b7cff%27%2F%3E%3C%2Fsvg%3E" : "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==";
+        }
         if (command === "save_decisions_batch") {
           if (state.failDecisionSave) throw new Error("write failed");
           state.decisionWrites.push(args?.relativePaths ?? []);
@@ -95,7 +112,7 @@ test("selects photos with keyboard workflow and opens a RAW original preview", a
   await expect(photos.nth(2)).toHaveAttribute("aria-selected", "true");
   await expect(gallery).toHaveAttribute("aria-multiselectable", "true");
   await page.keyboard.press("z");
-  await expect(page.getByText(/Finder 標籤會自動重試同步/)).toBeVisible();
+  await expect(page.getByText(/(Finder|系統) 標籤會自動重試同步/)).toBeVisible();
   await page.getByRole("option", { name: /two\.RAF/ }).dblclick();
   await expect(page.getByRole("heading", { name: "two.RAF" })).toBeVisible();
   await expect(page.locator(".loupe-image")).toHaveAttribute("data-preview-variant", "original");
@@ -111,6 +128,7 @@ test("shows an accessible loading state for a full-size preview", async ({ page 
   await page.getByRole("option", { name: /one\.JPG/ }).dblclick();
   const loading = page.getByRole("status", { name: "one.JPG 的完整尺寸預覽正在載入" });
   await expect(loading).toBeVisible();
+  await page.evaluate(() => (window as unknown as { __CADRIS_TEST__: { releaseOriginalPreview: () => void } }).__CADRIS_TEST__.releaseOriginalPreview());
   await expect(loading).toBeHidden();
 });
 

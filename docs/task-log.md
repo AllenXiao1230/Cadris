@@ -6,6 +6,14 @@
 
 ## 2026-12-09
 
+### 任務 14：修正 GitHub Actions 全數 CI 失敗（Linux/Windows Clippy、RustSec Audit、跨平台 E2E）
+- **狀態**：已完成
+- **主要變更**：
+  - **修正 Linux／Windows `cargo clippy -D warnings` 失敗**：將 [src-tauri/src/core/sync.rs](file:///Users/xuan/Code/Cadris/src-tauri/src/core/sync.rs) 的測試輔助 `sync_native_decision` 收斂為 `#[cfg(all(test, target_os = "macos"))]`，並將 [src-tauri/src/tests.rs](file:///Users/xuan/Code/Cadris/src-tauri/src/tests.rs) 內 `use crate::core::sync::read_native_finder_tags` 移入 `#[cfg(target_os = "macos")]` 區塊，消除非 macOS 平台的 `dead_code` 與 `unused_imports` 錯誤。
+  - **修正 `rustsec/audit-check@v2` 找不到 `Cargo.lock`**：將 [.github/workflows/quality.yml](file:///Users/xuan/Code/Cadris/.github/workflows/quality.yml) 中無效參數 `cargo-lock: src-tauri/Cargo.lock` 改為官方支援的 `working-directory: src-tauri`。
+  - **修正 Ubuntu CI Playwright E2E 兩項失敗**：於 [e2e/cadris.spec.ts](file:///Users/xuan/Code/Cadris/e2e/cadris.spec.ts) 將第 1 項測試的斷言放寬支援跨平台文案（`/(Finder|系統) 標籤會自動重試同步/`，解決 Linux 下 `isMacPlatform()` 回傳 `false`）；將第 2 項預覽載入態測試由容易受 CI 負載競態影響的固定 `350ms` 改為確定性 `releaseOriginalPreview()` 閘門。
+- **驗證結果**：`cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、Rust `38/38` 與 Playwright Chrome E2E（`--workers=2`）`34/34` 全數通過。
+
 ### 任務 13：全面同步專案文件（`README.md`、`docs/architecture.md`、`docs/release-smoke-test.md`）並推送
 - **狀態**：已完成
 - **主要變更**：
