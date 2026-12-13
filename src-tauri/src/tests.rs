@@ -1365,7 +1365,7 @@ fn ai_download_agent_uses_native_tls_and_fetches_models_when_enabled() {
     }
     let response = agent
         .get("https://github.com/PINTO0309/OCEC/releases/download/onnx/ocec_m.onnx")
-        .header("User-Agent", "Cadris/0.4.0")
+        .header("User-Agent", "Cadris/0.5.0")
         .call()
         .expect("ureq with NativeTls should download ocec_m.onnx over HTTPS");
     let mut reader = response.into_body().into_reader();

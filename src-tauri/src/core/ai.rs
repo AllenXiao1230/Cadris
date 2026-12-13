@@ -602,7 +602,7 @@ fn download_file_verified(
 ) -> Result<(), String> {
     let response = agent
         .get(file.url)
-        .header("User-Agent", "Cadris/0.4.0")
+        .header("User-Agent", "Cadris/0.5.0")
         .call()
         .map_err(|error| format!("無法下載 {model_name}：{error}"))?;
     let max_allowed_bytes = file.size_bytes.saturating_add(4096);
