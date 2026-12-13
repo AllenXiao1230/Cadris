@@ -15,6 +15,11 @@
   - **介面**：「設定 → 本機 AI 模型與品質分析」新增標準／Pro 分段切換，各自顯示安裝狀態、大小、下載與刪除；等級偏好存於 `localStorage`，切換時自動重載對應快取。IPC 的 `tier` 參數皆為選填，舊呼叫相容。
 - **驗證結果**：Pro 三模型於 macOS CoreML 實機載入並推論（CLIP-IQA+ 約 40–70 ms、SCRFD-10G 約 140–230 ms；清晰圖 0.354 > 模糊 0.239 > 雜訊 0.223；多人合照 6/6 人臉且眼點落於人臉框內；正面睜眼人像 `eye_open = 1.000`）；`cargo fmt --check`、`clippy -D warnings`、Rust 測試、主題對比、Vitest、`tsc`、`vite build` 與 Playwright E2E 全數通過。
 
+### 任務 20：強化預覽協定讀檔，避免巨大檔案或記憶體配置失敗導致整個程式中止
+- **狀態**：已完成
+- **主要變更**：根據 `cadris-protocol` 執行緒 `abort()` 當機報告（舊版 12/9 建置），[protocol.rs](file:///Users/xuan/Code/Cadris/src-tauri/src/core/protocol.rs) 改以 `try_reserve_exact` 讀檔並設 768 MB 上限，超過回傳 413 而非中止行程，並移除回應建立的 `expect`（release 為 `panic = "abort"`）。
+- **驗證結果**：`cargo fmt`、`clippy -D warnings` 與協定測試通過。
+
 ---
 
 ## 2026-12-09

@@ -162,13 +162,37 @@ pub fn preview_response(
         .header(http::header::CONTENT_TYPE, mime)
         .header(http::header::CACHE_CONTROL, cache_control)
         .body(body)
-        .expect("建立影像預覽回應失敗")
+        .unwrap_or_else(|_| http::Response::new(Vec::new()))
+}
+
+/// Largest preview body served through the custom protocol; larger files would risk
+/// allocation failure, which aborts the whole process in release builds (`panic = "abort"`).
+const MAX_PREVIEW_BYTES: u64 = 768 * 1024 * 1024;
+
+fn read_preview_bytes(path: &Path) -> std::io::Result<Vec<u8>> {
+    use std::io::{Error, ErrorKind, Read};
+    let mut file = fs::File::open(path)?;
+    let len = file.metadata()?.len();
+    if len > MAX_PREVIEW_BYTES {
+        return Err(Error::new(ErrorKind::OutOfMemory, "preview too large"));
+    }
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(len as usize)
+        .map_err(|_| Error::new(ErrorKind::OutOfMemory, "preview allocation failed"))?;
+    file.read_to_end(&mut bytes)?;
+    Ok(bytes)
 }
 
 pub fn read_preview_response(source: Option<PreviewSource>) -> http::Response<Vec<u8>> {
     match source {
-        Some(source) => match fs::read(&source.path) {
+        Some(source) => match read_preview_bytes(&source.path) {
             Ok(bytes) => preview_response(http::StatusCode::OK, source.mime, bytes),
+            Err(error) if error.kind() == std::io::ErrorKind::OutOfMemory => preview_response(
+                http::StatusCode::PAYLOAD_TOO_LARGE,
+                "text/plain; charset=utf-8",
+                "影像過大，無法載入預覽".as_bytes().to_vec(),
+            ),
             Err(_) => preview_response(
                 http::StatusCode::NOT_FOUND,
                 "text/plain; charset=utf-8",
