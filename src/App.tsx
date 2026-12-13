@@ -126,6 +126,8 @@ export default function App() {
     setPreviewProfile,
     preloadCount,
     setPreloadCount,
+    aiTier,
+    setAiTier,
     rawCacheOnly,
     setRawCacheOnly,
     autoSyncXmp,
@@ -279,6 +281,7 @@ export default function App() {
     clearAssistance,
   } = useAiAssistance({
     root: root || null,
+    aiTier,
     photos,
     libraryGenerationRef,
     setStatus,
@@ -1063,8 +1066,9 @@ export default function App() {
 
   const focusFace = useCallback((index: number, face: FaceFocusMetric) => {
     setActiveFaceIndex(index);
-    focusLoupePoint((face.x1 + face.x2) / 2, (face.y1 + face.y2) / 2);
-    notify(`人臉 #${index + 1} · 清晰度 ${face.sharpnessScore}${face.eyesClosed ? " · 疑似閉眼" : ""}`);
+    const hasEye = face.eyeX !== undefined && face.eyeY !== undefined;
+    focusLoupePoint(face.eyeX ?? (face.x1 + face.x2) / 2, face.eyeY ?? (face.y1 + face.y2) / 2);
+    notify(`人臉 #${index + 1}${hasEye ? " · 對焦眼" : ""} · 清晰度 ${face.sharpnessScore}${face.eyesClosed ? " · 疑似閉眼" : ""}`);
   }, [focusLoupePoint]);
 
   const cycleFaceFocus = useCallback(() => {
@@ -1701,6 +1705,8 @@ export default function App() {
             onUpdateSession={(mode) => void updateSession(mode)}
             onSnapshot={() => void saveSnapshot()}
             onMergeSnapshot={(id) => void mergeSnapshot(id)}
+            aiTier={aiTier}
+            onChangeAiTier={setAiTier}
             aiModelStatus={aiModelStatus}
             aiDownloadProgress={aiDownloadProgress}
             downloadingAiModels={downloadingAiModels}

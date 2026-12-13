@@ -4,6 +4,7 @@ import { formatStorageBytes, shortcutLabel } from "../../lib/format";
 import type {
   AiDownloadProgress,
   AiModelStatus,
+  AiTier,
   AppUpdateInfo,
   CacheStatus,
   DecisionMigrationConflict,
@@ -53,6 +54,8 @@ type SettingsPageProps = {
   onUpdateSession: (mode: "save" | "pause" | "resume") => void;
   onSnapshot: () => void;
   onMergeSnapshot: (id: string) => void;
+  aiTier?: AiTier;
+  onChangeAiTier?: (tier: AiTier) => void;
   aiModelStatus: AiModelStatus | null;
   aiDownloadProgress: AiDownloadProgress | null;
   downloadingAiModels?: boolean;
@@ -124,6 +127,8 @@ export function SettingsPage({
   onUpdateSession,
   onSnapshot,
   onMergeSnapshot,
+  aiTier = "standard",
+  onChangeAiTier,
   aiModelStatus,
   aiDownloadProgress,
   downloadingAiModels = false,
@@ -168,7 +173,9 @@ export function SettingsPage({
         <div>
           {!aiModelStatus?.allInstalled ? (
             <button type="button" disabled={downloadingAiModels || Boolean(aiDownloadProgress)} onClick={onDownloadAiModels}>
-              {downloadingAiModels || aiDownloadProgress ? "下載模型中…" : "下載離線 AI 模型"}
+              {downloadingAiModels || aiDownloadProgress
+                ? "下載模型中…"
+                : `下載${aiTier === "pro" ? "專業高階" : "標準"}模型${aiModelStatus ? `（${formatBytes(aiModelStatus.totalSizeBytes)}）` : ""}`}
             </button>
           ) : (
             <button type="button" disabled={downloadingAiModels || Boolean(aiDownloadProgress) || analyzingAi} onClick={onDeleteAiModels}>
@@ -182,6 +189,33 @@ export function SettingsPage({
           )}
         </div>
       </div>
+      {onChangeAiTier && (
+        <div className="ai-tier-switch" role="radiogroup" aria-label="AI 模型等級">
+          {([
+            { value: "standard", title: "標準輕量", size: "約 15.8 MB", installed: aiModelStatus?.standardInstalled, note: "NIMA · UltraFace · OCEC-M" },
+            { value: "pro", title: "專業高階 Pro", size: "約 176 MB", installed: aiModelStatus?.proInstalled, note: "CLIP-IQA+ · SCRFD-10G 眼部定位 · OCEC-L" },
+          ] as const).map((tier) => (
+            <button
+              key={tier.value}
+              type="button"
+              role="radio"
+              aria-checked={aiTier === tier.value}
+              className={aiTier === tier.value ? "active" : ""}
+              disabled={downloadingAiModels || Boolean(aiDownloadProgress) || analyzingAi}
+              onClick={() => onChangeAiTier(tier.value)}
+            >
+              <strong>{tier.title}</strong>
+              <span>{tier.size} · {tier.installed ? "已安裝" : "尚未下載"}</span>
+              <small>{tier.note}</small>
+            </button>
+          ))}
+        </div>
+      )}
+      {aiTier === "pro" && (
+        <p className="settings-note">
+          Pro 以五點人臉特徵直接量測雙眼對焦，按 E 鍵會直接放大到最清晰的眼睛；若尚未下載 Pro 模型，分析會暫時使用已安裝的標準模型。切換等級會依各自模型重新計算快取。
+        </p>
+      )}
       <p className="settings-note">
         完全在本機離線推論（ONNX Runtime · {aiModelStatus?.accelerator ?? "CPU"}），無需 API 金鑰或上傳照片；僅提供清晰度、美學評分與最佳照片推薦，不會自動更改旗標。
       </p>

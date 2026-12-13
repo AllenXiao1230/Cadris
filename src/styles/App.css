@@ -349,6 +349,14 @@ dd { margin: 0; color: var(--ink); overflow-wrap: anywhere; }
 .ai-download-progress span { color: var(--ink); font-weight: 650; }
 .ai-download-progress progress { width: 100%; height: 6px; overflow: hidden; border: 0; border-radius: 999px; background: var(--surface); accent-color: var(--accent); }
 .ai-download-progress output { color: var(--muted); }
+.ai-tier-switch { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 12px; }
+.ai-tier-switch button { display: grid; gap: 3px; justify-items: start; min-height: 0; padding: 10px 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--field); color: var(--ink); text-align: left; }
+.ai-tier-switch button strong { font-size: 13px; }
+.ai-tier-switch button span { color: var(--muted); font-size: 12px; }
+.ai-tier-switch button small { color: var(--quiet); font-size: 11px; }
+.ai-tier-switch button.active { border-color: var(--border-strong); background: var(--accent-soft); }
+.ai-tier-switch button:disabled { opacity: 0.6; }
+@media (max-width: 560px) { .ai-tier-switch { grid-template-columns: 1fr; } }
 .ai-model-list { margin-top: 10px; }
 .ai-model-list strong { color: var(--ink); }
 .burst-summary button { justify-self: start; min-height: 32px; padding: 5px 11px; border-color: var(--border-strong); border-radius: 999px; background: var(--accent-soft); color: var(--ink); font-size: 12px; }

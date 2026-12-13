@@ -4,6 +4,19 @@
 
 ---
 
+## 2026-12-14
+
+### 任務 19：提供「專業高階 Pro」本機 AI 模型包（CLIP-IQA+ / SCRFD-10G / OCEC-L），可與標準輕量版自由切換
+- **狀態**：已完成
+- **主要變更**：
+  - **雙等級模型架構**：[ai.rs](file:///Users/xuan/Code/Cadris/src-tauri/src/core/ai.rs) 新增 `AiTier`（`standard` / `pro`），模型規格支援多檔（`.onnx` + 外部 `.onnx.data`）、釘選不可變 commit URL、精確位元組數與 BLAKE3 校驗，下載先寫 `.tmp` 並於全數驗證後才一併改名；Pro 模型存放於 `models/pro/`，標準版維持原路徑與簽章（`v1:`），Pro 簽章為 `v2:pro:…`，切換等級時 SQLite 快取自動增量重算。尚未下載 Pro 時會逐角色退回已安裝的標準模型。
+  - **Pro 模型**：美學／畫質 `CLIP-IQA+`（153.2 MB，Apache-2.0）取代 NIMA；人臉 `InsightFace SCRFD-10G`（16.9 MB）取代 UltraFace 並輸出五點特徵；閉眼 `OCEC-L`（6.4 MB）取代 OCEC-M。
+  - **眼部精準對焦**：以 SCRFD 左右眼座標裁切眼部（寬約 0.55 × 兩眼距離、每眼三個尺度取最大值，避免瞇眼誤判閉眼），並以雙眼局部拉普拉斯銳利度判定近眼；[assistance.rs](file:///Users/xuan/Code/Cadris/src-tauri/src/core/assistance.rs) 將最清晰眼睛位置存入 `eyeX / eyeY`，單張檢視按 `E` 或點人臉縮圖會直接定位到該眼。
+  - **介面**：「設定 → 本機 AI 模型與品質分析」新增標準／Pro 分段切換，各自顯示安裝狀態、大小、下載與刪除；等級偏好存於 `localStorage`，切換時自動重載對應快取。IPC 的 `tier` 參數皆為選填，舊呼叫相容。
+- **驗證結果**：Pro 三模型於 macOS CoreML 實機載入並推論（CLIP-IQA+ 約 40–70 ms、SCRFD-10G 約 140–230 ms；清晰圖 0.354 > 模糊 0.239 > 雜訊 0.223；多人合照 6/6 人臉且眼點落於人臉框內；正面睜眼人像 `eye_open = 1.000`）；`cargo fmt --check`、`clippy -D warnings`、Rust 測試、主題對比、Vitest、`tsc`、`vite build` 與 Playwright E2E 全數通過。
+
+---
+
 ## 2026-12-09
 
 ### 任務 18：將 GitHub Actions 全數升級至原生 Node.js 24 版本（消除 Node.js 20 棄用警告）

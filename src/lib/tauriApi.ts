@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
   AiModelStatus,
+  AiTier,
   AppUpdateInfo,
   AssistanceResult,
   BatchDecisionSaveResult,
@@ -117,13 +118,14 @@ export const tauriApi = {
   clearThumbnailCache: (root: string) =>
     invoke<CacheStatus>("clear_thumbnail_cache", { root }),
 
-  aiModelStatus: () => invoke<AiModelStatus>("ai_model_status"),
-  downloadAiModels: () => invoke<AiModelStatus>("download_ai_models"),
-  deleteAiModels: () => invoke<AiModelStatus>("delete_ai_models"),
-  analyzeAssistance: (root: string, relativePaths: string[]) =>
-    invoke<AssistanceResult[]>("analyze_assistance", { root, relativePaths }),
-  cachedAssistance: (root: string) =>
-    invoke<AssistanceResult[]>("cached_assistance", { root }),
+  aiModelStatus: (tier: AiTier = "standard") => invoke<AiModelStatus>("ai_model_status", { tier }),
+  downloadAiModels: (tier: AiTier = "standard") =>
+    invoke<AiModelStatus>("download_ai_models", { tier }),
+  deleteAiModels: (tier: AiTier = "standard") => invoke<AiModelStatus>("delete_ai_models", { tier }),
+  analyzeAssistance: (root: string, relativePaths: string[], tier: AiTier = "standard") =>
+    invoke<AssistanceResult[]>("analyze_assistance", { root, relativePaths, tier }),
+  cachedAssistance: (root: string, tier: AiTier = "standard") =>
+    invoke<AssistanceResult[]>("cached_assistance", { root, tier }),
 
   semanticModelStatus: () => invoke<SemanticModelStatus>("semantic_model_status"),
   downloadSemanticModels: () => invoke<SemanticModelStatus>("download_semantic_models"),

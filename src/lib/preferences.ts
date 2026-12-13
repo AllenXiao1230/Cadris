@@ -1,4 +1,4 @@
-import type { GridMode, PreviewProfile, RecentLibrary, ShortcutAction, ShortcutMap, Theme } from "../types/photo";
+import type { AiTier, GridMode, PreviewProfile, RecentLibrary, ShortcutAction, ShortcutMap, Theme } from "../types/photo";
 import { defaultShortcuts, themeLabels } from "./constants";
 
 function readStorage(key: string): string | null {
@@ -17,6 +17,10 @@ export function loadTheme(): Theme {
 export function loadPreviewProfile(): PreviewProfile {
   const value = readStorage("cadris.preview-profile");
   return value === "speed" || value === "quality" ? value : "balanced";
+}
+
+export function loadAiTier(): AiTier {
+  return readStorage("cadris.ai-tier") === "pro" ? "pro" : "standard";
 }
 
 export function loadRawCacheOnly(): boolean {

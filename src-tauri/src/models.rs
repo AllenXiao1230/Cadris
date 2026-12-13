@@ -215,6 +215,10 @@ pub struct FaceFocusMetric {
     pub sharpness_score: u8,
     pub eyes_closed: bool,
     pub eye_open_prob: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eye_x: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eye_y: Option<f32>,
 }
 
 #[derive(Clone, Serialize)]
@@ -249,9 +253,13 @@ pub struct AiModelInfo {
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AiModelStatus {
+    pub tier: String,
     pub accelerator: String,
     pub models_dir: String,
     pub all_installed: bool,
+    pub total_size_bytes: u64,
+    pub standard_installed: bool,
+    pub pro_installed: bool,
     pub models: Vec<AiModelInfo>,
 }
 

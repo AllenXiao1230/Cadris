@@ -1,6 +1,6 @@
 use crate::{
     core::{
-        ai::{AiState, FaceBox, LoadedOnnxModels},
+        ai::{AiState, AiTier, FaceBox, LoadedOnnxModels},
         db::{
             read_ai_assistance_cache, read_indexed_photos, upsert_ai_assistance_cache,
             CachedAssistanceFrame, DbState,
@@ -261,26 +261,73 @@ fn subject_sharpness_score(luma: &[f32], width: usize, height: usize) -> (f32, f
     (subject_sharpness.clamp(0.0, 100.0), subject_focus_ratio)
 }
 
-fn single_face_sharpness_score(
+/// Sharpness of a square window centered on a normalized landmark, or `None` when too small.
+fn landmark_sharpness(
+    luma: &[f32],
+    width: usize,
+    height: usize,
+    point: (f32, f32),
+    half: f32,
+) -> Option<f32> {
+    let cx = point.0 * width as f32;
+    let cy = point.1 * height as f32;
+    let x0 = (cx - half).max(0.0).floor() as usize;
+    let y0 = (cy - half).max(0.0).floor() as usize;
+    let x1 = ((cx + half).ceil() as usize).min(width);
+    let y1 = ((cy + half).ceil() as usize).min(height);
+    if x1.saturating_sub(x0) < 5 || y1.saturating_sub(y0) < 5 {
+        return None;
+    }
+    let (lap, grad) = region_sharpness_raw(luma, width, height, x0, y0, x1, y1);
+    Some(sharpness_to_score(lap, grad))
+}
+
+/// Returns the face focus score and, when eye landmarks exist, the sharper (in-focus) eye
+/// position so the loupe can jump straight to it.
+pub(crate) fn single_face_sharpness_score(
     luma: &[f32],
     width: usize,
     height: usize,
     face: FaceBox,
-) -> Option<f32> {
+) -> (Option<f32>, Option<(f32, f32)>) {
     let x0 = (face.x1 * width as f32).floor() as usize;
     let y0 = (face.y1 * height as f32).floor() as usize;
     let x1 = (face.x2 * width as f32).ceil() as usize;
     let y1 = (face.y2 * height as f32).ceil() as usize;
     if x1.saturating_sub(x0) < 10 || y1.saturating_sub(y0) < 10 {
-        return None;
+        return (None, None);
     }
+    let (face_lap, face_grad) = region_sharpness_raw(luma, width, height, x0, y0, x1, y1);
+    let face_score = sharpness_to_score(face_lap, face_grad);
+
+    if let (Some(left), Some(right)) = (face.left_eye, face.right_eye) {
+        let eye_dist =
+            ((right.0 - left.0) * width as f32).hypot((right.1 - left.1) * height as f32);
+        let half = (eye_dist * 0.35).max(4.0);
+        let left_score = landmark_sharpness(luma, width, height, left, half);
+        let right_score = landmark_sharpness(luma, width, height, right, half);
+        let best = match (left_score, right_score) {
+            (Some(l), Some(r)) if r > l => Some((r, right)),
+            (Some(l), _) => Some((l, left)),
+            (None, Some(r)) => Some((r, right)),
+            (None, None) => None,
+        };
+        if let Some((eye_score, eye_point)) = best {
+            return (
+                Some((0.65 * eye_score + 0.35 * face_score).clamp(0.0, 100.0)),
+                Some(eye_point),
+            );
+        }
+    }
+
     // Weight upper 60% of the face box (eyes/brows) together with full face box.
     let eye_y1 = y0 + ((y1 - y0) as f32 * 0.62).round() as usize;
-    let (face_lap, face_grad) = region_sharpness_raw(luma, width, height, x0, y0, x1, y1);
     let (eye_lap, eye_grad) = region_sharpness_raw(luma, width, height, x0, y0, x1, eye_y1);
-    let face_score = sharpness_to_score(face_lap, face_grad);
     let eye_score = sharpness_to_score(eye_lap, eye_grad);
-    Some((0.45 * face_score + 0.55 * eye_score).clamp(0.0, 100.0))
+    (
+        Some((0.45 * face_score + 0.55 * eye_score).clamp(0.0, 100.0)),
+        None,
+    )
 }
 
 fn evaluate_faces(
@@ -306,7 +353,7 @@ fn evaluate_faces(
     let mut any_blink = false;
 
     for (index, face) in ordered.into_iter().enumerate() {
-        let sharpness = single_face_sharpness_score(luma, width, height, face);
+        let (sharpness, focus_eye) = single_face_sharpness_score(luma, width, height, face);
         if index == 0 {
             primary_sharpness = sharpness;
         }
@@ -323,6 +370,8 @@ fn evaluate_faces(
             sharpness_score: sharpness.unwrap_or(0.0).round().clamp(0.0, 100.0) as u8,
             eyes_closed,
             eye_open_prob,
+            eye_x: focus_eye.map(|point| point.0),
+            eye_y: focus_eye.map(|point| point.1),
         });
     }
     (metrics, primary_sharpness, any_blink)
@@ -794,9 +843,10 @@ pub fn load_cached_library_assistance(
     root_path: &Path,
     db: &DbState,
     ai_state: Option<&AiState>,
+    tier: AiTier,
 ) -> Result<Vec<AssistanceResult>, String> {
     let expected_signature = ai_state
-        .map(AiState::model_signature)
+        .map(|state| state.model_signature(tier))
         .unwrap_or_else(|| "v1:local-vision".into());
     let (cached_map, indexed_photos) = db.with_manifest(root_path, |connection, _| {
         Ok((
@@ -830,13 +880,14 @@ pub fn analyze_library_assistance(
     root_path: &Path,
     relative_paths: Vec<String>,
     ai_state: Option<&AiState>,
+    tier: AiTier,
     db: Option<&DbState>,
     app: Option<&tauri::AppHandle>,
 ) -> Result<Vec<AssistanceResult>, String> {
     let paths = unique_library_paths(root_path, relative_paths)?;
     let total = paths.len();
     let root_display = root_path.to_string_lossy().into_owned();
-    let loaded_models = ai_state.and_then(AiState::load_models);
+    let loaded_models = ai_state.and_then(|state| state.load_models(tier));
     let engine_id = loaded_models
         .as_ref()
         .map(|models| models.engine_id.clone())

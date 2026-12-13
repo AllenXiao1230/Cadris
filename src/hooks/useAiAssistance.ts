@@ -5,12 +5,14 @@ import type {
   AiAnalysisProgress,
   AiDownloadProgress,
   AiModelStatus,
+  AiTier,
   AssistanceResult,
   Photo,
 } from "../types/photo";
 
 type UseAiAssistanceOptions = {
   root: string | null;
+  aiTier: AiTier;
   photos: Photo[];
   libraryGenerationRef: MutableRefObject<number>;
   setStatus: (message: string) => void;
@@ -18,6 +20,7 @@ type UseAiAssistanceOptions = {
 
 export function useAiAssistance({
   root,
+  aiTier,
   photos,
   libraryGenerationRef,
   setStatus,
@@ -32,12 +35,12 @@ export function useAiAssistance({
 
   const refreshAiModelStatus = useCallback(async () => {
     try {
-      const next = await tauriApi.aiModelStatus();
+      const next = await tauriApi.aiModelStatus(aiTier);
       setAiModelStatus(next);
     } catch {
       // Running outside Tauri or AI status unavailable.
     }
-  }, []);
+  }, [aiTier]);
 
   useEffect(() => {
     void refreshAiModelStatus();
@@ -65,7 +68,9 @@ export function useAiAssistance({
     if (!root) return;
     const generation = libraryGenerationRef.current;
     let cancelled = false;
-    void tauriApi.cachedAssistance(root)
+    // Results from another tier use different models, so never mix them with the selected tier.
+    setAssistance({});
+    void tauriApi.cachedAssistance(root, aiTier)
       .then((items) => {
         if (cancelled || libraryGenerationRef.current !== generation || !Array.isArray(items) || !items.length) {
           return;
@@ -76,7 +81,7 @@ export function useAiAssistance({
     return () => {
       cancelled = true;
     };
-  }, [root, libraryGenerationRef]);
+  }, [root, aiTier, libraryGenerationRef]);
 
   useEffect(() => {
     let active = true;
@@ -102,9 +107,13 @@ export function useAiAssistance({
     if (downloadingAiModels) return;
     setDownloadingAiModels(true);
     setAiDownloadError(null);
-    setStatus("正在下載離線 AI 模型（NIMA 美學 + UltraFace 人像對焦 + OCEC 閉眼偵測）…");
+    setStatus(
+      aiTier === "pro"
+        ? "正在下載專業高階 AI 模型（CLIP-IQA+ 畫質 + SCRFD-10G 人臉眼部 + OCEC-L 閉眼偵測，約 176 MB）…"
+        : "正在下載離線 AI 模型（NIMA 美學 + UltraFace 人像對焦 + OCEC 閉眼偵測）…",
+    );
     try {
-      const next = await tauriApi.downloadAiModels();
+      const next = await tauriApi.downloadAiModels(aiTier);
       setAiModelStatus(next);
       setAiDownloadProgress(null);
       setAiDownloadError(null);
@@ -117,13 +126,13 @@ export function useAiAssistance({
     } finally {
       setDownloadingAiModels(false);
     }
-  }, [downloadingAiModels, setStatus]);
+  }, [aiTier, downloadingAiModels, setStatus]);
 
   const deleteAiModels = useCallback(async () => {
     if (downloadingAiModels || analyzingAi) return;
     setAiDownloadError(null);
     try {
-      const next = await tauriApi.deleteAiModels();
+      const next = await tauriApi.deleteAiModels(aiTier);
       setAiModelStatus(next);
       setStatus("已移除離線 AI 模型，後續分析將改用內建本機視覺引擎。");
     } catch (error) {
@@ -131,7 +140,7 @@ export function useAiAssistance({
       setAiDownloadError(message);
       setStatus(`無法移除離線 AI 模型：${message}`);
     }
-  }, [analyzingAi, downloadingAiModels, setStatus]);
+  }, [aiTier, analyzingAi, downloadingAiModels, setStatus]);
 
   const runAssistance = useCallback(async () => {
     if (!root || !photos.length || analyzingAi) return;
@@ -142,6 +151,7 @@ export function useAiAssistance({
       const items = await tauriApi.analyzeAssistance(
         root,
         photos.map((photo) => photo.relativePath),
+        aiTier,
       );
       if (libraryGenerationRef.current !== generation) return;
       setAssistance(Object.fromEntries(items.map((item) => [item.relativePath, item])));
@@ -160,7 +170,7 @@ export function useAiAssistance({
         setAiAnalysisProgress(null);
       }
     }
-  }, [analyzingAi, libraryGenerationRef, photos, root, setStatus]);
+  }, [aiTier, analyzingAi, libraryGenerationRef, photos, root, setStatus]);
 
   const clearAssistance = useCallback(() => {
     setAssistance({});

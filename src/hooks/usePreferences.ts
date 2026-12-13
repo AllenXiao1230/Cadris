@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { defaultShortcuts } from "../lib/constants";
 import {
+  loadAiTier,
   loadAutoAdvance,
   loadAutoSyncXmp,
   loadBurstGapMs,
@@ -15,7 +16,7 @@ import {
   loadTheme,
 } from "../lib/preferences";
 import { clearThumbnailCache } from "../lib/thumbnailCache";
-import type { GridMode, PreviewProfile, RecentLibrary, ShortcutMap, Theme } from "../types/photo";
+import type { AiTier, GridMode, PreviewProfile, RecentLibrary, ShortcutMap, Theme } from "../types/photo";
 
 function writeStorage(key: string, value: string) {
   try {
@@ -34,6 +35,7 @@ export function usePreferences() {
   const [burstGapMs, setBurstGapMs] = useState(loadBurstGapMs);
   const [previewProfile, setPreviewProfile] = useState<PreviewProfile>(loadPreviewProfile);
   const [preloadCount, setPreloadCount] = useState(loadPreloadCount);
+  const [aiTier, setAiTier] = useState<AiTier>(loadAiTier);
   const [rawCacheOnly, setRawCacheOnly] = useState(loadRawCacheOnly);
   const [autoSyncXmp, setAutoSyncXmp] = useState(loadAutoSyncXmp);
   const [externalEditorPath, setExternalEditorPath] = useState(loadExternalEditorPath);
@@ -54,6 +56,7 @@ export function usePreferences() {
   useEffect(() => { writeStorage("cadris.burst-gap-ms", String(burstGapMs)); }, [burstGapMs]);
   useEffect(() => { writeStorage("cadris.preview-profile", previewProfile); clearThumbnailCache(); }, [previewProfile]);
   useEffect(() => { writeStorage("cadris.preload-count", String(preloadCount)); }, [preloadCount]);
+  useEffect(() => { writeStorage("cadris.ai-tier", aiTier); }, [aiTier]);
   useEffect(() => { writeStorage("cadris.raw-cache-only", String(rawCacheOnly)); clearThumbnailCache(); }, [rawCacheOnly]);
   useEffect(() => { writeStorage("cadris.auto-sync-xmp", String(autoSyncXmp)); }, [autoSyncXmp]);
   useEffect(() => { writeStorage("cadris.external-editor", externalEditorPath); }, [externalEditorPath]);
@@ -107,6 +110,8 @@ export function usePreferences() {
     setPreviewProfile,
     preloadCount,
     setPreloadCount,
+    aiTier,
+    setAiTier,
     rawCacheOnly,
     setRawCacheOnly,
     autoSyncXmp,

@@ -1,7 +1,7 @@
 use crate::{
     commands::run_blocking,
     core::{
-        ai::AiState,
+        ai::{AiState, AiTier},
         assistance::{analyze_library_assistance, load_cached_library_assistance},
         db::{search_index, DbState},
         protocol::{evict_preview_outside_root, register_preview_source, PreviewState},
@@ -137,14 +137,17 @@ pub async fn analyze_assistance(
     ai_state: State<'_, AiState>,
     root: String,
     relative_paths: Vec<String>,
+    tier: Option<String>,
 ) -> Result<Vec<AssistanceResult>, String> {
     let db = db.inner().clone();
     let ai_state = ai_state.inner().clone();
+    let tier = AiTier::parse(tier.as_deref());
     run_blocking(move || {
         analyze_library_assistance(
             Path::new(&root),
             relative_paths,
             Some(&ai_state),
+            tier,
             Some(&db),
             Some(&app),
         )
@@ -157,32 +160,46 @@ pub async fn cached_assistance(
     db: State<'_, DbState>,
     ai_state: State<'_, AiState>,
     root: String,
+    tier: Option<String>,
 ) -> Result<Vec<AssistanceResult>, String> {
     let db = db.inner().clone();
     let ai_state = ai_state.inner().clone();
-    run_blocking(move || load_cached_library_assistance(Path::new(&root), &db, Some(&ai_state)))
-        .await
+    let tier = AiTier::parse(tier.as_deref());
+    run_blocking(move || {
+        load_cached_library_assistance(Path::new(&root), &db, Some(&ai_state), tier)
+    })
+    .await
 }
 
 #[tauri::command]
-pub async fn ai_model_status(ai_state: State<'_, AiState>) -> Result<AiModelStatus, String> {
+pub async fn ai_model_status(
+    ai_state: State<'_, AiState>,
+    tier: Option<String>,
+) -> Result<AiModelStatus, String> {
     let ai_state = ai_state.inner().clone();
-    run_blocking(move || Ok(ai_state.status())).await
+    let tier = AiTier::parse(tier.as_deref());
+    run_blocking(move || Ok(ai_state.status(tier))).await
 }
 
 #[tauri::command]
 pub async fn download_ai_models(
     app: tauri::AppHandle,
     ai_state: State<'_, AiState>,
+    tier: Option<String>,
 ) -> Result<AiModelStatus, String> {
     let ai_state = ai_state.inner().clone();
-    run_blocking(move || ai_state.download_models(&app)).await
+    let tier = AiTier::parse(tier.as_deref());
+    run_blocking(move || ai_state.download_models(&app, tier)).await
 }
 
 #[tauri::command]
-pub async fn delete_ai_models(ai_state: State<'_, AiState>) -> Result<AiModelStatus, String> {
+pub async fn delete_ai_models(
+    ai_state: State<'_, AiState>,
+    tier: Option<String>,
+) -> Result<AiModelStatus, String> {
     let ai_state = ai_state.inner().clone();
-    run_blocking(move || ai_state.delete_models()).await
+    let tier = AiTier::parse(tier.as_deref());
+    run_blocking(move || ai_state.delete_models(tier)).await
 }
 
 pub(crate) fn resolve_library_folder_impl(path: &Path) -> Result<String, String> {

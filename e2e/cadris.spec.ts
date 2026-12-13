@@ -83,7 +83,13 @@ test.beforeEach(async ({ page }) => {
         if (command === "cache_status") return { bytes: 128 * 1024 * 1024, files: 12, limitMb: 2048, availableBytes: 240 * 1024 * 1024 * 1024, failures: [] };
         if (command === "clear_thumbnail_cache") return { bytes: 0, files: 0, limitMb: 2048, availableBytes: 240 * 1024 * 1024 * 1024, failures: [] };
         if (command === "native_sync_status") return { available: true, pending: 0, issues: [] };
-        if (command === "ai_model_status") return { accelerator: "CoreML", modelsDir: "/models", allInstalled: false, models: [{ id: "nima-aesthetic", name: "NIMA 美學品質模型", description: "美學評估", sizeBytes: 12867270, installed: false }, { id: "ultraface-320", name: "UltraFace 人像對焦模型", description: "人像對焦", sizeBytes: 1270727, installed: false }] };
+        if (command === "ai_model_status") {
+          const tier = args?.tier === "pro" ? "pro" : "standard";
+          const models = tier === "pro"
+            ? [{ id: "clipiqa-plus", name: "CLIP-IQA+ 專業畫質模型", description: "畫質", sizeBytes: 153174339, installed: false }, { id: "scrfd-10g", name: "SCRFD-10G 人臉與眼部定位模型", description: "眼部定位", sizeBytes: 16923827, installed: false }, { id: "ocec-l-blink", name: "OCEC-L 高精度閉眼偵測模型", description: "閉眼", sizeBytes: 6372200, installed: false }]
+            : [{ id: "nima-aesthetic", name: "NIMA 美學品質模型", description: "美學評估", sizeBytes: 12867270, installed: false }, { id: "ultraface-320", name: "UltraFace 人像對焦模型", description: "人像對焦", sizeBytes: 1270727, installed: false }];
+          return { tier, accelerator: "CoreML", modelsDir: "/models", allInstalled: false, totalSizeBytes: models.reduce((sum, model) => sum + model.sizeBytes, 0), standardInstalled: false, proInstalled: false, models };
+        }
         if (command === "analyze_assistance") return [{ relativePath: "one.JPG", blurHint: false, sharpnessScore: 88, aestheticScore: 76, qualityScore: 84, faceCount: 1, recommendedBest: true, summary: "同組最佳 · 人像對焦清晰", engine: "onnx-coreml" }, { relativePath: "two.RAF", blurHint: true, sharpnessScore: 18, aestheticScore: 42, qualityScore: 26, faceCount: 0, recommendedBest: false, summary: "疑似失焦或手震", engine: "onnx-coreml" }, { relativePath: "three.JPG", blurHint: false, sharpnessScore: 72, aestheticScore: 65, qualityScore: 70, faceCount: 0, recommendedBest: false, engine: "onnx-coreml" }];
         if (command === "resume_review_session") return state.savedSession;
         if (command === "burst_best_frames" || command === "decision_history" || command === "review_snapshots" || command === "decision_migration_conflicts" || command === "cached_assistance") return [];
@@ -544,6 +550,23 @@ test("previews and applies AI batch suggestions with single-step undo", async ({
   await page.getByRole("button", { name: /復原/ }).click();
   await expect(page.getByRole("radio", { name: "保留 0" })).toBeVisible();
   await expect(page.getByRole("radio", { name: "淘汰 0" })).toBeVisible();
+});
+
+test("switches AI model tier between Standard and Pro in settings and persists it", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "設定" }).click();
+  const standard = page.getByRole("radio", { name: /標準輕量/ });
+  const pro = page.getByRole("radio", { name: /專業高階 Pro/ });
+  await expect(standard).toHaveAttribute("aria-checked", "true");
+  await expect(page.getByText("NIMA 美學品質模型", { exact: false }).first()).toBeVisible();
+  await pro.click();
+  await expect(pro).toHaveAttribute("aria-checked", "true");
+  await expect(page.getByText("CLIP-IQA+ 專業畫質模型").first()).toBeVisible();
+  await expect(page.getByText("SCRFD-10G 人臉與眼部定位模型").first()).toBeVisible();
+  await expect(page.getByRole("button", { name: /下載專業高階模型/ })).toBeVisible();
+  expect(await page.evaluate(() => window.localStorage.getItem("cadris.ai-tier"))).toBe("pro");
+  await standard.click();
+  await expect(page.getByRole("button", { name: /下載標準模型/ })).toBeVisible();
 });
 
 test("assigns color labels with 6-9 shortcuts, undoes them, and edits a photo note", async ({ page }) => {

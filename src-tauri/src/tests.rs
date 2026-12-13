@@ -4,7 +4,7 @@ use crate::{
         sessions::{merge_review_snapshot_impl, resolve_decision_migration_impl},
     },
     core::{
-        ai::AiState,
+        ai::{AiState, AiTier},
         assistance::{analyze_library_assistance, SimilarityIndex},
         db::{
             index_photos, open_manifest, read_decisions, read_indexed_photos, search_index, DbState,
@@ -763,13 +763,20 @@ fn ai_assistance_distinguishes_sharp_and_blurry_frames_and_picks_best() {
     let empty_models = test_directory("ai-empty-models");
     let _ = fs::remove_dir_all(&empty_models);
     let ai_state = AiState::new(empty_models.clone());
-    assert!(!ai_state.status().all_installed);
-    assert_eq!(ai_state.status().models.len(), 3);
+    assert!(!ai_state.status(AiTier::Standard).all_installed);
+    assert_eq!(ai_state.status(AiTier::Standard).models.len(), 3);
+    let pro_status = ai_state.status(AiTier::Pro);
+    assert_eq!(pro_status.tier, "pro");
+    assert_eq!(pro_status.models.len(), 3);
+    assert!(!pro_status.pro_installed && !pro_status.standard_installed);
+    assert!(pro_status.total_size_bytes > 170_000_000);
+    assert_eq!(ai_state.model_signature(AiTier::Pro), "v1:local-vision");
 
     let results = analyze_library_assistance(
         &directory,
         vec!["frame-sharp.jpg".into(), "frame-blurry.jpg".into()],
         Some(&ai_state),
+        AiTier::Standard,
         None,
         None,
     )
@@ -817,8 +824,14 @@ fn onnx_models_run_end_to_end_when_present() {
     sample.save(directory.join("sample.jpg")).unwrap();
 
     let ai_state = AiState::new(PathBuf::from(&models_dir));
-    assert!(ai_state.status().all_installed);
-    let loaded = ai_state.load_models().expect("models should load");
+    assert!(ai_state.status(AiTier::Standard).all_installed);
+    let loaded = ai_state
+        .load_models(AiTier::Standard)
+        .expect("models should load");
+    assert_eq!(
+        loaded.model_signature,
+        "v1:nima-aesthetic+ultraface-320+ocec-blink"
+    );
     assert!(
         loaded.eye_blink.is_some(),
         "expected OCEC blink model to load"
@@ -832,6 +845,7 @@ fn onnx_models_run_end_to_end_when_present() {
         &directory,
         vec!["sample.jpg".into()],
         Some(&ai_state),
+        AiTier::Standard,
         None,
         None,
     )
@@ -1394,8 +1408,15 @@ fn ai_assistance_cache_reuses_unchanged_frames_and_invalidates_on_change() {
     })
     .unwrap();
 
-    let first =
-        analyze_library_assistance(&root, vec!["shot.jpg".into()], None, Some(&db), None).unwrap();
+    let first = analyze_library_assistance(
+        &root,
+        vec!["shot.jpg".into()],
+        None,
+        AiTier::Standard,
+        Some(&db),
+        None,
+    )
+    .unwrap();
     assert_eq!(first.len(), 1);
 
     let cached_rows = db
@@ -1419,19 +1440,33 @@ fn ai_assistance_cache_reuses_unchanged_frames_and_invalidates_on_change() {
     })
     .unwrap();
 
-    let restored = load_cached_library_assistance(&root, &db, None).unwrap();
+    let restored = load_cached_library_assistance(&root, &db, None, AiTier::Standard).unwrap();
     assert_eq!(restored.len(), 1);
     assert_eq!(restored[0].quality_score, 91);
 
-    let reused =
-        analyze_library_assistance(&root, vec!["shot.jpg".into()], None, Some(&db), None).unwrap();
+    let reused = analyze_library_assistance(
+        &root,
+        vec!["shot.jpg".into()],
+        None,
+        AiTier::Standard,
+        Some(&db),
+        None,
+    )
+    .unwrap();
     assert_eq!(reused[0].quality_score, 91);
 
     // Modify photo bytes so size changes -> cache must invalidate and recompute real score.
     let blurry = image::RgbImage::from_pixel(120, 90, image::Rgb([128, 128, 128]));
     blurry.save(&photo_path).unwrap();
-    let recomputed =
-        analyze_library_assistance(&root, vec!["shot.jpg".into()], None, Some(&db), None).unwrap();
+    let recomputed = analyze_library_assistance(
+        &root,
+        vec!["shot.jpg".into()],
+        None,
+        AiTier::Standard,
+        Some(&db),
+        None,
+    )
+    .unwrap();
     assert_ne!(recomputed[0].quality_score, 91);
     assert!(recomputed[0].blur_hint);
 
@@ -1928,4 +1963,243 @@ fn clip_semantic_models_run_end_to_end_when_present() {
 
     drop(db);
     fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn ai_tier_parsing_and_scrfd_landmark_mapping_drive_eye_focus_point() {
+    use crate::core::{
+        ai::resize_rgb_letterbox, ai::FaceBox, assistance::single_face_sharpness_score,
+    };
+
+    assert_eq!(AiTier::parse(Some("pro")), AiTier::Pro);
+    assert_eq!(AiTier::parse(Some(" PRO ")), AiTier::Pro);
+    assert_eq!(AiTier::parse(Some("standard")), AiTier::Standard);
+    assert_eq!(AiTier::parse(Some("bogus")), AiTier::Standard);
+    assert_eq!(AiTier::parse(None), AiTier::Standard);
+
+    // Landscape source letterboxed into 640x640 maps landmarks back to the same normalized point.
+    let landscape = image::RgbImage::new(800, 400);
+    let (_, mapping) = resize_rgb_letterbox(&landscape, 640, 640, 0).unwrap();
+    assert_eq!(mapping.pad_y, 160.0);
+    let (x, y) = mapping.map_point_to_source(0.25, 0.5).unwrap();
+    assert!((x - 0.25).abs() < 0.01 && (y - 0.5).abs() < 0.01);
+    assert!(mapping.map_point_to_source(f32::NAN, 0.5).is_none());
+
+    // Right eye crisp, left eye blurred: focus point must snap to the sharp (near) eye.
+    let (w, h) = (320_usize, 240_usize);
+    let mut luma = vec![128.0_f32; w * h];
+    for y in 90..130 {
+        for x in 180..220 {
+            luma[y * w + x] = if (x / 2 + y / 2) % 2 == 0 {
+                240.0
+            } else {
+                15.0
+            };
+        }
+    }
+    let face = FaceBox {
+        x1: 0.25,
+        y1: 0.25,
+        x2: 0.75,
+        y2: 0.85,
+        score: 0.9,
+        left_eye: Some((120.0 / 320.0, 110.0 / 240.0)),
+        right_eye: Some((200.0 / 320.0, 110.0 / 240.0)),
+    };
+    let (score, eye) = single_face_sharpness_score(&luma, w, h, face);
+    let eye = eye.expect("landmark faces return a focus eye");
+    assert!((eye.0 - 200.0 / 320.0).abs() < 1e-4, "eye={eye:?}");
+    assert!(score.unwrap() > 40.0);
+
+    let no_landmarks = FaceBox {
+        left_eye: None,
+        right_eye: None,
+        ..face
+    };
+    let (fallback_score, fallback_eye) = single_face_sharpness_score(&luma, w, h, no_landmarks);
+    assert!(fallback_score.is_some());
+    assert!(fallback_eye.is_none());
+}
+
+#[test]
+fn pro_onnx_models_run_end_to_end_when_present() {
+    use crate::core::ai::{file_blake3_hex, AestheticKind, FaceDetectorKind};
+    use std::time::Instant;
+
+    let Ok(models_dir) = std::env::var("CADRIS_TEST_PRO_MODELS_DIR") else {
+        return;
+    };
+    let source = PathBuf::from(&models_dir);
+    for (fname, expected) in [
+        (
+            "clipiqa_model.onnx",
+            "e25f6f1fbbdfe8668cde1cf731d9caf8cdd04b2b20abd19f39924d106c94efaf",
+        ),
+        (
+            "clipiqa_model.onnx.data",
+            "49462ccb27d7ee5df2e151dd50ddc97a3cac998497d5aa5644468b91eb357753",
+        ),
+        (
+            "scrfd_10g.onnx",
+            "fa3e5d8c62722a7b7122dc185245236589dcf0b3b5c9c5561cc742ce356fba56",
+        ),
+        (
+            "ocec_l.onnx",
+            "219c1ac0bf7a7476bad286d9add316f31d45b706a410161a4e6c3d1a2db727c0",
+        ),
+    ] {
+        assert_eq!(file_blake3_hex(&source.join(fname)).unwrap(), expected);
+    }
+
+    // Lay out an app models dir with only the Pro pack installed under `pro/`.
+    let models_root = test_directory("ai-pro-models");
+    let _ = fs::remove_dir_all(&models_root);
+    fs::create_dir_all(models_root.join("pro")).unwrap();
+    for fname in [
+        "clipiqa_model.onnx",
+        "clipiqa_model.onnx.data",
+        "scrfd_10g.onnx",
+        "ocec_l.onnx",
+    ] {
+        let target = models_root.join("pro").join(fname);
+        if fs::hard_link(source.join(fname), &target).is_err() {
+            fs::copy(source.join(fname), &target).unwrap();
+        }
+    }
+
+    let ai_state = AiState::new(models_root.clone());
+    let status = ai_state.status(AiTier::Pro);
+    assert!(status.all_installed && status.pro_installed && !status.standard_installed);
+    assert_eq!(
+        ai_state.model_signature(AiTier::Pro),
+        "v2:pro:clipiqa-plus+scrfd-10g+ocec-l-blink"
+    );
+    assert_eq!(
+        ai_state.model_signature(AiTier::Standard),
+        "v1:local-vision"
+    );
+
+    let started = Instant::now();
+    let loaded = ai_state
+        .load_models(AiTier::Pro)
+        .expect("pro models should load");
+    eprintln!(
+        "pro load: {:?} engine={}",
+        started.elapsed(),
+        loaded.engine_id
+    );
+    assert!(matches!(
+        loaded.aesthetic,
+        Some((AestheticKind::ClipIqa, _))
+    ));
+    assert!(matches!(
+        loaded.face_detector,
+        Some((FaceDetectorKind::Scrfd, _))
+    ));
+    assert!(loaded.eye_blink.is_some());
+
+    // CLIP-IQA+ must rank a crisp, rich scene above blurred + noisy copies.
+    let mut sharp = image::RgbImage::new(512, 384);
+    for (x, y, pixel) in sharp.enumerate_pixels_mut() {
+        let grid = ((x / 12) + (y / 12)) % 2 == 0;
+        let tone = if grid { 220 } else { 40 };
+        *pixel = image::Rgb([tone, ((x * 255) / 512) as u8, ((y * 255) / 384) as u8]);
+    }
+    let blurry = image::imageops::blur(&sharp, 8.0);
+    let mut noisy = blurry.clone();
+    let mut seed = 12345_u32;
+    for pixel in noisy.pixels_mut() {
+        for channel in pixel.0.iter_mut() {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            let delta = ((seed >> 16) % 90) as i32 - 45;
+            *channel = (*channel as i32 + delta).clamp(0, 255) as u8;
+        }
+    }
+    let started = Instant::now();
+    let sharp_q = loaded.predict_clip_iqa_raw(&sharp).unwrap();
+    eprintln!("clipiqa latency: {:?}", started.elapsed());
+    let blurry_q = loaded.predict_clip_iqa_raw(&blurry).unwrap();
+    let noisy_q = loaded.predict_clip_iqa_raw(&noisy).unwrap();
+
+    let faces_path = std::env::var("CADRIS_TEST_FACE_IMAGE").ok();
+    let photo_q = faces_path.as_ref().and_then(|path| {
+        let rgb = image::open(path).ok()?.to_rgb8();
+        loaded.predict_clip_iqa_raw(&rgb)
+    });
+    eprintln!(
+        "clipiqa sharp={sharp_q:.4} blurry={blurry_q:.4} noisy={noisy_q:.4} photo={photo_q:?}"
+    );
+    assert!(sharp_q > blurry_q, "sharp={sharp_q} blurry={blurry_q}");
+    assert!(blurry_q > noisy_q || sharp_q > noisy_q);
+    // Optional clear frontal portrait with open eyes: OCEC-L on SCRFD landmark crops must say "open".
+    if let Ok(portrait) = std::env::var("CADRIS_TEST_PORTRAIT_IMAGE") {
+        let rgb = image::open(&portrait).unwrap().to_rgb8();
+        let faces = loaded.detect_faces(&rgb);
+        assert!(!faces.is_empty(), "scrfd should find the portrait face");
+        let prob = loaded.predict_face_eye_open_prob(&rgb, faces[0]).unwrap();
+        eprintln!("portrait eye_open={prob:.3}");
+        assert!(prob > 0.6, "open-eye portrait scored {prob}");
+    }
+    if let Some(photo_q) = photo_q {
+        assert!(photo_q > blurry_q, "photo={photo_q} blurry={blurry_q}");
+    }
+
+    if let Some(path) = faces_path {
+        let full = image::open(&path).unwrap().to_rgb8();
+        // Match production analysis resolution (512px long edge).
+        let rgb = image::imageops::resize(&full, 512, 354, image::imageops::FilterType::Triangle);
+        let started = Instant::now();
+        let faces = loaded.detect_faces(&rgb);
+        eprintln!(
+            "scrfd latency: {:?} faces={}",
+            started.elapsed(),
+            faces.len()
+        );
+        assert!(faces.len() >= 5, "expected >=5 faces, got {}", faces.len());
+        for face in &faces {
+            let (lx, ly) = face.left_eye.expect("scrfd provides left eye");
+            let (rx, ry) = face.right_eye.expect("scrfd provides right eye");
+            assert!(lx >= face.x1 && lx <= face.x2 && ly >= face.y1 && ly <= face.y2);
+            assert!(rx >= face.x1 && rx <= face.x2 && ry >= face.y1 && ry <= face.y2);
+            assert!(
+                ly < (face.y1 + face.y2) / 2.0 + 0.02,
+                "eyes in upper half: {face:?}"
+            );
+            let prob = loaded.predict_face_eye_open_prob(&rgb, *face);
+            eprintln!(
+                "face x={:.2}-{:.2} y={:.2}-{:.2} score={:.2} eye_open={prob:?}",
+                face.x1, face.x2, face.y1, face.y2, face.score
+            );
+            assert!(prob.is_none_or(|p| (0.0..=1.0).contains(&p)));
+        }
+
+        // Full pipeline with SQLite cache: Pro signature separates from Standard.
+        let library = test_directory("ai-pro-library");
+        let _ = fs::remove_dir_all(&library);
+        fs::create_dir_all(&library).unwrap();
+        fs::copy(&path, library.join("group.jpg")).unwrap();
+        let results = analyze_library_assistance(
+            &library,
+            vec!["group.jpg".into()],
+            Some(&ai_state),
+            AiTier::Pro,
+            None,
+            None,
+        )
+        .unwrap();
+        let entry = &results[0];
+        eprintln!(
+            "pipeline quality={} aesthetic={:?} faces={} summary={:?}",
+            entry.quality_score, entry.aesthetic_score, entry.face_count, entry.summary
+        );
+        assert!(entry.face_count >= 5);
+        assert!(entry.aesthetic_score.is_some());
+        assert!(entry
+            .faces
+            .iter()
+            .all(|face| face.eye_x.is_some() && face.eye_y.is_some()));
+        fs::remove_dir_all(&library).unwrap();
+    }
+
+    fs::remove_dir_all(&models_root).unwrap();
 }

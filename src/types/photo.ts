@@ -119,6 +119,9 @@ export type FaceFocusMetric = {
   sharpnessScore: number;
   eyesClosed: boolean;
   eyeOpenProb?: number;
+  /** Normalized position of the sharper eye (Pro SCRFD landmarks only). */
+  eyeX?: number;
+  eyeY?: number;
 };
 
 export type AssistanceResult = {
@@ -144,10 +147,15 @@ export type AiModelInfo = {
   sizeBytes: number;
   installed: boolean;
 };
+export type AiTier = "standard" | "pro";
 export type AiModelStatus = {
+  tier: AiTier;
   accelerator: string;
   modelsDir: string;
   allInstalled: boolean;
+  totalSizeBytes: number;
+  standardInstalled: boolean;
+  proInstalled: boolean;
   models: AiModelInfo[];
 };
 export type AiDownloadProgress = {

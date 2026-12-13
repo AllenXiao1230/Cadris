@@ -73,7 +73,7 @@ Cadris/
 │       │   ├── protocol.rs            # 自訂 cadris-photo URI 協定與 token 映射
 │       │   ├── sync.rs                # macOS Finder xattr 旗標／色標合併寫入與非同步重試佇列
 │       │   ├── watcher.rs             # 外部資料夾變更監看與事件節流
-│       │   ├── ai.rs                  # ONNX Runtime（CoreML / DirectML / CPU）與離線模型管理（含 OCEC 批次推論）
+│       │   ├── ai.rs                  # ONNX Runtime（CoreML / DirectML / CPU）與離線模型管理（Standard / Pro 雙等級、多檔外部資料 `.onnx.data`、BLAKE3 校驗；SCRFD-10G 五點特徵與 OCEC 多尺度批次推論）
 │       │   ├── assistance.rs          # 多尺度清晰度、人像對焦、美學評分、SQLite 增量快取與最佳推薦
 │       │   ├── color.rs               # 廣色域 ICC Profile 解析（desc / mluc）與 JPEG/PNG/EXIF 色彩空間偵測
 │       │   ├── copy_picks.rs          # 非破壞精選照片複製、同檔略過與衝突自動改名

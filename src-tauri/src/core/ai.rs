@@ -7,6 +7,7 @@ use ort::{
 };
 use std::{
     cell::RefCell,
+    collections::HashMap,
     fs,
     io::{Read, Write},
     path::{Path, PathBuf},
@@ -19,48 +20,172 @@ thread_local! {
     static AI_RESIZER: RefCell<fir::Resizer> = RefCell::new(fir::Resizer::new());
 }
 
+/// Selectable offline AI model pack: lightweight Standard (~15.8 MB) or high-accuracy Pro (~176 MB).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum AiTier {
+    #[default]
+    Standard,
+    Pro,
+}
+
+impl AiTier {
+    pub fn parse(value: Option<&str>) -> Self {
+        match value.map(str::trim) {
+            Some(value) if value.eq_ignore_ascii_case("pro") => Self::Pro,
+            _ => Self::Standard,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Standard => "standard",
+            Self::Pro => "pro",
+        }
+    }
+
+    fn specs(self) -> &'static [ModelSpec] {
+        match self {
+            Self::Standard => &STANDARD_MODEL_SPECS,
+            Self::Pro => &PRO_MODEL_SPECS,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ModelRole {
+    Aesthetic,
+    Face,
+    Blink,
+}
+
 #[derive(Clone, Copy)]
-struct ModelSpec {
-    id: &'static str,
+struct ModelFileSpec {
     file_name: &'static str,
-    name: &'static str,
-    description: &'static str,
     url: &'static str,
     size_bytes: u64,
     blake3_hex: &'static str,
 }
 
+#[derive(Clone, Copy)]
+struct ModelSpec {
+    id: &'static str,
+    name: &'static str,
+    description: &'static str,
+    tier: AiTier,
+    role: ModelRole,
+    /// All files must live in the same tier directory (e.g. `.onnx` + external `.onnx.data`).
+    files: &'static [ModelFileSpec],
+}
+
+impl ModelSpec {
+    fn total_size_bytes(&self) -> u64 {
+        self.files.iter().map(|file| file.size_bytes).sum()
+    }
+}
+
 const NIMA_SPEC: ModelSpec = ModelSpec {
     id: "nima-aesthetic",
-    file_name: "nima_mobilenet_aesthetic.onnx",
     name: "NIMA 美學品質模型",
     description: "評估畫面構圖、光影與美感（MobileNet ONNX），用於推薦最佳照片",
-    url: "https://huggingface.co/cromsc/nima-mobilenet-aesthetic/resolve/9884a024f1f186109a52a111a99733f5b281e6d8/nima_mobilenet_aesthetic.onnx",
-    size_bytes: 12_867_270,
-    blake3_hex: "c9aaed6c0ce767aa2563a1c588654697866701209fa89725c845f21ddca7d3d3",
+    tier: AiTier::Standard,
+    role: ModelRole::Aesthetic,
+    files: &[ModelFileSpec {
+        file_name: "nima_mobilenet_aesthetic.onnx",
+        url: "https://huggingface.co/cromsc/nima-mobilenet-aesthetic/resolve/9884a024f1f186109a52a111a99733f5b281e6d8/nima_mobilenet_aesthetic.onnx",
+        size_bytes: 12_867_270,
+        blake3_hex: "c9aaed6c0ce767aa2563a1c588654697866701209fa89725c845f21ddca7d3d3",
+    }],
 };
 
 const ULTRAFACE_SPEC: ModelSpec = ModelSpec {
     id: "ultraface-320",
-    file_name: "version-RFB-320.onnx",
     name: "UltraFace 人像對焦模型",
     description: "偵測人臉位置並優先評估臉部與眼部對焦清晰度，避免淺景深誤判為模糊",
-    url: "https://huggingface.co/onnxmodelzoo/version-RFB-320/resolve/6fd293d22b523ec88959f104b8eef5395e3adfbc/version-RFB-320.onnx",
-    size_bytes: 1_270_727,
-    blake3_hex: "4c2ef850b89fa92539cf4e4dd32f5ba6dbd3fec2a26c56245c80eabfcdebc2d6",
+    tier: AiTier::Standard,
+    role: ModelRole::Face,
+    files: &[ModelFileSpec {
+        file_name: "version-RFB-320.onnx",
+        url: "https://huggingface.co/onnxmodelzoo/version-RFB-320/resolve/6fd293d22b523ec88959f104b8eef5395e3adfbc/version-RFB-320.onnx",
+        size_bytes: 1_270_727,
+        blake3_hex: "4c2ef850b89fa92539cf4e4dd32f5ba6dbd3fec2a26c56245c80eabfcdebc2d6",
+    }],
 };
 
 const OCEC_BLINK_SPEC: ModelSpec = ModelSpec {
     id: "ocec-blink",
-    file_name: "ocec_m.onnx",
     name: "OCEC 閉眼偵測模型",
     description: "評估人像雙眼開合機率，協助快速篩出閉眼或眨眼瞬間",
-    url: "https://github.com/PINTO0309/OCEC/releases/download/onnx/ocec_m.onnx",
-    size_bytes: 1_693_332,
-    blake3_hex: "5c56c4a533b78e6639f2f36379f6aec283315fb32db52687295839d6a9a9602b",
+    tier: AiTier::Standard,
+    role: ModelRole::Blink,
+    files: &[ModelFileSpec {
+        file_name: "ocec_m.onnx",
+        url: "https://github.com/PINTO0309/OCEC/releases/download/onnx/ocec_m.onnx",
+        size_bytes: 1_693_332,
+        blake3_hex: "5c56c4a533b78e6639f2f36379f6aec283315fb32db52687295839d6a9a9602b",
+    }],
 };
 
-const MODEL_SPECS: [ModelSpec; 3] = [NIMA_SPEC, ULTRAFACE_SPEC, OCEC_BLINK_SPEC];
+const CLIPIQA_SPEC: ModelSpec = ModelSpec {
+    id: "clipiqa-plus",
+    name: "CLIP-IQA+ 專業畫質模型",
+    description: "以 CLIP ResNet-50 與學習式提示詞評估清晰度、雜訊與整體畫質（KonIQ-10k 訓練），推薦更貼近人眼判斷",
+    tier: AiTier::Pro,
+    role: ModelRole::Aesthetic,
+    files: &[
+        ModelFileSpec {
+            file_name: "clipiqa_model.onnx",
+            url: "https://huggingface.co/86Cao/IQA-ONNX-Models/resolve/2e32ab1ad40c592da9d199f4c7fb8a2383bbae94/clipiqa_model.onnx",
+            size_bytes: 409_923,
+            blake3_hex: "e25f6f1fbbdfe8668cde1cf731d9caf8cdd04b2b20abd19f39924d106c94efaf",
+        },
+        ModelFileSpec {
+            file_name: "clipiqa_model.onnx.data",
+            url: "https://huggingface.co/86Cao/IQA-ONNX-Models/resolve/2e32ab1ad40c592da9d199f4c7fb8a2383bbae94/clipiqa_model.onnx.data",
+            size_bytes: 152_764_416,
+            blake3_hex: "49462ccb27d7ee5df2e151dd50ddc97a3cac998497d5aa5644468b91eb357753",
+        },
+    ],
+};
+
+const SCRFD_10G_SPEC: ModelSpec = ModelSpec {
+    id: "scrfd-10g",
+    name: "SCRFD-10G 人臉與眼部定位模型",
+    description: "高精度偵測人臉與五點特徵（雙眼、鼻尖、嘴角），直接量測眼部對焦並支援 E 鍵眼睛定位",
+    tier: AiTier::Pro,
+    role: ModelRole::Face,
+    files: &[ModelFileSpec {
+        file_name: "scrfd_10g.onnx",
+        url: "https://huggingface.co/globalnebula/insightface-buffalo-l-onnx/resolve/3f65a8f3a4b68c6b13bff9103f299aba5be18cdf/scrfd_10g.onnx",
+        size_bytes: 16_923_827,
+        blake3_hex: "fa3e5d8c62722a7b7122dc185245236589dcf0b3b5c9c5561cc742ce356fba56",
+    }],
+};
+
+const OCEC_L_SPEC: ModelSpec = ModelSpec {
+    id: "ocec-l-blink",
+    name: "OCEC-L 高精度閉眼偵測模型",
+    description: "以五點特徵精準裁切雙眼後評估開合機率，降低側臉、小臉與瀏海造成的誤判",
+    tier: AiTier::Pro,
+    role: ModelRole::Blink,
+    files: &[ModelFileSpec {
+        file_name: "ocec_l.onnx",
+        url: "https://github.com/PINTO0309/OCEC/releases/download/onnx/ocec_l.onnx",
+        size_bytes: 6_372_200,
+        blake3_hex: "219c1ac0bf7a7476bad286d9add316f31d45b706a410161a4e6c3d1a2db727c0",
+    }],
+};
+
+const STANDARD_MODEL_SPECS: [ModelSpec; 3] = [NIMA_SPEC, ULTRAFACE_SPEC, OCEC_BLINK_SPEC];
+const PRO_MODEL_SPECS: [ModelSpec; 3] = [CLIPIQA_SPEC, SCRFD_10G_SPEC, OCEC_L_SPEC];
+const MODEL_ROLES: [ModelRole; 3] = [ModelRole::Aesthetic, ModelRole::Face, ModelRole::Blink];
+
+fn spec_for_role(tier: AiTier, role: ModelRole) -> ModelSpec {
+    *tier
+        .specs()
+        .iter()
+        .find(|spec| spec.role == role)
+        .expect("every tier defines all model roles")
+}
 
 pub(crate) fn build_download_agent() -> ureq::Agent {
     let tls_config = ureq::tls::TlsConfig::builder()
@@ -70,7 +195,7 @@ pub(crate) fn build_download_agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .tls_config(tls_config)
         .max_redirects(10)
-        .timeout_global(Some(Duration::from_secs(300)))
+        .timeout_global(Some(Duration::from_secs(900)))
         .build()
         .new_agent()
 }
@@ -105,6 +230,7 @@ pub(crate) fn ensure_ort_env() -> Result<&'static Environment, String> {
     }
 }
 
+/// Normalized (`0..=1`) face box, optionally with SCRFD eye landmarks in source-image coordinates.
 #[derive(Clone, Copy, Debug)]
 pub struct FaceBox {
     pub x1: f32,
@@ -112,11 +238,25 @@ pub struct FaceBox {
     pub x2: f32,
     pub y2: f32,
     pub score: f32,
+    pub left_eye: Option<(f32, f32)>,
+    pub right_eye: Option<(f32, f32)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AestheticKind {
+    Nima,
+    ClipIqa,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FaceDetectorKind {
+    UltraFace,
+    Scrfd,
 }
 
 pub struct LoadedOnnxModels {
-    pub nima: Option<Mutex<Session>>,
-    pub ultraface: Option<Mutex<Session>>,
+    pub aesthetic: Option<(AestheticKind, Mutex<Session>)>,
+    pub face_detector: Option<(FaceDetectorKind, Mutex<Session>)>,
     pub eye_blink: Option<Mutex<Session>>,
     pub eye_blink_hw: (u32, u32),
     pub eye_blink_dynamic_batch: bool,
@@ -127,7 +267,7 @@ pub struct LoadedOnnxModels {
 #[derive(Clone)]
 pub struct AiState {
     models_dir: PathBuf,
-    loaded: Arc<Mutex<Option<Arc<LoadedOnnxModels>>>>,
+    loaded: Arc<Mutex<HashMap<AiTier, Arc<LoadedOnnxModels>>>>,
     download_lock: Arc<Mutex<()>>,
 }
 
@@ -135,7 +275,7 @@ impl AiState {
     pub fn new(models_dir: PathBuf) -> Self {
         Self {
             models_dir,
-            loaded: Arc::new(Mutex::new(None)),
+            loaded: Arc::new(Mutex::new(HashMap::new())),
             download_lock: Arc::new(Mutex::new(())),
         }
     }
@@ -173,165 +313,120 @@ impl AiState {
         }
     }
 
-    fn model_path(&self, spec: ModelSpec) -> PathBuf {
-        self.models_dir.join(spec.file_name)
+    fn tier_dir(&self, tier: AiTier) -> PathBuf {
+        match tier {
+            AiTier::Standard => self.models_dir.clone(),
+            AiTier::Pro => self.models_dir.join("pro"),
+        }
+    }
+
+    fn file_path(&self, spec: ModelSpec, file: &ModelFileSpec) -> PathBuf {
+        self.tier_dir(spec.tier).join(file.file_name)
+    }
+
+    fn primary_path(&self, spec: ModelSpec) -> PathBuf {
+        self.file_path(spec, &spec.files[0])
     }
 
     fn is_installed(&self, spec: ModelSpec) -> bool {
-        let path = self.model_path(spec);
-        fs::metadata(&path)
-            .map(|metadata| metadata.is_file() && metadata.len() == spec.size_bytes)
-            .unwrap_or(false)
+        spec.files.iter().all(|file| {
+            fs::metadata(self.file_path(spec, file))
+                .map(|metadata| metadata.is_file() && metadata.len() == file.size_bytes)
+                .unwrap_or(false)
+        })
     }
 
     fn verify_installed(&self, spec: ModelSpec) -> bool {
-        if !self.is_installed(spec) {
-            return false;
-        }
-        let path = self.model_path(spec);
-        file_blake3_hex(&path)
-            .map(|digest| digest == spec.blake3_hex)
-            .unwrap_or(false)
+        self.is_installed(spec)
+            && spec.files.iter().all(|file| {
+                file_blake3_hex(&self.file_path(spec, file))
+                    .map(|digest| digest == file.blake3_hex)
+                    .unwrap_or(false)
+            })
     }
 
-    pub fn status(&self) -> AiModelStatus {
-        let models = MODEL_SPECS
+    fn tier_installed(&self, tier: AiTier) -> bool {
+        tier.specs().iter().all(|spec| self.is_installed(*spec))
+    }
+
+    pub fn status(&self, tier: AiTier) -> AiModelStatus {
+        let specs = tier.specs();
+        let models = specs
             .iter()
             .map(|spec| AiModelInfo {
                 id: spec.id.into(),
                 name: spec.name.into(),
                 description: spec.description.into(),
-                size_bytes: spec.size_bytes,
+                size_bytes: spec.total_size_bytes(),
                 installed: self.is_installed(*spec),
             })
             .collect::<Vec<_>>();
         let all_installed = models.iter().all(|model| model.installed);
         AiModelStatus {
+            tier: tier.as_str().into(),
             accelerator: Self::accelerator_label().into(),
-            models_dir: self.models_dir.to_string_lossy().into_owned(),
+            models_dir: self.tier_dir(tier).to_string_lossy().into_owned(),
             all_installed,
+            total_size_bytes: specs.iter().map(ModelSpec::total_size_bytes).sum(),
+            standard_installed: self.tier_installed(AiTier::Standard),
+            pro_installed: self.tier_installed(AiTier::Pro),
             models,
         }
     }
 
-    pub fn model_signature(&self) -> String {
+    /// Picks one model per role. Pro prefers Pro models and falls back per-role to installed
+    /// Standard models, so a partially downloaded Pro pack never makes analysis worse.
+    fn resolve_role_specs(
+        &self,
+        tier: AiTier,
+        available: impl Fn(ModelSpec) -> bool,
+    ) -> Vec<ModelSpec> {
+        MODEL_ROLES
+            .iter()
+            .filter_map(|role| {
+                let mut candidates = Vec::with_capacity(2);
+                if tier == AiTier::Pro {
+                    candidates.push(spec_for_role(AiTier::Pro, *role));
+                }
+                candidates.push(spec_for_role(AiTier::Standard, *role));
+                candidates.into_iter().find(|spec| available(*spec))
+            })
+            .collect()
+    }
+
+    pub fn model_signature(&self, tier: AiTier) -> String {
         if let Ok(guard) = self.loaded.lock() {
-            if let Some(cached) = guard.as_ref() {
+            if let Some(cached) = guard.get(&tier) {
                 return cached.model_signature.clone();
             }
         }
-        format_model_signature(
-            self.is_installed(NIMA_SPEC),
-            self.is_installed(ULTRAFACE_SPEC),
-            self.is_installed(OCEC_BLINK_SPEC),
-        )
+        format_model_signature(&self.resolve_role_specs(tier, |spec| self.is_installed(spec)))
     }
 
     pub fn invalidate_sessions(&self) {
         if let Ok(mut guard) = self.loaded.lock() {
-            *guard = None;
+            guard.clear();
         }
     }
 
-    pub fn download_models(&self, app: &tauri::AppHandle) -> Result<AiModelStatus, String> {
+    pub fn download_models(
+        &self,
+        app: &tauri::AppHandle,
+        tier: AiTier,
+    ) -> Result<AiModelStatus, String> {
         let _download_guard = self
             .download_lock
             .lock()
             .map_err(|_| "AI 模型下載狀態異常，請稍後再試".to_string())?;
-        fs::create_dir_all(&self.models_dir)
+        fs::create_dir_all(self.tier_dir(tier))
             .map_err(|error| format!("無法建立 AI 模型資料夾：{error}"))?;
 
         let agent = build_download_agent();
-
-        for spec in MODEL_SPECS {
-            if self.verify_installed(spec) {
+        for spec in tier.specs() {
+            if self.verify_installed(*spec) {
                 continue;
             }
-            let target = self.model_path(spec);
-            let temp = target.with_extension("onnx.tmp");
-            let _ = app.emit(
-                "cadris://ai-download-progress",
-                AiDownloadProgress {
-                    model_id: spec.id.into(),
-                    model_name: spec.name.into(),
-                    downloaded_bytes: 0,
-                    total_bytes: spec.size_bytes,
-                    done: false,
-                },
-            );
-
-            let response = agent
-                .get(spec.url)
-                .header("User-Agent", "Cadris/0.4.0")
-                .call()
-                .map_err(|error| format!("無法下載 {}：{error}", spec.name))?;
-            let total_bytes = response
-                .headers()
-                .get("content-length")
-                .and_then(|value| value.to_str().ok())
-                .and_then(|value| value.parse::<u64>().ok())
-                .unwrap_or(spec.size_bytes);
-            if total_bytes > spec.size_bytes.saturating_add(4096) {
-                return Err(format!("{} 檔案大小異常，已中止下載", spec.name));
-            }
-
-            let mut reader = response.into_body().into_reader();
-            let mut file =
-                fs::File::create(&temp).map_err(|error| format!("無法建立暫存模型檔：{error}"))?;
-            let mut buffer = vec![0u8; 64 * 1024];
-            let mut downloaded = 0_u64;
-            let mut hasher = blake3::Hasher::new();
-            let mut last_emit = Instant::now();
-            let max_allowed_bytes = spec.size_bytes.saturating_add(4096);
-
-            let write_result: Result<(), String> = (|| {
-                loop {
-                    let read = reader
-                        .read(&mut buffer)
-                        .map_err(|error| format!("下載 {} 中斷：{error}", spec.name))?;
-                    if read == 0 {
-                        break;
-                    }
-                    downloaded = downloaded.saturating_add(read as u64);
-                    if downloaded > max_allowed_bytes {
-                        return Err(format!("下載的 {} 超出預期大小，已中止", spec.name));
-                    }
-                    hasher.update(&buffer[..read]);
-                    file.write_all(&buffer[..read])
-                        .map_err(|error| format!("寫入 {} 失敗：{error}", spec.name))?;
-                    if last_emit.elapsed() >= Duration::from_millis(120) {
-                        last_emit = Instant::now();
-                        let _ = app.emit(
-                            "cadris://ai-download-progress",
-                            AiDownloadProgress {
-                                model_id: spec.id.into(),
-                                model_name: spec.name.into(),
-                                downloaded_bytes: downloaded,
-                                total_bytes,
-                                done: false,
-                            },
-                        );
-                    }
-                }
-                file.flush()
-                    .map_err(|error| format!("完成寫入 {} 失敗：{error}", spec.name))?;
-                Ok(())
-            })();
-            drop(file);
-            if let Err(error) = write_result {
-                let _ = fs::remove_file(&temp);
-                return Err(error);
-            }
-
-            let digest = hasher.finalize().to_hex().to_string();
-            if downloaded != spec.size_bytes || digest != spec.blake3_hex {
-                let _ = fs::remove_file(&temp);
-                return Err(format!("下載的 {} 完整性驗證失敗，請重試", spec.name));
-            }
-            fs::rename(&temp, &target).map_err(|error| {
-                let _ = fs::remove_file(&temp);
-                format!("無法儲存 {}：{error}", spec.name)
-            })?;
+            self.download_spec(&agent, app, *spec)?;
         }
 
         let _ = app.emit(
@@ -345,103 +440,219 @@ impl AiState {
             },
         );
         self.invalidate_sessions();
-        Ok(self.status())
+        Ok(self.status(tier))
     }
 
-    pub fn delete_models(&self) -> Result<AiModelStatus, String> {
-        self.invalidate_sessions();
-        for spec in MODEL_SPECS {
-            let path = self.model_path(spec);
-            if path.exists() {
-                fs::remove_file(&path)
-                    .map_err(|error| format!("無法移除 {}：{error}", spec.name))?;
+    /// Downloads every file of a model into `.tmp` siblings, verifies exact size + BLAKE3,
+    /// then renames them into place together so external-data models are never half-installed.
+    fn download_spec(
+        &self,
+        agent: &ureq::Agent,
+        app: &tauri::AppHandle,
+        spec: ModelSpec,
+    ) -> Result<(), String> {
+        let spec_total = spec.total_size_bytes();
+        let mut spec_downloaded = 0_u64;
+        let mut staged: Vec<(PathBuf, PathBuf)> = Vec::with_capacity(spec.files.len());
+        let emit = |downloaded: u64| {
+            let _ = app.emit(
+                "cadris://ai-download-progress",
+                AiDownloadProgress {
+                    model_id: spec.id.into(),
+                    model_name: spec.name.into(),
+                    downloaded_bytes: downloaded,
+                    total_bytes: spec_total,
+                    done: false,
+                },
+            );
+        };
+        let cleanup = |staged: &[(PathBuf, PathBuf)]| {
+            for (temp, _) in staged {
+                let _ = fs::remove_file(temp);
             }
-            let temp = path.with_extension("onnx.tmp");
-            if temp.exists() {
+        };
+        emit(0);
+
+        for file in spec.files {
+            let target = self.file_path(spec, file);
+            let temp = target.with_file_name(format!("{}.tmp", file.file_name));
+            let result = download_file_verified(agent, spec.name, file, &temp, |file_bytes| {
+                emit(spec_downloaded + file_bytes);
+            });
+            if let Err(error) = result {
                 let _ = fs::remove_file(&temp);
+                cleanup(&staged);
+                return Err(error);
+            }
+            spec_downloaded += file.size_bytes;
+            staged.push((temp, target));
+        }
+
+        for (temp, target) in &staged {
+            if let Err(error) = fs::rename(temp, target) {
+                cleanup(&staged);
+                return Err(format!("無法儲存 {}：{error}", spec.name));
             }
         }
-        Ok(self.status())
+        emit(spec_total);
+        Ok(())
     }
 
-    pub fn load_models(&self) -> Option<Arc<LoadedOnnxModels>> {
+    pub fn delete_models(&self, tier: AiTier) -> Result<AiModelStatus, String> {
+        self.invalidate_sessions();
+        for spec in tier.specs() {
+            for file in spec.files {
+                let path = self.file_path(*spec, file);
+                if path.exists() {
+                    fs::remove_file(&path)
+                        .map_err(|error| format!("無法移除 {}：{error}", spec.name))?;
+                }
+                let temp = path.with_file_name(format!("{}.tmp", file.file_name));
+                if temp.exists() {
+                    let _ = fs::remove_file(&temp);
+                }
+            }
+        }
+        if tier == AiTier::Pro {
+            // Only removes the directory when it is empty; never touches unrelated files.
+            let _ = fs::remove_dir(self.tier_dir(AiTier::Pro));
+        }
+        Ok(self.status(tier))
+    }
+
+    pub fn load_models(&self, tier: AiTier) -> Option<Arc<LoadedOnnxModels>> {
         if let Ok(guard) = self.loaded.lock() {
-            if let Some(cached) = guard.as_ref() {
+            if let Some(cached) = guard.get(&tier) {
                 return Some(cached.clone());
             }
         }
 
-        let nima_path = self.model_path(NIMA_SPEC);
-        let ultraface_path = self.model_path(ULTRAFACE_SPEC);
-        let blink_path = self.model_path(OCEC_BLINK_SPEC);
-        let has_nima = self.verify_installed(NIMA_SPEC);
-        let has_ultraface = self.verify_installed(ULTRAFACE_SPEC);
-        let has_blink = self.verify_installed(OCEC_BLINK_SPEC);
-        if !has_nima && !has_ultraface && !has_blink {
+        let specs = self.resolve_role_specs(tier, |spec| self.verify_installed(spec));
+        if specs.is_empty() {
             return None;
         }
-
         let env = ORT_ENV.as_ref().ok()?;
         let mut used_accelerator = false;
-
-        let nima = if has_nima {
-            build_session(env, &nima_path).ok().map(|(session, accel)| {
-                used_accelerator |= accel;
-                Mutex::new(session)
-            })
-        } else {
-            None
-        };
-
-        let ultraface = if has_ultraface {
-            build_session(env, &ultraface_path)
-                .ok()
-                .map(|(session, accel)| {
-                    used_accelerator |= accel;
-                    Mutex::new(session)
-                })
-        } else {
-            None
-        };
-
+        let mut loaded_specs = Vec::with_capacity(specs.len());
+        let mut aesthetic = None;
+        let mut face_detector = None;
+        let mut eye_blink = None;
         let mut eye_blink_hw = (24_u32, 40_u32);
         let mut eye_blink_dynamic_batch = false;
-        let eye_blink = if has_blink {
-            build_session(env, &blink_path)
-                .ok()
-                .map(|(session, accel)| {
-                    used_accelerator |= accel;
+
+        for spec in specs {
+            let Ok((session, accel)) = build_session(env, &self.primary_path(spec)) else {
+                continue;
+            };
+            used_accelerator |= accel;
+            loaded_specs.push(spec);
+            match spec.role {
+                ModelRole::Aesthetic => {
+                    let kind = if spec.id == CLIPIQA_SPEC.id {
+                        AestheticKind::ClipIqa
+                    } else {
+                        AestheticKind::Nima
+                    };
+                    aesthetic = Some((kind, Mutex::new(session)));
+                }
+                ModelRole::Face => {
+                    let kind = if spec.id == SCRFD_10G_SPEC.id {
+                        FaceDetectorKind::Scrfd
+                    } else {
+                        FaceDetectorKind::UltraFace
+                    };
+                    face_detector = Some((kind, Mutex::new(session)));
+                }
+                ModelRole::Blink => {
                     if let Some((h, w)) = inspect_nchw_input_hw(&session) {
                         eye_blink_hw = (h, w);
                     }
                     eye_blink_dynamic_batch = inspect_dynamic_batch(&session);
-                    Mutex::new(session)
-                })
-        } else {
-            None
-        };
+                    eye_blink = Some(Mutex::new(session));
+                }
+            }
+        }
 
-        if nima.is_none() && ultraface.is_none() && eye_blink.is_none() {
+        if loaded_specs.is_empty() {
             return None;
         }
 
-        let model_signature =
-            format_model_signature(nima.is_some(), ultraface.is_some(), eye_blink.is_some());
-
         let loaded = Arc::new(LoadedOnnxModels {
-            nima,
-            ultraface,
+            aesthetic,
+            face_detector,
             eye_blink,
             eye_blink_hw,
             eye_blink_dynamic_batch,
             engine_id: Self::engine_id_for_accelerator(used_accelerator).into(),
-            model_signature,
+            model_signature: format_model_signature(&loaded_specs),
         });
         if let Ok(mut guard) = self.loaded.lock() {
-            *guard = Some(loaded.clone());
+            guard.insert(tier, loaded.clone());
         }
         Some(loaded)
     }
+}
+
+fn download_file_verified(
+    agent: &ureq::Agent,
+    model_name: &str,
+    file: &ModelFileSpec,
+    temp: &Path,
+    mut on_progress: impl FnMut(u64),
+) -> Result<(), String> {
+    let response = agent
+        .get(file.url)
+        .header("User-Agent", "Cadris/0.4.0")
+        .call()
+        .map_err(|error| format!("無法下載 {model_name}：{error}"))?;
+    let max_allowed_bytes = file.size_bytes.saturating_add(4096);
+    let total_bytes = response
+        .headers()
+        .get("content-length")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<u64>().ok())
+        .unwrap_or(file.size_bytes);
+    if total_bytes > max_allowed_bytes {
+        return Err(format!("{model_name} 檔案大小異常，已中止下載"));
+    }
+
+    let mut reader = response.into_body().into_reader();
+    let mut output =
+        fs::File::create(temp).map_err(|error| format!("無法建立暫存模型檔：{error}"))?;
+    let mut buffer = vec![0u8; 64 * 1024];
+    let mut downloaded = 0_u64;
+    let mut hasher = blake3::Hasher::new();
+    let mut last_emit = Instant::now();
+    loop {
+        let read = reader
+            .read(&mut buffer)
+            .map_err(|error| format!("下載 {model_name} 中斷：{error}"))?;
+        if read == 0 {
+            break;
+        }
+        downloaded = downloaded.saturating_add(read as u64);
+        if downloaded > max_allowed_bytes {
+            return Err(format!("下載的 {model_name} 超出預期大小，已中止"));
+        }
+        hasher.update(&buffer[..read]);
+        output
+            .write_all(&buffer[..read])
+            .map_err(|error| format!("寫入 {model_name} 失敗：{error}"))?;
+        if last_emit.elapsed() >= Duration::from_millis(120) {
+            last_emit = Instant::now();
+            on_progress(downloaded);
+        }
+    }
+    output
+        .flush()
+        .map_err(|error| format!("完成寫入 {model_name} 失敗：{error}"))?;
+    drop(output);
+
+    let digest = hasher.finalize().to_hex().to_string();
+    if downloaded != file.size_bytes || digest != file.blake3_hex {
+        return Err(format!("下載的 {model_name} 完整性驗證失敗，請重試"));
+    }
+    Ok(())
 }
 
 fn build_session(env: &Environment, model_path: &Path) -> Result<(Session, bool), String> {
@@ -513,6 +724,35 @@ impl LetterboxMapping {
         let sy2 = ((y2 * self.dst_h - self.pad_y) / self.inner_h).clamp(0.0, 1.0);
         Some((sx1, sy1, sx2, sy2))
     }
+
+    pub(crate) fn map_point_to_source(self, x: f32, y: f32) -> Option<(f32, f32)> {
+        if !x.is_finite() || !y.is_finite() || self.inner_w <= 0.0 || self.inner_h <= 0.0 {
+            return None;
+        }
+        let sx = ((x * self.dst_w - self.pad_x) / self.inner_w).clamp(0.0, 1.0);
+        let sy = ((y * self.dst_h - self.pad_y) / self.inner_h).clamp(0.0, 1.0);
+        Some((sx, sy))
+    }
+}
+
+/// Resizes to exactly `dst_w x dst_h` (no letterbox) for global image-quality models.
+pub(crate) fn resize_rgb_exact(rgb: &image::RgbImage, dst_w: u32, dst_h: u32) -> Option<Vec<u8>> {
+    let (src_w, src_h) = rgb.dimensions();
+    if src_w == 0 || src_h == 0 || dst_w == 0 || dst_h == 0 {
+        return None;
+    }
+    if src_w == dst_w && src_h == dst_h {
+        return Some(rgb.as_raw().clone());
+    }
+    let source =
+        fir::images::ImageRef::new(src_w, src_h, rgb.as_raw(), fir::PixelType::U8x3).ok()?;
+    let mut target = fir::images::Image::new(dst_w, dst_h, fir::PixelType::U8x3);
+    let options = fir::ResizeOptions::new()
+        .resize_alg(fir::ResizeAlg::Convolution(fir::FilterType::Bilinear));
+    AI_RESIZER
+        .with(|resizer| resizer.borrow_mut().resize(&source, &mut target, &options))
+        .ok()?;
+    Some(target.into_vec())
 }
 
 pub(crate) fn resize_rgb_letterbox(
@@ -571,9 +811,54 @@ pub(crate) fn resize_rgb_letterbox(
 }
 
 impl LoadedOnnxModels {
-    /// Predicts an aesthetic score in `0..=100` using NIMA MobileNet ONNX (`[1, 224, 224, 3]` NHWC).
+    /// Predicts an aesthetic / image-quality score in `0..=100` (NIMA or CLIP-IQA+).
     pub fn predict_aesthetic_score(&self, rgb: &image::RgbImage) -> Option<u8> {
-        let session_mutex = self.nima.as_ref()?;
+        let (kind, session_mutex) = self.aesthetic.as_ref()?;
+        match kind {
+            AestheticKind::Nima => Self::predict_nima(session_mutex, rgb),
+            AestheticKind::ClipIqa => {
+                Self::predict_clipiqa_raw(session_mutex, rgb).map(clipiqa_to_score)
+            }
+        }
+    }
+
+    /// Raw CLIP-IQA+ quality in `0..=1` (`[N, 3, 224, 224]` NCHW, CLIP mean/std).
+    #[cfg(test)]
+    pub fn predict_clip_iqa_raw(&self, rgb: &image::RgbImage) -> Option<f32> {
+        match self.aesthetic.as_ref()? {
+            (AestheticKind::ClipIqa, session_mutex) => {
+                Self::predict_clipiqa_raw(session_mutex, rgb)
+            }
+            _ => None,
+        }
+    }
+
+    fn predict_clipiqa_raw(session_mutex: &Mutex<Session>, rgb: &image::RgbImage) -> Option<f32> {
+        const SIZE: usize = 224;
+        const PLANE: usize = SIZE * SIZE;
+        const MEAN: [f32; 3] = [0.481_454_66, 0.457_827_5, 0.408_210_73];
+        const STD: [f32; 3] = [0.268_629_54, 0.261_302_6, 0.275_777_1];
+        let resized = resize_rgb_exact(rgb, SIZE as u32, SIZE as u32)?;
+        let mut input_data = vec![0.0_f32; 3 * PLANE];
+        for (pixel_index, chunk) in resized.as_chunks::<3>().0.iter().enumerate() {
+            for channel in 0..3 {
+                input_data[channel * PLANE + pixel_index] =
+                    (chunk[channel] as f32 / 255.0 - MEAN[channel]) / STD[channel];
+            }
+        }
+        let tensor = Tensor::from_array(([1_usize, 3, SIZE, SIZE], input_data)).ok()?;
+        let mut session = session_mutex.lock().ok()?;
+        let outputs = session.run(ort::inputs![tensor]).ok()?;
+        if outputs.len() == 0 {
+            return None;
+        }
+        let (_, values) = outputs[0].try_extract_tensor::<f32>().ok()?;
+        let raw = *values.first()?;
+        raw.is_finite().then(|| raw.clamp(0.0, 1.0))
+    }
+
+    /// NIMA MobileNet ONNX (`[1, 224, 224, 3]` NHWC).
+    fn predict_nima(session_mutex: &Mutex<Session>, rgb: &image::RgbImage) -> Option<u8> {
         let (resized, _) = resize_rgb_letterbox(rgb, 224, 224, 128)?;
         let input_data = resized
             .into_iter()
@@ -611,11 +896,108 @@ impl LoadedOnnxModels {
         Some(normalized.round() as u8)
     }
 
-    /// Detects human faces using UltraFace RFB-320 (`[1, 3, 240, 320]` NCHW).
+    /// Detects human faces (UltraFace boxes, or SCRFD-10G boxes + eye landmarks).
     pub fn detect_faces(&self, rgb: &image::RgbImage) -> Vec<FaceBox> {
-        let Some(session_mutex) = self.ultraface.as_ref() else {
+        match self.face_detector.as_ref() {
+            Some((FaceDetectorKind::UltraFace, session_mutex)) => {
+                Self::detect_faces_ultraface(session_mutex, rgb)
+            }
+            Some((FaceDetectorKind::Scrfd, session_mutex)) => {
+                Self::detect_faces_scrfd(session_mutex, rgb)
+            }
+            None => Vec::new(),
+        }
+    }
+
+    /// InsightFace SCRFD-10G (`[1, 3, 640, 640]` RGB `(px - 127.5) / 128`), strides 8/16/32,
+    /// 2 anchors per cell, outputs ordered as scores ×3, bbox distances ×3, 5-point keypoints ×3.
+    fn detect_faces_scrfd(session_mutex: &Mutex<Session>, rgb: &image::RgbImage) -> Vec<FaceBox> {
+        const SIZE: usize = 640;
+        const PLANE: usize = SIZE * SIZE;
+        const STRIDES: [usize; 3] = [8, 16, 32];
+        let Some((resized, mapping)) = resize_rgb_letterbox(rgb, SIZE as u32, SIZE as u32, 0)
+        else {
             return Vec::new();
         };
+        let mut input_data = vec![0.0_f32; 3 * PLANE];
+        for (pixel_index, chunk) in resized.as_chunks::<3>().0.iter().enumerate() {
+            input_data[pixel_index] = (chunk[0] as f32 - 127.5) / 128.0;
+            input_data[PLANE + pixel_index] = (chunk[1] as f32 - 127.5) / 128.0;
+            input_data[2 * PLANE + pixel_index] = (chunk[2] as f32 - 127.5) / 128.0;
+        }
+        let Ok(tensor) = Tensor::from_array(([1_usize, 3, SIZE, SIZE], input_data)) else {
+            return Vec::new();
+        };
+        let Ok(mut session) = session_mutex.lock() else {
+            return Vec::new();
+        };
+        let Ok(outputs) = session.run(ort::inputs![tensor]) else {
+            return Vec::new();
+        };
+        if outputs.len() < 9 {
+            return Vec::new();
+        }
+
+        let size = SIZE as f32;
+        let mut candidates = Vec::new();
+        for (level, &stride) in STRIDES.iter().enumerate() {
+            let grid = SIZE / stride;
+            let anchors = grid * grid * 2;
+            let (Ok((_, scores)), Ok((_, boxes)), Ok((_, kps))) = (
+                outputs[level].try_extract_tensor::<f32>(),
+                outputs[3 + level].try_extract_tensor::<f32>(),
+                outputs[6 + level].try_extract_tensor::<f32>(),
+            ) else {
+                return Vec::new();
+            };
+            if scores.len() != anchors || boxes.len() != anchors * 4 || kps.len() != anchors * 10 {
+                return Vec::new();
+            }
+            let s = stride as f32;
+            for idx in 0..anchors {
+                let score = scores[idx];
+                if !score.is_finite() || score < 0.50 {
+                    continue;
+                }
+                let cell = idx / 2;
+                let cx = (cell % grid) as f32 * s;
+                let cy = (cell / grid) as f32 * s;
+                let b = &boxes[idx * 4..idx * 4 + 4];
+                let Some((x1, y1, x2, y2)) = mapping.map_box_to_source(
+                    (cx - b[0] * s) / size,
+                    (cy - b[1] * s) / size,
+                    (cx + b[2] * s) / size,
+                    (cy + b[3] * s) / size,
+                ) else {
+                    continue;
+                };
+                if x2 - x1 < 0.02 || y2 - y1 < 0.02 {
+                    continue;
+                }
+                let k = &kps[idx * 10..idx * 10 + 10];
+                let left_eye =
+                    mapping.map_point_to_source((cx + k[0] * s) / size, (cy + k[1] * s) / size);
+                let right_eye =
+                    mapping.map_point_to_source((cx + k[2] * s) / size, (cy + k[3] * s) / size);
+                candidates.push(FaceBox {
+                    x1,
+                    y1,
+                    x2,
+                    y2,
+                    score,
+                    left_eye,
+                    right_eye,
+                });
+            }
+        }
+        nms_faces(candidates, 0.40, 16)
+    }
+
+    /// UltraFace RFB-320 (`[1, 3, 240, 320]` NCHW).
+    fn detect_faces_ultraface(
+        session_mutex: &Mutex<Session>,
+        rgb: &image::RgbImage,
+    ) -> Vec<FaceBox> {
         let Some((resized, mapping)) = resize_rgb_letterbox(rgb, 320, 240, 127) else {
             return Vec::new();
         };
@@ -669,6 +1051,8 @@ impl LoadedOnnxModels {
                 x2,
                 y2,
                 score: face_score,
+                left_eye: None,
+                right_eye: None,
             });
         }
         nms_faces(candidates, 0.35, 8)
@@ -767,12 +1151,32 @@ impl LoadedOnnxModels {
         if fw < 24.0 || fh < 24.0 {
             return None;
         }
-        let regions = [
-            (fx0 + fw * 0.12, fy0 + fh * 0.22, fw * 0.36, fh * 0.26),
-            (fx0 + fw * 0.52, fy0 + fh * 0.22, fw * 0.36, fh * 0.26),
-        ];
-        let mut crops = Vec::with_capacity(2);
-        for (rx, ry, rw, rh) in regions {
+        // (eye index, x, y, w, h)
+        let mut regions: Vec<(usize, f32, f32, f32, f32)> = Vec::new();
+        match (face.left_eye, face.right_eye) {
+            (Some(left), Some(right)) => {
+                // SCRFD landmarks: eye width ≈ 0.55 × inter-ocular distance matches OCEC's eye-only
+                // training crops. Score three scales per eye; the max keeps squints/small eyes from
+                // being flagged as blinks while truly closed eyes stay low at every scale.
+                let (lx, ly) = (left.0 * img_w as f32, left.1 * img_h as f32);
+                let (rx, ry) = (right.0 * img_w as f32, right.1 * img_h as f32);
+                let eye_dist = (rx - lx).hypot(ry - ly);
+                for (eye, (ex, ey)) in [(lx, ly), (rx, ry)].into_iter().enumerate() {
+                    for scale in [0.45_f32, 0.55, 0.65] {
+                        let crop_w = (eye_dist * scale).max(10.0);
+                        let crop_h = crop_w * 0.55;
+                        regions.push((eye, ex - crop_w / 2.0, ey - crop_h / 2.0, crop_w, crop_h));
+                    }
+                }
+            }
+            _ => {
+                regions.push((0, fx0 + fw * 0.12, fy0 + fh * 0.22, fw * 0.36, fh * 0.26));
+                regions.push((1, fx0 + fw * 0.52, fy0 + fh * 0.22, fw * 0.36, fh * 0.26));
+            }
+        }
+        let mut crops = Vec::with_capacity(regions.len());
+        let mut crop_eyes = Vec::with_capacity(regions.len());
+        for (eye, rx, ry, rw, rh) in regions {
             let x0 = (rx.floor() as i64).clamp(0, img_w.saturating_sub(1) as i64) as u32;
             let y0 = (ry.floor() as i64).clamp(0, img_h.saturating_sub(1) as i64) as u32;
             let w = (rw.ceil() as u32).min(img_w.saturating_sub(x0));
@@ -781,23 +1185,32 @@ impl LoadedOnnxModels {
                 continue;
             }
             crops.push(image::imageops::crop_imm(rgb, x0, y0, w, h).to_image());
+            crop_eyes.push(eye);
         }
         if crops.is_empty() {
             return None;
         }
-        let probs = if crops.len() > 1 {
-            self.predict_eye_patches_batch(&crops).unwrap_or_else(|| {
-                crops
-                    .iter()
-                    .filter_map(|crop| self.predict_eye_patch_open_prob(crop))
-                    .collect()
-            })
+        let crop_probs = if crops.len() > 1 {
+            self.predict_eye_patches_batch(&crops)
         } else {
+            None
+        }
+        .unwrap_or_else(|| {
             crops
                 .iter()
-                .filter_map(|crop| self.predict_eye_patch_open_prob(crop))
+                .map(|crop| self.predict_eye_patch_open_prob(crop).unwrap_or(f32::NAN))
                 .collect()
-        };
+        });
+        let mut per_eye = [f32::NAN; 2];
+        for (eye, prob) in crop_eyes.into_iter().zip(crop_probs) {
+            if prob.is_finite() && (per_eye[eye].is_nan() || prob > per_eye[eye]) {
+                per_eye[eye] = prob;
+            }
+        }
+        let probs = per_eye
+            .into_iter()
+            .filter(|prob| prob.is_finite())
+            .collect::<Vec<_>>();
         if probs.is_empty() {
             return None;
         }
@@ -809,21 +1222,26 @@ impl LoadedOnnxModels {
     }
 }
 
-fn format_model_signature(has_nima: bool, has_ultraface: bool, has_blink: bool) -> String {
-    let mut parts = Vec::new();
-    if has_nima {
-        parts.push(NIMA_SPEC.id);
+/// Maps CLIP-IQA+ KonIQ quality (`0..=1`, typical photos ~0.25–0.85) onto `0..=100`.
+fn clipiqa_to_score(raw: f32) -> u8 {
+    ((raw - 0.20) / 0.65 * 100.0).clamp(0.0, 100.0).round() as u8
+}
+
+/// Standard-only signatures stay `v1:` for backwards-compatible SQLite caches; any Pro model
+/// switches to `v2:pro:` so Standard ↔ Pro switching triggers incremental recomputation.
+fn format_model_signature(specs: &[ModelSpec]) -> String {
+    if specs.is_empty() {
+        return "v1:local-vision".into();
     }
-    if has_ultraface {
-        parts.push(ULTRAFACE_SPEC.id);
-    }
-    if has_blink {
-        parts.push(OCEC_BLINK_SPEC.id);
-    }
-    if parts.is_empty() {
-        "v1:local-vision".into()
+    let ids = specs
+        .iter()
+        .map(|spec| spec.id)
+        .collect::<Vec<_>>()
+        .join("+");
+    if specs.iter().all(|spec| spec.tier == AiTier::Standard) {
+        format!("v1:{ids}")
     } else {
-        format!("v1:{}", parts.join("+"))
+        format!("v2:pro:{ids}")
     }
 }
 
