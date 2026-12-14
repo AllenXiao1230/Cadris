@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
+import { useDialogFocus } from "../../hooks/useDialogFocus";
+import { useMemo, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { RAW_EXTENSIONS, RENDERED_EXTENSIONS } from "../../lib/constants";
 import { GLASS_DIALOG_OPTICS } from "../../lib/glassOptics";
@@ -35,17 +36,7 @@ export function CopyPicksDialog({
   const [preserveStructure, setPreserveStructure] = useState(true);
   const [destination, setDestination] = useState("");
 
-  useEffect(() => {
-    if (!isOpen) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !copying) {
-        event.preventDefault();
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [isOpen, copying, onClose]);
+  const dialogRef = useDialogFocus(isOpen, copying ? undefined : onClose);
 
   const targetPaths = useMemo(() => {
     const base = scope === "keep"
@@ -103,6 +94,8 @@ export function CopyPicksDialog({
       <div
         className="modal-dialog-card"
         data-glass-host=""
+        ref={dialogRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-labelledby="copy-picks-title"

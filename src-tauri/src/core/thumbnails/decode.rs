@@ -50,7 +50,7 @@ fn resize_for_thumbnail(
         matches!(variant, ThumbnailVariant::Original) && decoded.color().has_alpha();
     let options = resize_options_for(variant, profile);
     if preserve_alpha {
-        let rgba = decoded.to_rgba8();
+        let rgba = decoded.into_rgba8();
         let (width, height) = rgba.dimensions();
         let (thumbnail_width, thumbnail_height) = variant
             .edge(profile)
@@ -73,7 +73,7 @@ fn resize_for_thumbnail(
         return Ok(image::DynamicImage::ImageRgba8(image));
     }
 
-    let rgb = decoded.to_rgb8();
+    let rgb = decoded.into_rgb8();
     let (width, height) = rgb.dimensions();
     let (thumbnail_width, thumbnail_height) = variant
         .edge(profile)
@@ -173,10 +173,9 @@ fn create_embedded_raw_thumbnail(
             .unwrap_or(image::metadata::Orientation::NoTransforms),
         embedded_orientation => embedded_orientation,
     };
-    let Ok(mut decoded) = image::DynamicImage::from_decoder(decoder) else {
+    let Some((_permit, decoded)) = crate::core::image_budget::decode(decoder, orientation) else {
         return Ok(false);
     };
-    decoded.apply_orientation(orientation);
     write_preview_image(
         decoded,
         temporary_path,
@@ -205,10 +204,9 @@ fn create_rust_thumbnail(
     let orientation = decoder
         .orientation()
         .unwrap_or(image::metadata::Orientation::NoTransforms);
-    let Ok(mut decoded) = image::DynamicImage::from_decoder(decoder) else {
+    let Some((_permit, decoded)) = crate::core::image_budget::decode(decoder, orientation) else {
         return Ok(false);
     };
-    decoded.apply_orientation(orientation);
     write_preview_image(
         decoded,
         temporary_path,
@@ -697,7 +695,9 @@ mod windows_wic {
         }
         .ok()?;
 
-        let mut pixels = vec![0_u8; buffer_len];
+        let mut pixels = Vec::new();
+        pixels.try_reserve_exact(buffer_len).ok()?;
+        pixels.resize(buffer_len, 0_u8);
         unsafe { converter.CopyPixels(ptr::null(), stride, &mut pixels) }.ok()?;
 
         if preserve_alpha {
@@ -857,8 +857,17 @@ pub(super) fn generate_thumbnail_file(
     if create_rust_thumbnail(photo_path, temporary_path, variant, profile)? {
         return Ok(true);
     }
-    if create_platform_thumbnail(photo_path, temporary_path, variant, profile)? {
-        return Ok(true);
+    {
+        // Native codecs can allocate the full frame even for a scaled thumbnail.
+        let _permit =
+            crate::core::image_budget::reserve(if matches!(variant, ThumbnailVariant::Original) {
+                512 << 20
+            } else {
+                160 << 20
+            });
+        if create_platform_thumbnail(photo_path, temporary_path, variant, profile)? {
+            return Ok(true);
+        }
     }
     if matches!(variant, ThumbnailVariant::Original) {
         return create_embedded_raw_thumbnail(photo_path, temporary_path, variant, profile);

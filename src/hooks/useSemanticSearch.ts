@@ -118,7 +118,10 @@ export function useSemanticSearch({ root, photos, search, notify }: UseSemanticS
         }
       }
     }, 220);
-    return () => window.clearTimeout(timer);
+    return () => {
+      window.clearTimeout(timer);
+      searchRunIdRef.current += 1;
+    };
   }, [semanticMode, root, search, notify]);
 
   const downloadSemanticModels = useCallback(async () => {

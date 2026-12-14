@@ -2,6 +2,8 @@
 
 本文件說明 Cadris 的目錄分層、前後端邊界、Tauri IPC 命令、影像預覽管線、本機資料庫模型與測試策略。
 
+效能量測、閃退診斷與各畫面檢查結果見[選片效能與介面檢查](performance-ui-review.md)。
+
 ## 目錄分層
 
 ```text
@@ -70,6 +72,7 @@ Cadris/
 │       │   │   ├── raw_preview.rs     # TIFF / RAF / Canon CR3 內嵌 JPEG 預覽擷取
 │       │   │   ├── decode.rs          # Rust 解碼、macOS ImageIO FFI（含 sips 退路）與 Windows WIC COM 解碼
 │       │   │   └── cache.rs           # BLAKE3 快取鍵、魔術位元組驗證與 LRU 修剪
+│       │   ├── image_budget.rs        # 跨預覽、縮圖及 AI 工作池的影像記憶體排程
 │       │   ├── protocol.rs            # 自訂 cadris-photo URI 協定與 token 映射
 │       │   ├── sync.rs                # macOS Finder xattr 旗標／色標合併寫入與非同步重試佇列
 │       │   ├── watcher.rs             # 外部資料夾變更監看與事件節流
@@ -98,7 +101,7 @@ Cadris 採「前端管理檢視與互動狀態、Rust 負責檔案系統與持�
 
 - **前端（React / TypeScript）**
   - 管理篩選、排序、選取、比較清單、最多 50 步復原堆疊、單張縮放／平移與虛擬化捲動。
-  - 透過 `src/lib/thumbnailCache.ts` 限制同時預覽請求上限（最多 6 個併發），依 `original > detail > grid` 優先排程，在單張檢視時預先載入相鄰照片的完整尺寸預覽，並在元件卸載時取消尚未啟動的佇列項目。
+  - 透過 `src/lib/thumbnailCache.ts` 限制同時預覽請求上限（最多 6 個併發），依 `original > detail > grid` 優先排程，主視窗與副視窗共用排程。在單張檢視停留 350 ms 後，預先取得下一張的完整尺寸預覽來源。預載設為 0 或開啟設定時停止推測性預載，元件卸載時取消尚未啟動的佇列項目。
   - 僅將使用者介面偏好（主題、快捷鍵、格點大小／模式、預覽設定等）儲存在 `localStorage`；所有照片決定一律經由 Tauri 命令寫入圖庫資料庫。
 - **後端（Rust / Tauri 2）**
   - 所有檔案 I/O、SQLite 讀寫、影像解碼與分析都透過 `commands::run_blocking` 移交至背景執行緒，避免阻塞 UI 執行緒。

@@ -846,39 +846,62 @@ pub fn upsert_ai_assistance_cache(
         .map_err(|error| format!("無法完成寫入 AI 分析快取：{error}"))
 }
 
-pub fn read_semantic_embeddings(
+/// Re-indexing needs only file identities, not all the image vectors.
+pub fn semantic_file_versions(
     connection: &Connection,
-) -> Result<HashMap<String, CachedSemanticEmbedding>, String> {
+    signature: &str,
+    dimensions: usize,
+) -> Result<HashMap<String, (u64, u64)>, String> {
     let mut statement = connection
         .prepare_cached(
-            "SELECT relative_path, size, modified_at, model_signature, embedding
-             FROM ai_semantic_embeddings",
+            "SELECT relative_path, size, modified_at FROM ai_semantic_embeddings
+         WHERE model_signature = ?1 AND length(embedding) = ?2",
         )
-        .map_err(|error| format!("無法讀取語意向量快取：{error}"))?;
+        .map_err(|error| format!("無法讀取語意索引：{error}"))?;
     let rows = statement
-        .query_map([], |row| {
-            let relative_path: String = row.get(0)?;
-            let blob: Vec<u8> = row.get(4)?;
-            let embedding: Vec<f32> = blob
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .map(|chunk| f32::from_le_bytes(*chunk))
-                .collect();
+        .query_map(params![signature, dimensions as i64 * 4], |row| {
             Ok((
-                relative_path.clone(),
-                CachedSemanticEmbedding {
-                    relative_path,
-                    size: row.get::<_, i64>(1)? as u64,
-                    modified_at: row.get::<_, i64>(2)? as u64,
-                    model_signature: row.get(3)?,
-                    embedding,
-                },
+                row.get(0)?,
+                (row.get::<_, i64>(1)? as u64, row.get::<_, i64>(2)? as u64),
             ))
         })
-        .map_err(|error| format!("無法讀取語意向量快取：{error}"))?;
-    rows.map(|row| row.map_err(|error| format!("無法讀取語意向量快取：{error}")))
-        .collect()
+        .map_err(|error| format!("無法讀取語意索引：{error}"))?;
+    rows.collect::<rusqlite::Result<_>>()
+        .map_err(|error| format!("無法讀取語意索引：{error}"))
+}
+
+/// Reuse a single row buffer and discard each embedding after scoring.
+pub fn visit_semantic_embeddings(
+    connection: &Connection,
+    signature: &str,
+    dimensions: usize,
+    mut visit: impl FnMut(String, &[f32]),
+) -> Result<(), String> {
+    let db_error = |error| format!("無法讀取語意向量快取：{error}");
+    let mut statement = connection
+        .prepare_cached(
+            "SELECT relative_path, embedding FROM ai_semantic_embeddings
+         WHERE model_signature = ?1 AND length(embedding) = ?2",
+        )
+        .map_err(db_error)?;
+    let mut rows = statement
+        .query(params![signature, dimensions as i64 * 4])
+        .map_err(db_error)?;
+    let mut values = Vec::with_capacity(dimensions);
+    while let Some(row) = rows.next().map_err(db_error)? {
+        let rusqlite::types::ValueRef::Blob(blob) = row.get_ref(1).map_err(db_error)? else {
+            continue;
+        };
+        values.clear();
+        values.extend(
+            blob.as_chunks::<4>()
+                .0
+                .iter()
+                .map(|chunk| f32::from_le_bytes(*chunk)),
+        );
+        visit(row.get(0).map_err(db_error)?, &values);
+    }
+    Ok(())
 }
 
 pub fn upsert_semantic_embeddings(

@@ -418,7 +418,7 @@ test("pans a zoomed comparison with arrow keys", async ({ page }) => {
   await page.keyboard.press("ArrowRight");
   await page.keyboard.press("C");
   await page.locator(".comparison-open-button").click();
-  await page.getByRole("button", { name: "100% 細節" }).click();
+  await page.getByRole("button", { name: "放大預覽 1.8×" }).click();
   const stage = page.locator(".compare-stage").first();
   await stage.focus();
   await page.keyboard.press("ArrowDown");
@@ -689,4 +689,114 @@ test("renders secondary dual-monitor preview window and toggles 1:1 mode", async
   await expect(page.locator(".secondary-stage")).toHaveClass(/native/);
   await page.getByRole("button", { name: "適合畫面" }).click();
   await expect(page.locator(".secondary-stage")).not.toHaveClass(/native/);
+});
+
+test("keeps the desktop grid and all toolbar groups usable at minimum size", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "開啟照片資料夾" }).click();
+  await page.locator(".grid-viewport").waitFor();
+  for (const width of [1024, 960]) {
+    await page.setViewportSize({ width, height: 640 });
+    const layout = await page.evaluate(() => {
+      const rect = (selector: string) => document.querySelector(selector)!.getBoundingClientRect();
+      const groups = [".dock-view", ".review-controls", ".compare-controls", ".dock-zoom"].map(rect);
+      return {
+        grid: rect(".grid-viewport").height,
+        overlap: groups.some((item, i) => i > 0 && groups[i - 1].right > item.left),
+        progressVisible: rect(".review-progress").right <= rect(".toolbar-action-button").left,
+      };
+    });
+    expect(layout.grid).toBeGreaterThan(300);
+    expect(layout.overlap).toBe(false);
+    expect(layout.progressVisible).toBe(true);
+  }
+  await page.getByRole("button", { name: "進階篩選" }).click();
+  await page.getByText("拍攝資訊", { exact: true }).click();
+  await page.getByText("技術檢查", { exact: true }).click();
+  await expect(page.locator(".bottom-dock")).toBeInViewport({ ratio: 1 });
+  expect(await page.locator(".grid-viewport").evaluate((el) => el.clientHeight)).toBeGreaterThan(140);
+});
+
+test("keeps keyboard focus inside analytics and restores the trigger after Escape", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "開啟照片資料夾" }).click();
+  const trigger = page.getByRole("button", { name: "統計報告" });
+  await trigger.click();
+  const close = page.getByRole("button", { name: "關閉統計報告" });
+  await expect(close).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await expect(page.getByRole("button", { name: "關閉", exact: true })).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(close).toBeFocused();
+  await page.keyboard.press("Control+k");
+  await expect(page.getByRole("dialog")).toHaveCount(1);
+  await page.keyboard.press("Escape");
+  await expect(trigger).toBeFocused();
+});
+
+test("jumps to settings and respects zero original preloads", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "開啟照片資料夾" }).click();
+  await page.getByRole("button", { name: "設定" }).click();
+  await page.getByLabel("跳至設定區段").selectOption("settings-preview");
+  await expect(page.locator("#settings-preview")).toBeFocused();
+  await page.getByLabel("預先載入照片數").selectOption("0");
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "單張", exact: true }).click();
+  await expect(page.locator('img[data-preview-variant="original"]')).toBeVisible();
+  await page.waitForTimeout(550);
+  const count = await page.evaluate(() => (window as unknown as { __CADRIS_TEST__: { thumbnailVariants: string[] } })
+    .__CADRIS_TEST__.thumbnailVariants.filter((v) => v === "original").length);
+  expect(count).toBe(1);
+});
+
+test("navigates decision filters with arrows and recovers from no matches", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "開啟照片資料夾" }).click();
+  await page.getByRole("radio", { name: "全部 3" }).focus();
+  await page.keyboard.press("ArrowLeft");
+  await expect(page.getByRole("radio", { name: "淘汰 0" })).toHaveAttribute("aria-checked", "true");
+  await page.getByRole("button", { name: "清除搜尋與篩選" }).click();
+  await expect(page.locator('[role="listbox"] [role="option"]')).toHaveCount(3);
+});
+
+test("fits eight compare panes in two rows without collapsing the last previews", async ({ page }) => {
+  await page.setViewportSize({ width: 960, height: 640 });
+  await page.goto("/");
+  await page.evaluate(() => {
+    const api = (window as unknown as { __TAURI_INTERNALS__: { invoke: (cmd: string, args?: unknown) => Promise<unknown> } }).__TAURI_INTERNALS__;
+    const invoke = api.invoke;
+    api.invoke = async (cmd, args) => {
+      const result = await invoke(cmd, args);
+      if (cmd !== "scan_library") return result;
+      const [base] = result as Record<string, unknown>[];
+      return Array.from({ length: 8 }, (_, i) => {
+        const name = `frame-${i}.JPG`;
+        return { ...base, name, relativePath: name, path: `/library/${name}` };
+      });
+    };
+  });
+  await page.getByRole("button", { name: "開啟照片資料夾" }).click();
+  await page.locator('[role="option"]').first().click();
+  await page.keyboard.press("Control+a");
+  await page.getByRole("button", { name: "將選取照片加入比較" }).click();
+  await page.getByRole("button", { name: "比較 8 張" }).click();
+  const panes = page.locator(".compare-stage");
+  await expect(panes).toHaveCount(8);
+  const sizes = await panes.evaluateAll((stages) => stages.map((el) => el.getBoundingClientRect().height));
+  expect(Math.min(...sizes)).toBeGreaterThan(50);
+  await expect(panes.last()).toBeInViewport();
+});
+
+test("uses the existing full-size preview when opening a second display", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("cadris.preload-count", "0"));
+  await page.goto("/");
+  await page.getByRole("button", { name: "開啟照片資料夾" }).click();
+  await page.getByRole("button", { name: "單張", exact: true }).click();
+  await expect(page.locator('img[data-preview-variant="original"]')).toBeVisible();
+  await page.getByRole("button", { name: "雙螢幕", exact: true }).click();
+  await expect(page.getByRole("button", { name: "雙螢幕開啟中" })).toBeVisible();
+  const requests = await page.evaluate(() => (window as unknown as { __CADRIS_TEST__: { thumbnailVariants: string[] } })
+    .__CADRIS_TEST__.thumbnailVariants.filter((v) => v === "original"));
+  expect(requests).toHaveLength(1);
 });

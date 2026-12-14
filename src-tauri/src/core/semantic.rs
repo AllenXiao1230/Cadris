@@ -2,8 +2,9 @@ use crate::{
     core::{
         ai::{build_download_agent, ensure_ort_env, file_blake3_hex},
         db::{
-            count_semantic_embeddings, read_indexed_photos, read_semantic_embeddings,
-            upsert_semantic_embeddings, CachedSemanticEmbedding, DbState,
+            count_semantic_embeddings, read_indexed_photos, semantic_file_versions,
+            upsert_semantic_embeddings, visit_semantic_embeddings, CachedSemanticEmbedding,
+            DbState,
         },
         paths::{library_photo_path, modified_at, unique_library_paths},
         thumbnails::{
@@ -539,10 +540,12 @@ impl SemanticState {
     }
 
     pub fn load_models(&self) -> Result<Arc<LoadedSemanticModels>, String> {
-        if let Ok(guard) = self.loaded.lock() {
-            if let Some(existing) = guard.as_ref() {
-                return Ok(existing.clone());
-            }
+        let mut guard = self
+            .loaded
+            .lock()
+            .map_err(|_| "無法鎖定 CLIP 模型".to_string())?;
+        if let Some(existing) = guard.as_ref() {
+            return Ok(existing.clone());
         }
         if !SEMANTIC_SPECS.iter().all(|spec| self.is_installed(*spec)) {
             return Err("尚未下載離線語意搜尋模型，請至「設定 → 離線語意搜尋」下載".into());
@@ -574,9 +577,7 @@ impl SemanticState {
             text: Mutex::new(text),
             tokenizer,
         });
-        if let Ok(mut guard) = self.loaded.lock() {
-            *guard = Some(loaded.clone());
-        }
+        *guard = Some(loaded.clone());
         Ok(loaded)
     }
 }
@@ -602,10 +603,14 @@ fn preprocess_clip_image(rgb: &image::RgbImage) -> Result<Vec<f32>, String> {
     let resized_w = ((w as f64 * scale).round() as u32).max(CLIP_IMAGE_SIZE);
     let resized_h = ((h as f64 * scale).round() as u32).max(CLIP_IMAGE_SIZE);
 
+    // An extreme panorama can otherwise expand to a multi-gigabyte intermediate.
+    if u64::from(resized_w) * u64::from(resized_h) > 16 * 1024 * 1024 {
+        return Err("影像比例超出語意分析範圍".into());
+    }
     let resized = if (resized_w, resized_h) == (w, h) {
         rgb.clone()
     } else {
-        let src = fir::images::Image::from_vec_u8(w, h, rgb.as_raw().clone(), fir::PixelType::U8x3)
+        let src = fir::images::ImageRef::new(w, h, rgb.as_raw(), fir::PixelType::U8x3)
             .map_err(|error| format!("無法準備 CLIP 影像：{error}"))?;
         let mut dst = fir::images::Image::new(resized_w, resized_h, fir::PixelType::U8x3);
         let options = fir::ResizeOptions::new()
@@ -683,7 +688,10 @@ fn load_rgb_for_semantic(
     root: &Path,
     relative_path: &str,
     original: &Path,
-) -> Option<image::RgbImage> {
+) -> Option<(
+    crate::core::image_budget::ImagePermit<'static>,
+    image::RgbImage,
+)> {
     let source = if let Ok(metadata) = fs::metadata(original) {
         let size = metadata.len();
         let mtime = modified_at(&metadata);
@@ -703,7 +711,7 @@ fn load_rgb_for_semantic(
         original.to_path_buf()
     };
 
-    let decoded = image::ImageReader::open(&source)
+    let (permit, decoded) = image::ImageReader::open(&source)
         .ok()
         .and_then(|reader| reader.with_guessed_format().ok())
         .and_then(|reader| reader.into_decoder().ok())
@@ -711,9 +719,7 @@ fn load_rgb_for_semantic(
             let orientation = decoder
                 .orientation()
                 .unwrap_or(image::metadata::Orientation::NoTransforms);
-            let mut img = image::DynamicImage::from_decoder(decoder).ok()?;
-            img.apply_orientation(orientation);
-            Some(img)
+            crate::core::image_budget::decode(decoder, orientation)
         })
         .or_else(|| {
             let embedded = extract_embedded_jpeg_preview(original, 224, Some(512))?;
@@ -729,11 +735,9 @@ fn load_rgb_for_semantic(
                     .unwrap_or(image::metadata::Orientation::NoTransforms),
                 other => other,
             };
-            let mut img = image::DynamicImage::from_decoder(decoder).ok()?;
-            img.apply_orientation(orientation);
-            Some(img)
+            crate::core::image_budget::decode(decoder, orientation)
         })?;
-    Some(decoded.to_rgb8())
+    Some((permit, decoded.into_rgb8()))
 }
 
 pub fn index_library_semantics(
@@ -754,7 +758,9 @@ pub fn index_library_semantics(
         unique_library_paths(root, relative_paths)?
     };
     let total = paths.len();
-    let existing = db.with_manifest(root, |connection, _| read_semantic_embeddings(connection))?;
+    let existing = db.with_manifest(root, |connection, _| {
+        semantic_file_versions(connection, SEMANTIC_MODEL_SIGNATURE, 512)
+    })?;
     let root_display = root.to_string_lossy().into_owned();
 
     let mut newly_computed = 0_usize;
@@ -771,14 +777,9 @@ pub fn index_library_semantics(
         };
         let size = meta.len();
         let mtime = modified_at(&meta);
-        if existing.get(relative_path).is_some_and(|cached| {
-            cached.size == size
-                && cached.modified_at == mtime
-                && cached.model_signature == SEMANTIC_MODEL_SIGNATURE
-                && !cached.embedding.is_empty()
-        }) {
+        if existing.get(relative_path) == Some(&(size, mtime)) {
             valid_indexed += 1;
-        } else if let Some(rgb) = load_rgb_for_semantic(root, relative_path, &original) {
+        } else if let Some((_permit, rgb)) = load_rgb_for_semantic(root, relative_path, &original) {
             if let Ok(embedding) = models.embed_image(&rgb) {
                 batch.push(CachedSemanticEmbedding {
                     relative_path: relative_path.clone(),
@@ -853,21 +854,43 @@ pub fn search_library_semantics(
     }
     let models = semantic_state.load_models()?;
     let query_vec = models.embed_text(trimmed)?;
-    let cached = db.with_manifest(root, |connection, _| read_semantic_embeddings(connection))?;
-    let mut scored: Vec<SemanticSearchMatch> = cached
-        .into_values()
-        .filter(|entry| {
-            entry.model_signature == SEMANTIC_MODEL_SIGNATURE
-                && entry.embedding.len() == query_vec.len()
-        })
-        .map(|entry| SemanticSearchMatch {
-            relative_path: entry.relative_path,
-            score: dot_product(&query_vec, &entry.embedding),
-        })
-        .filter(|item| item.score.is_finite() && item.score >= 0.16)
-        .collect();
-    scored.sort_by(|a, b| b.score.total_cmp(&a.score));
-    scored.truncate(limit.clamp(1, 500));
+    db.with_manifest(root, |connection, _| {
+        rank_embeddings(connection, &query_vec, limit)
+    })
+}
+
+pub(crate) fn rank_embeddings(
+    connection: &rusqlite::Connection,
+    query: &[f32],
+    limit: usize,
+) -> Result<Vec<SemanticSearchMatch>, String> {
+    let limit = limit.clamp(1, 500);
+    let mut scored = Vec::with_capacity(2 * limit);
+    let rank = |a: &SemanticSearchMatch, b: &SemanticSearchMatch| {
+        b.score
+            .total_cmp(&a.score)
+            .then_with(|| a.relative_path.cmp(&b.relative_path))
+    };
+    visit_semantic_embeddings(
+        connection,
+        SEMANTIC_MODEL_SIGNATURE,
+        query.len(),
+        |relative_path, vector| {
+            let score = dot_product(query, vector);
+            if score.is_finite() && score >= 0.16 {
+                scored.push(SemanticSearchMatch {
+                    relative_path,
+                    score,
+                });
+                if scored.len() == 2 * limit {
+                    scored.select_nth_unstable_by(limit, rank);
+                    scored.truncate(limit);
+                }
+            }
+        },
+    )?;
+    scored.sort_unstable_by(rank);
+    scored.truncate(limit);
     Ok(scored)
 }
 

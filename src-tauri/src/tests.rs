@@ -35,6 +35,40 @@ fn test_directory(label: &str) -> PathBuf {
     std::env::temp_dir().join(format!("cadris-{label}-{}", std::process::id()))
 }
 
+/// Run this test alone to compare peak working set on a cold thumbnail cache.
+#[test]
+#[ignore = "decodes six 24 MP photos concurrently"]
+fn cold_gallery_memory_probe() {
+    use rayon::prelude::*;
+    let directory = test_directory("cold-gallery");
+    fs::create_dir(&directory).unwrap();
+    let names: Vec<_> = (0..6).map(|i| format!("{i}.jpg")).collect();
+    image::RgbImage::new(6000, 4000)
+        .save(directory.join(&names[0]))
+        .unwrap();
+    for name in &names[1..] {
+        fs::copy(directory.join(&names[0]), directory.join(name)).unwrap();
+    }
+    let start = std::time::Instant::now();
+    crate::core::thumbnails::THUMBNAIL_POOL.install(|| {
+        names.par_iter().for_each(|name| {
+            let path = build_thumbnail(
+                &directory,
+                name,
+                ThumbnailVariant::Grid,
+                "balanced",
+                false,
+                None,
+            )
+            .unwrap()
+            .unwrap();
+            assert!(image::image_dimensions(path).is_ok());
+        });
+    });
+    eprintln!("cold gallery: {:?}", start.elapsed());
+    fs::remove_dir_all(directory).unwrap();
+}
+
 fn test_photo(directory: &Path, relative_path: &str) -> Photo {
     Photo {
         path: directory.join(relative_path).to_string_lossy().into(),
@@ -1815,10 +1849,10 @@ fn icc_profile_is_preserved_in_thumbnails_and_color_space_detected() {
 fn semantic_query_expansion_and_sqlite_embedding_cache_schema_v12() {
     use crate::core::{
         db::{
-            count_semantic_embeddings, read_semantic_embeddings, upsert_semantic_embeddings,
-            CachedSemanticEmbedding,
+            count_semantic_embeddings, semantic_file_versions, upsert_semantic_embeddings,
+            visit_semantic_embeddings, CachedSemanticEmbedding,
         },
-        semantic::{dot_product, expand_semantic_query, SEMANTIC_MODEL_SIGNATURE},
+        semantic::{dot_product, expand_semantic_query, rank_embeddings, SEMANTIC_MODEL_SIGNATURE},
     };
 
     let expanded_zh = expand_semantic_query("海邊夕陽人像");
@@ -1862,10 +1896,23 @@ fn semantic_query_expansion_and_sqlite_embedding_cache_schema_v12() {
         count_semantic_embeddings(&conn, SEMANTIC_MODEL_SIGNATURE).unwrap(),
         2
     );
-    let loaded = read_semantic_embeddings(&conn).unwrap();
+    let mut loaded = HashMap::new();
+    visit_semantic_embeddings(&conn, SEMANTIC_MODEL_SIGNATURE, 3, |path, values| {
+        loaded.insert(path, values.to_vec());
+    })
+    .unwrap();
+    let versions = semantic_file_versions(&conn, SEMANTIC_MODEL_SIGNATURE, 3).unwrap();
+    assert_eq!(versions["sunset.jpg"], (1234, 5678));
+    assert!(semantic_file_versions(&conn, "other", 3)
+        .unwrap()
+        .is_empty());
+    assert!(rank_embeddings(&conn, &[1.0], 1).unwrap().is_empty());
+    let best = rank_embeddings(&conn, &[0.6, 0.8, 0.4], 1).unwrap();
+    assert_eq!(best.len(), 1);
+    assert_eq!(best[0].relative_path, "sunset.jpg");
     assert_eq!(loaded.len(), 2);
-    assert!((dot_product(&loaded["sunset.jpg"].embedding, &v1) - 1.0).abs() < 1e-5);
-    assert!(dot_product(&loaded["night.jpg"].embedding, &v1).abs() < 1e-5);
+    assert!((dot_product(&loaded["sunset.jpg"], &v1) - 1.0).abs() < 1e-5);
+    assert!(dot_product(&loaded["night.jpg"], &v1).abs() < 1e-5);
 
     drop(conn);
     fs::remove_dir_all(&root).unwrap();

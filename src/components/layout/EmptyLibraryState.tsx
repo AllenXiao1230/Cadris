@@ -34,8 +34,8 @@ export function EmptyLibraryState({
       <h1 id="empty-guide-title">{root ? "這個資料夾沒有可檢視的照片" : "從一個照片資料夾開始"}</h1>
       <p className="empty-lede">
         {root
-          ? "請選擇另一個含有 JPEG、HEIC、TIFF、WebP 或 RAW 照片的資料夾。"
-          : "快速完成第一輪篩選；Cadris 不會移動或刪除你的原始照片。"}
+          ? "請選擇另一個含有 JPEG、PNG、HEIC、TIFF、WebP 或 RAW 照片的資料夾。"
+          : "直接開啟資料夾選片，原始照片會留在原處。"}
       </p>
       <button
         type="button"
@@ -53,7 +53,7 @@ export function EmptyLibraryState({
         <p className="empty-help">照片載入後即可使用 {keepKey}、{rejectKey}、{clearKey} 和 0–5 快速篩選。</p>
       ) : (
         <>
-          <p className="empty-help">開始後可用鍵盤快速決定：</p>
+          <p className="empty-help">選片快捷鍵</p>
           <p className="empty-shortcuts" aria-label="快速鍵說明">
             <span><kbd>{keepKey}</kbd> 保留</span>
             <span><kbd>{rejectKey}</kbd> 淘汰</span>

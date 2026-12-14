@@ -59,11 +59,11 @@ export function CompareView({
         <GlassLayer material="clear" blur={3} tint={0.56} swell={false} pull={false} optics={GLASS_CONTROL_GROUP_OPTICS} />
         <div>
           <strong>比較 {photos.length} 張</strong>
-          <span>同步 100% 細節 · 拖曳或方向鍵同步平移</span>
+          <span>放大預覽後，拖曳或用方向鍵同步平移</span>
         </div>
         <div>
           <button type="button" aria-pressed={zoom} onClick={onToggleZoom}>
-            {zoom ? "整張檢視" : "100% 細節"}
+            {zoom ? "整張檢視" : "放大預覽 1.8×"}
           </button>
           <select
             aria-label="同步檢查區域"
@@ -96,19 +96,20 @@ export function CompareView({
         {photos.map((photo, index) => (
           <article className="compare-pane" key={photo.relativePath}>
             <header>
-              <span>{photo.name}</span>
+              <span title={photo.name}>{photo.name}</span>
               <div className="compare-pane-actions">
                 {onPickWinner && (
                   <button
                     type="button"
                     className="compare-pick-winner"
                     onClick={() => onPickWinner(photo)}
+                    aria-label={`保留 ${photo.name} 並淘汰其餘 ${photos.length - 1} 張`}
                     title="保留此張並將其餘比較照片標記為淘汰（可復原）"
                   >
-                    保留此張
+                    留這張，淘汰其餘
                   </button>
                 )}
-                <button type="button" onClick={() => onRemove(photo)}>移出</button>
+                <button type="button" aria-label={`移出 ${photo.name}`} onClick={() => onRemove(photo)}>移出</button>
               </div>
             </header>
             <div

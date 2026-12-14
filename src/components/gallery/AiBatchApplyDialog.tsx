@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
+import { useDialogFocus } from "../../hooks/useDialogFocus";
+import { useMemo, useState } from "react";
 import { GLASS_DIALOG_OPTICS } from "../../lib/glassOptics";
 import { buildLibraryItems } from "../../lib/library";
 import type { AssistanceResult, Photo } from "../../types/photo";
@@ -84,17 +85,7 @@ export function AiBatchApplyDialog({
   const [onlyUnreviewed, setOnlyUnreviewed] = useState(true);
   const [minSharpness, setMinSharpness] = useState(32);
 
-  useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, onClose]);
+  const dialogRef = useDialogFocus(open, onClose);
 
   const plan = useMemo(
     () => computeAiBatchPlan(photos, assistanceByPath, { keepBest, rejectBlurOrBlink, onlyUnreviewed, minSharpness }),
@@ -116,6 +107,8 @@ export function AiBatchApplyDialog({
       <div
         className="modal-dialog-card"
         data-glass-host=""
+        ref={dialogRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-labelledby="ai-batch-dialog-title"

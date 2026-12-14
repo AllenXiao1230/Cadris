@@ -796,6 +796,14 @@ export function drawDom(ctx: CanvasRenderingContext2D, root: Element, options: D
     if (element instanceof HTMLImageElement) {
       const src = element.currentSrc || element.src
       if (!src) return
+      // Never re-fetch or retain full-size Cadris previews in the graphics cache.
+      // Cross-origin protocol images may be displayable but not canvas-readable.
+      if (element.hasAttribute('data-preview-variant') || element.classList.contains('preview-placeholder-image')) {
+        if (isLoaded(element, onStale) && isClean(element, src)) {
+          drawFitted(ctx, element, element.naturalWidth, element.naturalHeight, box, radius, style)
+        }
+        return
+      }
       // The element itself when the canvas stays readable, otherwise our own CORS copy.
       const image = element.complete && element.naturalWidth && isClean(element, src) ? element : imageCopy(src)
       if (isLoaded(image, onStale) && isClean(image, src)) drawFitted(ctx, image, image.naturalWidth, image.naturalHeight, box, radius, style)

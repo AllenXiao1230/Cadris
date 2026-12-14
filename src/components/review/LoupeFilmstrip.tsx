@@ -35,7 +35,8 @@ export function LoupeFilmstrip({
   useEffect(() => {
     const activeButton = stripRef.current?.querySelector<HTMLButtonElement>(`[data-filmstrip-index="${active}"]`);
     if (!activeButton || typeof activeButton.scrollIntoView !== "function") return;
-    activeButton.scrollIntoView({ behavior: "smooth", inline: "center", block: "nearest" });
+    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    activeButton.scrollIntoView({ behavior: reducedMotion ? "auto" : "smooth", inline: "center", block: "nearest" });
   }, [active]);
 
   if (items.length <= 1) return null;
@@ -64,6 +65,7 @@ export function LoupeFilmstrip({
               key={item.key}
               type="button"
               role="option"
+              tabIndex={isActive ? 0 : -1}
               aria-selected={isActive}
               data-filmstrip-index={index}
               className={`filmstrip-item${isActive ? " active" : ""}${statusClass}`}

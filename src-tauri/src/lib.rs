@@ -14,11 +14,42 @@ use core::{
 };
 use tauri::{Manager, WindowEvent};
 
+// Retain only the last Rust panic site locally, never the payload or library path.
+// The release profile aborts on panic, so this must run before process termination.
+fn install_panic_report(dir: std::path::PathBuf) {
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        use std::io::Write;
+        let timestamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        if std::fs::create_dir_all(&dir).is_ok() {
+            if let Ok(mut file) = std::fs::File::create(dir.join("last-panic.txt")) {
+                let _ = writeln!(
+                    file,
+                    "Cadris {} {} unix={timestamp}",
+                    env!("CARGO_PKG_VERSION"),
+                    std::env::consts::OS
+                );
+                if let Some(site) = info.location() {
+                    let name = site.file().rsplit(['/', '\\']).next().unwrap_or("unknown");
+                    let _ = writeln!(file, "{name}:{}:{}", site.line(), site.column());
+                }
+            }
+        }
+        previous(info);
+    }));
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
+            if let Ok(dir) = app.path().app_log_dir() {
+                install_panic_report(dir);
+            }
             let models_dir = app
                 .path()
                 .app_data_dir()

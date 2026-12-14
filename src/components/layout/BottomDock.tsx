@@ -103,22 +103,12 @@ export function BottomDock({
           type="button"
           aria-pressed={view === "loupe"}
           className={`${view === "loupe" ? "active " : ""}icon-button`}
+          disabled={!current}
           onClick={() => current && onSetView("loupe")}
           aria-label="單張"
           title="單張"
         >
           <Icon name="single" />
-        </button>
-        <button
-          type="button"
-          aria-pressed={view === "compare"}
-          className={`${view === "compare" ? "active " : ""}icon-button has-count`}
-          onClick={onOpenComparison}
-          aria-label={`比較 ${comparison.length} 張`}
-          title="比較"
-        >
-          <Icon name="compare" />
-          <span>{comparison.length}</span>
         </button>
         {view === "grid" && (
           <>
@@ -153,7 +143,7 @@ export function BottomDock({
             type="button"
             className={current?.decision === "keep" ? "decision-button keep selected" : "decision-button keep"}
             aria-pressed={current?.decision === "keep"}
-            disabled={saving}
+            disabled={saving || !current}
             onClick={() => onDecision("keep")}
             aria-label="保留"
             title={`保留 (${keepKey})`}
@@ -166,7 +156,7 @@ export function BottomDock({
             type="button"
             className={current?.decision === "unreviewed" ? "decision-button unreviewed selected" : "decision-button unreviewed"}
             aria-pressed={current?.decision === "unreviewed"}
-            disabled={saving}
+            disabled={saving || !current}
             onClick={() => onDecision("unreviewed")}
             aria-label="清除旗標"
             title={`清除旗標 (${clearKey})`}
@@ -179,7 +169,7 @@ export function BottomDock({
             type="button"
             className={current?.decision === "reject" ? "decision-button reject selected" : "decision-button reject"}
             aria-pressed={current?.decision === "reject"}
-            disabled={saving}
+            disabled={saving || !current}
             onClick={() => onDecision("reject")}
             aria-label="淘汰"
             title={`淘汰 (${rejectKey})`}
@@ -197,7 +187,7 @@ export function BottomDock({
             className="rating-trigger"
             aria-expanded={ratingPickerOpen}
             aria-controls="rating-picker"
-            disabled={saving}
+            disabled={saving || !current}
             onClick={() => setRatingPickerOpen((openState) => !openState)}
           >
             <Icon name="star" />
@@ -230,7 +220,7 @@ export function BottomDock({
                     type="button"
                     className={(current?.rating ?? 0) >= value ? "rating-button rating-active" : "rating-button"}
                     aria-pressed={current?.rating === value}
-                    disabled={saving}
+                    disabled={saving || !current}
                     onClick={() => {
                       onRating(clearRating ? 0 : value);
                       closeRatingPicker(true);
@@ -264,6 +254,7 @@ export function BottomDock({
           type="button"
           className={isCurrentInComparison ? "comparison-add selected" : "comparison-add"}
           aria-pressed={isCurrentInComparison}
+          disabled={!current}
           onClick={onToggleComparison}
           aria-label="加入或移出比較"
           title={`加入或移出比較 (${compareKey})`}
@@ -279,11 +270,12 @@ export function BottomDock({
         )}
         <button
           type="button"
-          className="comparison-open-button"
+          className={view === "compare" ? "comparison-open-button active" : "comparison-open-button"}
+          aria-pressed={view === "compare"}
           disabled={comparison.length < 2}
           onClick={onOpenComparison}
           aria-label={`比較 ${comparison.length} 張`}
-          title="比較"
+          title={comparison.length < 2 ? "至少加入兩張照片才能比較" : "開啟比較"}
         >
           <Icon name="compare" />
           <span>{comparison.length}</span>

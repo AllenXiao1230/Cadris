@@ -1,3 +1,4 @@
+import { useDialogFocus } from "../../hooks/useDialogFocus";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { GLASS_DIALOG_OPTICS } from "../../lib/glassOptics";
 import { GlassLayer } from "../liquid-glass/glass-layer";
@@ -22,7 +23,7 @@ type CommandPaletteProps = {
 export function CommandPalette({ open, commands, onClose }: CommandPaletteProps) {
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
-  const inputRef = useRef<HTMLInputElement>(null);
+  const dialogRef = useDialogFocus(open, onClose);
   const listRef = useRef<HTMLDivElement>(null);
 
   const filtered = useMemo(() => {
@@ -39,8 +40,6 @@ export function CommandPalette({ open, commands, onClose }: CommandPaletteProps)
     if (!open) return;
     setQuery("");
     setActiveIndex(0);
-    const frame = window.requestAnimationFrame(() => inputRef.current?.focus());
-    return () => window.cancelAnimationFrame(frame);
   }, [open]);
 
   useEffect(() => {
@@ -72,16 +71,13 @@ export function CommandPalette({ open, commands, onClose }: CommandPaletteProps)
       <div
         className="command-palette-dialog"
         data-glass-host=""
+        ref={dialogRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-label="命令面板"
         onKeyDown={(event) => {
-          if (event.key === "Escape") {
-            event.preventDefault();
-            event.stopPropagation();
-            onClose();
-            return;
-          }
+          if (event.nativeEvent.isComposing) return;
           if (event.key === "ArrowDown") {
             event.preventDefault();
             setActiveIndex((index) => (filtered.length ? (index + 1) % filtered.length : 0));
@@ -101,7 +97,6 @@ export function CommandPalette({ open, commands, onClose }: CommandPaletteProps)
         <GlassLayer material="clear" blur={5} tint={0.76} swell={false} pull={false} optics={GLASS_DIALOG_OPTICS} />
         <div className="command-palette-search">
           <input
-            ref={inputRef}
             type="text"
             value={query}
             onChange={(event) => setQuery(event.target.value)}
@@ -119,6 +114,7 @@ export function CommandPalette({ open, commands, onClose }: CommandPaletteProps)
                 key={command.id}
                 type="button"
                 role="option"
+                tabIndex={-1}
                 aria-selected={index === activeIndex}
                 data-command-index={index}
                 className={index === activeIndex ? "command-palette-item active" : "command-palette-item"}

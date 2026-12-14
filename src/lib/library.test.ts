@@ -4,6 +4,7 @@ import {
   buildBurstGroups,
   buildLibraryItems,
   collapseBurstItems,
+  galleryRowForIndex,
   selectionForItem,
   thumbnailCacheKeys,
   verticalGridTarget,
@@ -67,6 +68,10 @@ describe("photo library model", () => {
       { top: 0, height: 100, items: [{ item: items[0], index: 0, ratio: 1, width: 100 }, { item: items[1], index: 1, ratio: 1, width: 100 }] },
       { top: 114, height: 100, items: [{ item: items[2], index: 2, ratio: 1, width: 100 }, { item: items[3], index: 3, ratio: 1, width: 100 }] },
     ];
+    expect(galleryRowForIndex(rows, 0)).toBe(0);
+    expect(galleryRowForIndex(rows, 3)).toBe(1);
+    expect(galleryRowForIndex(rows, 4)).toBe(-1);
+    expect(galleryRowForIndex([], 0)).toBe(-1);
     expect(verticalGridTarget(1, 1, 4, "photo", 2, rows)).toBe(3);
     expect(verticalGridTarget(2, -1, 4, "photo", 2, rows)).toBe(0);
   });

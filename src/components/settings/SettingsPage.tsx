@@ -1,3 +1,4 @@
+import { moveRadioFocus } from "../../lib/radioKeys";
 import type { Dispatch, SetStateAction } from "react";
 import { shortcutGroups, themeLabels } from "../../lib/constants";
 import { formatStorageBytes, shortcutLabel } from "../../lib/format";
@@ -164,10 +165,34 @@ export function SettingsPage({
   onOpenReleasePage,
 }: SettingsPageProps) {
   return <section className="settings-page" aria-labelledby="settings-title"><div className="settings-card">
-    <div><h1 id="settings-title">設定</h1><button type="button" className="icon-button" onClick={onClose} aria-label="返回圖庫" title="返回圖庫"><Icon name="close" /></button></div>
-    <section><h2>外觀</h2><label>主題<select value={theme} onChange={(event) => setTheme(event.target.value as Theme)}>{(Object.keys(themeLabels) as Theme[]).map((value) => <option key={value} value={value}>{themeLabels[value]}</option>)}</select></label><label>縮圖 <output>{gridSize}px</output><input type="range" min="120" max="340" step="10" value={gridSize} onChange={(event) => setGridSize(Number(event.target.value))} /></label></section>
-    <section><label className="toggle"><input type="checkbox" checked={autoAdvance} onChange={(event) => setAutoAdvance(event.target.checked)} /><span />旗標後自動下一張</label></section>
-    <section>
+    <div className="settings-header">
+      <h1 id="settings-title">設定</h1>
+      <select aria-label="跳至設定區段" value="" onChange={(event) => {
+        const section = document.getElementById(event.target.value);
+        section?.focus({ preventScroll: true });
+        section?.scrollIntoView({ block: "start" });
+      }}>
+        <option disabled value="">跳至區段…</option>
+        <option value="settings-appearance">外觀與操作</option>
+        <option value="settings-ai">AI 模型與分析</option>
+        {onDownloadSemanticModels && <option value="settings-semantic">語意搜尋</option>}
+        {root && <>
+          <option value="settings-session">工作階段</option>
+          <option value="settings-preview">連拍與預覽</option>
+          <option value="settings-sync">同步</option>
+          {migrationConflicts.length > 0 && <option value="settings-migration">路徑變更</option>}
+          <option value="settings-cache">縮圖快取</option>
+          <option value="settings-delivery">交付與匯出</option>
+          <option value="settings-import">匯入決定</option>
+        </>}
+        <option value="settings-editor">外部修圖軟體</option>
+        <option value="settings-shortcuts">快捷鍵</option>
+        {onCheckUpdate && <option value="settings-version">版本與更新</option>}
+      </select>
+      <button type="button" className="icon-button" onClick={onClose} aria-label="返回圖庫" title="返回圖庫"><Icon name="close" /></button></div>
+    <section id="settings-appearance" tabIndex={-1}><h2>外觀</h2><label>主題<select value={theme} onChange={(event) => setTheme(event.target.value as Theme)}>{(Object.keys(themeLabels) as Theme[]).map((value) => <option key={value} value={value}>{themeLabels[value]}</option>)}</select></label><label>縮圖 <output>{gridSize}px</output><input type="range" min="120" max="340" step="10" value={gridSize} onChange={(event) => setGridSize(Number(event.target.value))} /></label>
+      <label className="toggle"><input type="checkbox" checked={autoAdvance} onChange={(event) => setAutoAdvance(event.target.checked)} /><span />旗標後自動下一張</label></section>
+    <section id="settings-ai" tabIndex={-1}>
       <div className="settings-section-heading">
         <h2>本機 AI 模型與品質分析</h2>
         <div>
@@ -190,7 +215,7 @@ export function SettingsPage({
         </div>
       </div>
       {onChangeAiTier && (
-        <div className="ai-tier-switch" role="radiogroup" aria-label="AI 模型等級">
+        <div className="ai-tier-switch" role="radiogroup" onKeyDown={moveRadioFocus} aria-label="AI 模型等級">
           {([
             { value: "standard", title: "標準輕量", size: "約 15.8 MB", installed: aiModelStatus?.standardInstalled, note: "NIMA · UltraFace · OCEC-M" },
             { value: "pro", title: "專業高階 Pro", size: "約 176 MB", installed: aiModelStatus?.proInstalled, note: "CLIP-IQA+ · SCRFD-10G 眼部定位 · OCEC-L" },
@@ -200,6 +225,7 @@ export function SettingsPage({
               type="button"
               role="radio"
               aria-checked={aiTier === tier.value}
+              tabIndex={aiTier === tier.value ? 0 : -1}
               className={aiTier === tier.value ? "active" : ""}
               disabled={downloadingAiModels || Boolean(aiDownloadProgress) || analyzingAi}
               onClick={() => onChangeAiTier(tier.value)}
@@ -248,7 +274,7 @@ export function SettingsPage({
       )}
     </section>
     {onDownloadSemanticModels && (
-      <section>
+      <section id="settings-semantic" tabIndex={-1}>
         <div className="settings-section-heading">
           <h2>離線語意搜尋（選配 · CLIP）</h2>
           <div>
@@ -331,12 +357,12 @@ export function SettingsPage({
       </section>
     )}
     {root && <>
-      <section><div className="settings-section-heading"><h2>工作階段</h2><div><button type="button" onClick={() => onUpdateSession("save")}>儲存進度</button><button type="button" onClick={() => onUpdateSession(reviewSession?.pausedAt ? "resume" : "pause")}>{reviewSession?.pausedAt ? "繼續" : "暫停"}</button></div></div><p className="settings-note">{reviewSession ? `${reviewSession.reviewedCount} / ${reviewSession.totalCount} 已審${reviewSession.pausedAt ? " · 已暫停" : ""}` : "尚未建立工作階段"}</p><button type="button" onClick={onSnapshot}>建立目前決定快照</button><p className="settings-note">合併快照只補回較舊的決定，不會覆寫後來的變更。</p>{reviewSnapshots.slice(0, 3).map((snapshot) => <p className="issue" key={snapshot.id}>{snapshot.label} · {new Date(snapshot.createdAt * 1000).toLocaleString()} <button type="button" onClick={() => onMergeSnapshot(snapshot.id)}>合併快照</button></p>)}</section>
-      <section><h2>連拍與預覽</h2><label>連拍間隔 <output>{(burstGapMs / 1000).toFixed(1)} 秒</output><input type="range" min="500" max="5000" step="250" value={burstGapMs} onChange={(event) => setBurstGapMs(Number(event.target.value))} /></label><label>預覽模式<select value={previewProfile} onChange={(event) => setPreviewProfile(event.target.value as "speed" | "balanced" | "quality")}><option value="speed">速度優先</option><option value="balanced">平衡</option><option value="quality">品質優先</option></select></label><label>預先載入照片數<select value={preloadCount} onChange={(event) => setPreloadCount(Number(event.target.value))}>{[0, 6, 12, 24, 48].map((value) => <option key={value} value={value}>{value} 張</option>)}</select></label><label className="toggle"><input type="checkbox" checked={rawCacheOnly} onChange={(event) => setRawCacheOnly(event.target.checked)} /><span />RAW 僅使用已建立的預覽</label></section>
-      <section><div className="settings-section-heading"><h2>同步</h2><div>{syncStatus?.available ? <><button type="button" onClick={() => onRetrySync(false)}>重試等待中的同步</button><button type="button" onClick={() => onRetrySync(true)}>重新同步所有照片</button></> : <span className="settings-note">此平台未啟用原生標籤</span>}</div></div><p className="settings-note">{syncStatus?.available ? syncStatus.pending ? `${syncStatus.pending} 項等待 Finder 同步` : "沒有等待中的 Finder 同步" : "Windows 原生中繼資料保持停用，直到完成驗證。"}</p>{syncStatus?.issues.slice(0, 3).map((issue) => <p className="issue" key={issue.relativePath}>{issue.relativePath} · {issue.lastError ?? `已重試 ${issue.attempts} 次`}</p>)}</section>
-      {migrationConflicts.length > 0 && <section><h2>路徑變更</h2><p className="settings-note">這些已決定的照片在外部重新命名或移動後，出現多個相同候選。Cadris 不會自動覆寫，請選擇處理方式。</p>{migrationConflicts.map((conflict) => <div className="migration-conflict" key={conflict.oldPath}><div className="migration-conflict-paths"><span>原始：{conflict.oldPath}</span><span>既有決定：{conflict.decision === "keep" ? "保留" : conflict.decision === "reject" ? "淘汰" : "未審"}{conflict.rating ? ` · ${conflict.rating} 星` : ""}</span></div><div className="migration-conflict-actions">{conflict.candidatePaths.map((path) => <button type="button" key={path} onClick={() => onResolveMigration(conflict.oldPath, "apply", path)}>套用至 {path}</button>)}</div><div className="migration-conflict-actions"><button type="button" onClick={() => onResolveMigration(conflict.oldPath, "keep")}>保留舊記錄</button><button type="button" onClick={() => onResolveMigration(conflict.oldPath, "ignore")}>捨棄舊決定</button></div></div>)}</section>}
-      <section><div className="settings-section-heading"><h2>縮圖快取</h2><button type="button" disabled={!cacheStatus || cacheStatus.bytes === 0} onClick={onClearDerivedCache}>清除縮圖快取</button></div>{cacheStatus ? <><dl className="cache-metrics"><div><dt>縮圖快取佔用</dt><dd>{formatBytes(cacheStatus.bytes)}</dd><small>{cacheStatus.files} 個預覽</small></div><div><dt>可用空間</dt><dd>{formatBytes(cacheStatus.availableBytes)}</dd><small>目前圖庫所在磁碟</small></div></dl><p className="settings-note">清除只會移除可重新建立的縮圖快取，不會變更原始照片。</p></> : <p className="settings-note">讀取快取狀態中…</p>}<label>縮圖快取上限<select value={cacheStatus?.limitMb ?? 2048} onChange={(event) => onUpdateCacheLimit(Number(event.target.value))}>{[512, 1024, 2048, 4096, 8192].map((value) => <option key={value} value={value}>{value >= 1024 ? `${value / 1024} GB` : `${value} MB`}</option>)}</select></label>{cacheStatus?.failures.slice(0, 3).map((failure) => <p className="issue" key={failure.relativePath}>{failure.relativePath} · {failure.error}</p>)}</section>
-      <section>
+      <section id="settings-session" tabIndex={-1}><div className="settings-section-heading"><h2>工作階段</h2><div><button type="button" onClick={() => onUpdateSession("save")}>儲存進度</button><button type="button" onClick={() => onUpdateSession(reviewSession?.pausedAt ? "resume" : "pause")}>{reviewSession?.pausedAt ? "繼續" : "暫停"}</button></div></div><p className="settings-note">{reviewSession ? `${reviewSession.reviewedCount} / ${reviewSession.totalCount} 已審${reviewSession.pausedAt ? " · 已暫停" : ""}` : "尚未建立工作階段"}</p><button type="button" onClick={onSnapshot}>建立目前決定快照</button><p className="settings-note">合併快照只補回較舊的決定，不會覆寫後來的變更。</p>{reviewSnapshots.slice(0, 3).map((snapshot) => <p className="issue" key={snapshot.id}>{snapshot.label} · {new Date(snapshot.createdAt * 1000).toLocaleString()} <button type="button" onClick={() => onMergeSnapshot(snapshot.id)}>合併快照</button></p>)}</section>
+      <section id="settings-preview" tabIndex={-1}><h2>連拍與預覽</h2><label>連拍間隔 <output>{(burstGapMs / 1000).toFixed(1)} 秒</output><input type="range" min="500" max="5000" step="250" value={burstGapMs} onChange={(event) => setBurstGapMs(Number(event.target.value))} /></label><label>預覽模式<select value={previewProfile} onChange={(event) => setPreviewProfile(event.target.value as "speed" | "balanced" | "quality")}><option value="speed">速度優先</option><option value="balanced">平衡</option><option value="quality">品質優先</option></select></label><label>預先載入照片數<select value={preloadCount} onChange={(event) => setPreloadCount(Number(event.target.value))}>{[0, 6, 12, 24, 48].map((value) => <option key={value} value={value}>{value} 張</option>)}</select></label><label className="toggle"><input type="checkbox" checked={rawCacheOnly} onChange={(event) => setRawCacheOnly(event.target.checked)} /><span />RAW 僅使用已建立的預覽</label></section>
+      <section id="settings-sync" tabIndex={-1}><div className="settings-section-heading"><h2>同步</h2><div>{syncStatus?.available ? <><button type="button" onClick={() => onRetrySync(false)}>重試等待中的同步</button><button type="button" onClick={() => onRetrySync(true)}>重新同步所有照片</button></> : <span className="settings-note">此平台未啟用原生標籤</span>}</div></div><p className="settings-note">{syncStatus?.available ? syncStatus.pending ? `${syncStatus.pending} 項等待 Finder 同步` : "沒有等待中的 Finder 同步" : "Windows 原生中繼資料保持停用，直到完成驗證。"}</p>{syncStatus?.issues.slice(0, 3).map((issue) => <p className="issue" key={issue.relativePath}>{issue.relativePath} · {issue.lastError ?? `已重試 ${issue.attempts} 次`}</p>)}</section>
+      {migrationConflicts.length > 0 && <section id="settings-migration" tabIndex={-1}><h2>路徑變更</h2><p className="settings-note">這些已決定的照片在外部重新命名或移動後，出現多個相同候選。Cadris 不會自動覆寫，請選擇處理方式。</p>{migrationConflicts.map((conflict) => <div className="migration-conflict" key={conflict.oldPath}><div className="migration-conflict-paths"><span>原始：{conflict.oldPath}</span><span>既有決定：{conflict.decision === "keep" ? "保留" : conflict.decision === "reject" ? "淘汰" : "未審"}{conflict.rating ? ` · ${conflict.rating} 星` : ""}</span></div><div className="migration-conflict-actions">{conflict.candidatePaths.map((path) => <button type="button" key={path} onClick={() => onResolveMigration(conflict.oldPath, "apply", path)}>套用至 {path}</button>)}</div><div className="migration-conflict-actions"><button type="button" onClick={() => onResolveMigration(conflict.oldPath, "keep")}>保留舊記錄</button><button type="button" onClick={() => onResolveMigration(conflict.oldPath, "ignore")}>捨棄舊決定</button></div></div>)}</section>}
+      <section id="settings-cache" tabIndex={-1}><div className="settings-section-heading"><h2>縮圖快取</h2><button type="button" disabled={!cacheStatus || cacheStatus.bytes === 0} onClick={onClearDerivedCache}>清除縮圖快取</button></div>{cacheStatus ? <><dl className="cache-metrics"><div><dt>縮圖快取佔用</dt><dd>{formatBytes(cacheStatus.bytes)}</dd><small>{cacheStatus.files} 個預覽</small></div><div><dt>可用空間</dt><dd>{formatBytes(cacheStatus.availableBytes)}</dd><small>目前圖庫所在磁碟</small></div></dl><p className="settings-note">清除只會移除可重新建立的縮圖快取，不會變更原始照片。</p></> : <p className="settings-note">讀取快取狀態中…</p>}<label>縮圖快取上限<select value={cacheStatus?.limitMb ?? 2048} onChange={(event) => onUpdateCacheLimit(Number(event.target.value))}>{[512, 1024, 2048, 4096, 8192].map((value) => <option key={value} value={value}>{value >= 1024 ? `${value / 1024} GB` : `${value} MB`}</option>)}</select></label>{cacheStatus?.failures.slice(0, 3).map((failure) => <p className="issue" key={failure.relativePath}>{failure.relativePath} · {failure.error}</p>)}</section>
+      <section id="settings-delivery" tabIndex={-1}>
         <div className="settings-section-heading">
           <h2>交付、原地 XMP 與匯出</h2>
           <div>
@@ -356,7 +382,7 @@ export function SettingsPage({
           每次決定時自動同步同目錄 .xmp（預設關閉）
         </label>
       </section>
-      <section>
+      <section id="settings-import" tabIndex={-1}>
         <div className="settings-section-heading">
           <h2>匯入既有決定</h2>
           <div>
@@ -368,7 +394,7 @@ export function SettingsPage({
         <p className="settings-note">預設僅補齊目前「未審」的照片，不會覆蓋你在 Cadris 裡已做的決定。</p>
       </section>
     </>}
-    <section>
+    <section id="settings-editor" tabIndex={-1}>
       <div className="settings-section-heading">
         <h2>外部修圖軟體</h2>
         <div>
@@ -380,9 +406,9 @@ export function SettingsPage({
         目前設定：{externalEditorPath || "系統預設應用程式"}（在圖庫或單張檢視按 ⌘E / Ctrl+E 開啟目前照片）
       </p>
     </section>
-    <section className="shortcut-settings"><div className="settings-section-heading"><h2>快捷鍵</h2><button type="button" onClick={onRestoreShortcuts}>還原預設快捷鍵</button></div>{shortcutGroups.map((group) => <div className="shortcut-group" key={group.title}><h3>{group.title}</h3><div className="shortcut-list">{group.actions.map((item) => <div className="shortcut-row" key={item.action}><span>{item.label}</span><button type="button" className={editingShortcut === item.action ? "shortcut-capture active" : "shortcut-capture"} aria-pressed={editingShortcut === item.action} onClick={() => onStartShortcutEdit(item.action)}>{editingShortcut === item.action ? "按鍵…" : <kbd>{shortcutLabel(shortcuts[item.action])}</kbd>}</button></div>)}</div></div>)}{shortcutStatus && <p className="shortcut-status" role="status" aria-live="polite">{shortcutStatus}</p>}</section>
+    <section id="settings-shortcuts" tabIndex={-1} className="shortcut-settings"><div className="settings-section-heading"><h2>快捷鍵</h2><button type="button" onClick={onRestoreShortcuts}>還原預設快捷鍵</button></div>{shortcutGroups.map((group) => <div className="shortcut-group" key={group.title}><h3>{group.title}</h3><div className="shortcut-list">{group.actions.map((item) => <div className="shortcut-row" key={item.action}><span>{item.label}</span><button type="button" className={editingShortcut === item.action ? "shortcut-capture active" : "shortcut-capture"} aria-pressed={editingShortcut === item.action} onClick={() => onStartShortcutEdit(item.action)}>{editingShortcut === item.action ? "按鍵…" : <kbd>{shortcutLabel(shortcuts[item.action])}</kbd>}</button></div>)}</div></div>)}{shortcutStatus && <p className="shortcut-status" role="status" aria-live="polite">{shortcutStatus}</p>}</section>
     {onCheckUpdate && (
-      <section>
+      <section id="settings-version" tabIndex={-1}>
         <div className="settings-section-heading">
           <h2>版本與更新</h2>
           <div>

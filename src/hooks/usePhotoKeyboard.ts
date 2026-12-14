@@ -12,6 +12,7 @@ type UsePhotoKeyboardOptions = {
   settings: boolean;
   onCloseSettings: () => void;
   commandPaletteOpen: boolean;
+  modalOpen: boolean;
   onToggleCommandPalette: () => void;
   onToggleFilmstrip: () => void;
   onToggleClipping: () => void;
@@ -53,10 +54,10 @@ export function usePhotoKeyboard(initialOptions: UsePhotoKeyboardOptions) {
       const options = optionsRef.current;
       if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === "k") {
         event.preventDefault();
-        options.onToggleCommandPalette();
+        if (!options.modalOpen) options.onToggleCommandPalette();
         return;
       }
-      if (options.commandPaletteOpen) return;
+      if (options.commandPaletteOpen || options.modalOpen) return;
       const target = event.target;
       if (options.editingShortcut) {
         event.preventDefault();
@@ -75,17 +76,17 @@ export function usePhotoKeyboard(initialOptions: UsePhotoKeyboardOptions) {
         options.setEditingShortcut(null);
         return;
       }
+      if (options.settings) {
+        if (event.key === "Escape" && !event.defaultPrevented) {
+          event.preventDefault();
+          options.onCloseSettings();
+        }
+        return;
+      }
       if (
         target instanceof HTMLElement &&
         target.closest("input,textarea,select,summary,button:not([role='option']),a,[contenteditable]")
       ) {
-        return;
-      }
-      if (options.settings) {
-        if (event.key === "Escape") {
-          event.preventDefault();
-          options.onCloseSettings();
-        }
         return;
       }
       if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey) {

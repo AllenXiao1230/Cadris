@@ -18,7 +18,7 @@ type Props = {
 
 const values = (photos: Photo[], key: "camera" | "lens") => [...new Set(photos.map((photo) => photo[key]).filter((value): value is string => Boolean(value)))].sort();
 
-const activeFilterChips = (value: AdvancedFilter) => [
+export const activeFilterChips = (value: AdvancedFilter) => [
   value.camera && { key: "camera", label: `相機：${value.camera}` },
   value.lens && { key: "lens", label: `鏡頭：${value.lens}` },
   value.focal && { key: "focal", label: `焦段：${value.focal}` },
@@ -45,9 +45,9 @@ export function AdvancedFilters({ value, photos, analyzingAi, aiAnalyzedCount, a
   const clear = (key: keyof AdvancedFilter) => update(key, emptyAdvancedFilter[key]);
   const cameras = useMemo(() => values(photos, "camera"), [photos]);
   const lenses = useMemo(() => values(photos, "lens"), [photos]);
-  return <section className="advanced-filters" aria-label="進階篩選">
+  return <section id="advanced-filters" className="advanced-filters" aria-label="進階篩選">
     <div className="advanced-filter-heading">
-      <div><strong>篩選條件</strong><span>先縮小範圍，再展開需要的細節。</span></div>
+      <div><strong>篩選條件</strong><span>{activeChips.length ? `已套用 ${activeChips.length} 項條件` : "尚未套用進階條件"}</span></div>
       <div className="advanced-filter-actions">
         <button type="button" disabled={analyzingAi || !photos.length} onClick={onRunAiAnalysis}>{analyzingAi ? "AI 分析中…" : "AI 分析照片"}</button>
         {aiAnalyzedCount > 0 && <button type="button" onClick={onOpenAiBatchApply}>依 AI 建議套用…</button>}

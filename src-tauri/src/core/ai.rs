@@ -521,10 +521,10 @@ impl AiState {
     }
 
     pub fn load_models(&self, tier: AiTier) -> Option<Arc<LoadedOnnxModels>> {
-        if let Ok(guard) = self.loaded.lock() {
-            if let Some(cached) = guard.get(&tier) {
-                return Some(cached.clone());
-            }
+        // Concurrent analysis requests must share the same model initialization.
+        let mut guard = self.loaded.lock().ok()?;
+        if let Some(cached) = guard.get(&tier) {
+            return Some(cached.clone());
         }
 
         let specs = self.resolve_role_specs(tier, |spec| self.verify_installed(spec));
@@ -586,9 +586,7 @@ impl AiState {
             engine_id: Self::engine_id_for_accelerator(used_accelerator).into(),
             model_signature: format_model_signature(&loaded_specs),
         });
-        if let Ok(mut guard) = self.loaded.lock() {
-            guard.insert(tier, loaded.clone());
-        }
+        guard.insert(tier, loaded.clone());
         Some(loaded)
     }
 }
@@ -676,7 +674,11 @@ fn build_session(env: &Environment, model_path: &Path) -> Result<(Session, bool)
             let mut builder = Session::builder(env)?
                 .with_optimization_level(GraphOptimizationLevel::Level3)?
                 .with_intra_threads(2)?
-                .with_execution_providers([ort::ep::DirectML::default().build()])?;
+                .with_memory_pattern(false)?
+                .with_parallel_execution(false)?
+                .with_execution_providers([ort::ep::DirectML::default()
+                    .build()
+                    .error_on_failure()])?;
             builder.commit_from_file(model_path)
         })();
         if let Ok(session) = attempt {

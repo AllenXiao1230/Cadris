@@ -66,7 +66,7 @@ fn preferred_analysis_source(root: &Path, relative_path: &str, original: &Path) 
 }
 
 fn decode_rgb_for_analysis(path: &Path) -> Option<image::RgbImage> {
-    let decoded = decode_dynamic_image(path).or_else(|| {
+    let (_permit, decoded) = decode_dynamic_image(path).or_else(|| {
         let embedded = extract_embedded_jpeg_preview(path, 320, Some(ANALYSIS_MAX_EDGE))?;
         let reader = image::ImageReader::new(Cursor::new(embedded))
             .with_guessed_format()
@@ -80,12 +80,10 @@ fn decode_rgb_for_analysis(path: &Path) -> Option<image::RgbImage> {
                 .unwrap_or(image::metadata::Orientation::NoTransforms),
             embedded_orientation => embedded_orientation,
         };
-        let mut img = image::DynamicImage::from_decoder(decoder).ok()?;
-        img.apply_orientation(orientation);
-        Some(img)
+        crate::core::image_budget::decode(decoder, orientation)
     })?;
 
-    let rgb = decoded.to_rgb8();
+    let rgb = decoded.into_rgb8();
     let (width, height) = rgb.dimensions();
     let longest = width.max(height);
     if longest <= ANALYSIS_MAX_EDGE || width == 0 || height == 0 {
@@ -106,7 +104,12 @@ fn decode_rgb_for_analysis(path: &Path) -> Option<image::RgbImage> {
     image::RgbImage::from_raw(dst_w, dst_h, target.into_vec())
 }
 
-fn decode_dynamic_image(path: &Path) -> Option<image::DynamicImage> {
+fn decode_dynamic_image(
+    path: &Path,
+) -> Option<(
+    crate::core::image_budget::ImagePermit<'static>,
+    image::DynamicImage,
+)> {
     let reader = image::ImageReader::open(path)
         .ok()?
         .with_guessed_format()
@@ -115,9 +118,7 @@ fn decode_dynamic_image(path: &Path) -> Option<image::DynamicImage> {
     let orientation = decoder
         .orientation()
         .unwrap_or(image::metadata::Orientation::NoTransforms);
-    let mut img = image::DynamicImage::from_decoder(decoder).ok()?;
-    img.apply_orientation(orientation);
-    Some(img)
+    crate::core::image_budget::decode(decoder, orientation)
 }
 
 fn rgb_to_luma(rgb: &image::RgbImage) -> Vec<f32> {

@@ -169,25 +169,35 @@ pub fn preview_response(
 /// allocation failure, which aborts the whole process in release builds (`panic = "abort"`).
 const MAX_PREVIEW_BYTES: u64 = 768 * 1024 * 1024;
 
-fn read_preview_bytes(path: &Path) -> std::io::Result<Vec<u8>> {
+fn read_preview_bytes(
+    path: &Path,
+) -> std::io::Result<(Vec<u8>, crate::core::image_budget::ImagePermit<'static>)> {
     use std::io::{Error, ErrorKind, Read};
     let mut file = fs::File::open(path)?;
     let len = file.metadata()?.len();
     if len > MAX_PREVIEW_BYTES {
         return Err(Error::new(ErrorKind::OutOfMemory, "preview too large"));
     }
+    let permit = crate::core::image_budget::reserve(len);
     let mut bytes = Vec::new();
     bytes
         .try_reserve_exact(len as usize)
         .map_err(|_| Error::new(ErrorKind::OutOfMemory, "preview allocation failed"))?;
-    file.read_to_end(&mut bytes)?;
-    Ok(bytes)
+    // Do not grow beyond the checked length if the file changes during the read.
+    bytes.resize(len as usize, 0);
+    file.read_exact(&mut bytes)?;
+    Ok((bytes, permit))
 }
 
 pub fn read_preview_response(source: Option<PreviewSource>) -> http::Response<Vec<u8>> {
     match source {
         Some(source) => match read_preview_bytes(&source.path) {
-            Ok(bytes) => preview_response(http::StatusCode::OK, source.mime, bytes),
+            Ok((bytes, permit)) => {
+                let mut response = preview_response(http::StatusCode::OK, source.mime, bytes);
+                // Keep the reservation until the response leaves the protocol handler.
+                response.extensions_mut().insert(Arc::new(permit));
+                response
+            }
             Err(error) if error.kind() == std::io::ErrorKind::OutOfMemory => preview_response(
                 http::StatusCode::PAYLOAD_TOO_LARGE,
                 "text/plain; charset=utf-8",

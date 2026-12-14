@@ -12,7 +12,7 @@ import {
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open, save } from "@tauri-apps/plugin-dialog";
-import { AdvancedFilters } from "./components/gallery/AdvancedFilters";
+import { AdvancedFilters, activeFilterChips } from "./components/gallery/AdvancedFilters";
 import { GalleryView } from "./components/gallery/GalleryView";
 import { AiAnalysisBar } from "./components/layout/AiAnalysisBar";
 import { AppHeader } from "./components/layout/AppHeader";
@@ -50,13 +50,14 @@ import {
   buildBurstGroups,
   buildLibraryItems,
   collapseBurstItems,
+  galleryRowForIndex,
   rowAt,
   selectionForItem,
   thumbnailCacheKeys,
   verticalGridTarget,
 } from "./lib/library";
 import { tauriApi } from "./lib/tauriApi";
-import { clearThumbnailCache, preloadThumbnail } from "./lib/thumbnailCache";
+import { acquireThumbnail, clearThumbnailCache, preloadThumbnail, readThumbnailSource, rememberThumbnailSource } from "./lib/thumbnailCache";
 import type {
   AdvancedFilter,
   AppUpdateInfo,
@@ -383,11 +384,11 @@ export default function App() {
   const preLibraryItems = useMemo(() => buildLibraryItems(visible), [visible]);
   const preBurstGroups = useMemo(() => buildBurstGroups(preLibraryItems, burstGapMs), [preLibraryItems, burstGapMs]);
   const preBurstPaths = useMemo(
-    () => new Set(preBurstGroups.flatMap((group) => group.photos.map((photo) => photo.relativePath))),
-    [preBurstGroups],
+    () => new Set(advancedFilter.burstOnly ? preBurstGroups.flatMap((group) => group.photos.map((photo) => photo.relativePath)) : []),
+    [preBurstGroups, advancedFilter.burstOnly],
   );
   const filteredLibraryItems = useMemo(
-    () => preLibraryItems.filter(
+    () => !advancedFilter.burstOnly && !advancedFilter.pairedOnly ? preLibraryItems : preLibraryItems.filter(
       (item) => (!advancedFilter.burstOnly || item.photos.some((photo) => preBurstPaths.has(photo.relativePath)))
         && (!advancedFilter.pairedOnly || item.kind === "pair"),
     ),
@@ -405,7 +406,7 @@ export default function App() {
   );
   const actionablePaths = useMemo(() => new Set(libraryItems.flatMap((item) => item.photos.map((photo) => photo.relativePath))), [libraryItems]);
   const selectedItems = useMemo(
-    () => libraryItems.filter((item) => item.photos.some((photo) => selectedPaths.has(photo.relativePath))),
+    () => selectedPaths.size ? libraryItems.filter((item) => item.photos.some((photo) => selectedPaths.has(photo.relativePath))) : [],
     [libraryItems, selectedPaths],
   );
   const selectedPhotos = useMemo(() => {
@@ -478,7 +479,7 @@ export default function App() {
   const firstGalleryRow = Math.max(0, rowAt(galleryRows, Math.max(0, gridScrollTop - GRID_PADDING)) - 2);
   const lastGalleryRow = Math.min(galleryRows.length, rowAt(galleryRows, gridScrollTop + Math.max(gridBounds.height, 300)) + 3);
   const galleryHeight = galleryRows.length ? galleryRows[galleryRows.length - 1].top + galleryRows[galleryRows.length - 1].height + GRID_PADDING : gridBounds.height;
-  const activeGalleryRow = useMemo(() => galleryRows.findIndex((row) => row.items.some((item) => item.index === active)), [active, galleryRows]);
+  const activeGalleryRow = useMemo(() => galleryRowForIndex(galleryRows, active), [active, galleryRows]);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -1218,7 +1219,7 @@ export default function App() {
   }, [root, photos.length, current?.relativePath, filter, reviewed, reviewSession?.id, reviewSession?.pausedAt, updateSession]);
 
   useEffect(() => {
-    if (!root || !preloadCount || !libraryItems.length) return;
+    if (!root || settings || !preloadCount || !libraryItems.length) return;
     const targets = libraryItems.slice(active + 1, active + 1 + preloadCount).map((item) => item.primary);
     const cancels: (() => void)[] = [];
     const timer = window.setTimeout(() => {
@@ -1238,34 +1239,25 @@ export default function App() {
       window.clearTimeout(timer);
       cancels.forEach((cancel) => cancel());
     };
-  }, [root, libraryItems, active, preloadCount, previewProfile, rawCacheOnly]);
+  }, [root, settings, libraryItems, active, preloadCount, previewProfile, rawCacheOnly]);
 
   useEffect(() => {
-    if (!root || view !== "loupe" || !libraryItems.length) return;
-    const neighborIndexes = [active + 1, active + 2, active - 1].filter(
-      (index) => index >= 0 && index < libraryItems.length,
-    );
-    const targets = neighborIndexes.map((index) => libraryItems[index].primary);
-    if (!targets.length) return;
-    const cancels: (() => void)[] = [];
+    if (!root || settings || !preloadCount || view !== "loupe") return;
+    const next = libraryItems[active + 1]?.primary;
+    if (!next) return;
+    let cancel: (() => void) | undefined;
+    // Full-resolution RAW/HEIC work cannot be cancelled after IPC dispatch.
     const timer = window.setTimeout(() => {
-      for (const photo of targets) {
-        const { profile, cacheOnly, cacheKey, requestKey } = thumbnailCacheKeys(root, photo, "original", previewProfile, rawCacheOnly);
-        cancels.push(
-          preloadThumbnail(
-            requestKey,
-            "original",
-            cacheKey,
-            () => tauriApi.thumbnailFor({ root, relativePath: photo.relativePath, variant: "original", profile, cacheOnly }).then((source) => source ?? ""),
-          ),
-        );
-      }
-    }, 120);
+      const { profile, cacheOnly, cacheKey, requestKey } = thumbnailCacheKeys(root, next, "original", previewProfile, rawCacheOnly);
+      cancel = preloadThumbnail(requestKey, "original", cacheKey, () =>
+        tauriApi.thumbnailFor({ root, relativePath: next.relativePath, variant: "original", profile, cacheOnly }).then((source) => source ?? ""),
+      );
+    }, 350);
     return () => {
       window.clearTimeout(timer);
-      cancels.forEach((cancel) => cancel());
+      cancel?.();
     };
-  }, [root, view, libraryItems, active, previewProfile, rawCacheOnly]);
+  }, [root, settings, preloadCount, view, libraryItems, active, previewProfile, rawCacheOnly]);
 
   useEffect(() => { setActive(0); setSelection([]); setSelectionAnchor(null); }, [filter, search, sortBy, advancedFilter]);
   useEffect(() => {
@@ -1284,10 +1276,10 @@ export default function App() {
   useEffect(() => { setActive((index) => Math.max(0, Math.min(index, Math.max(libraryItems.length - 1, 0)))); }, [libraryItems.length]);
   useEffect(() => { resetLoupe(); setActiveFaceIndex(-1); }, [current?.relativePath, resetLoupe]);
   useEffect(() => {
-    if (view !== "loupe") return;
+    if (settings || view !== "loupe" || analyticsOpen || aiBatchDialogOpen || commandPaletteOpen || copyPicksOpen) return;
     const frame = window.requestAnimationFrame(() => loupeStageRef.current?.focus());
     return () => window.cancelAnimationFrame(frame);
-  }, [view, current?.relativePath, loupeStageRef]);
+  }, [view, settings, current?.relativePath, loupeStageRef]);
   useEffect(() => {
     setComparison((items) => {
       const next = items.filter((relativePath) => photoByPath.has(relativePath));
@@ -1308,7 +1300,7 @@ export default function App() {
     const observer = new ResizeObserver(updateBounds);
     observer.observe(viewport);
     return () => observer.disconnect();
-  }, [settings, view, photos.length]);
+  }, [settings, view, photos.length, libraryItems.length > 0]);
   useEffect(() => {
     if (settings || view !== "grid" || settingsScrollTopRef.current === null) return;
     const frame = window.requestAnimationFrame(() => {
@@ -1355,19 +1347,24 @@ export default function App() {
   }, [semanticModelStatus?.allInstalled, semanticMode, semanticIndexedCount, photos.length, openSettings, notify, setSemanticMode]);
 
   const buildSecondaryPayload = useCallback(
-    async (photo: Photo | undefined) => {
+    async (photo: Photo | undefined, signal?: AbortSignal) => {
       let previewUrl: string | null = null;
       if (root && photo) {
-        try {
-          previewUrl = await tauriApi.thumbnailFor({
-            root,
-            relativePath: photo.relativePath,
-            variant: "original",
-            profile: previewProfile,
-            cacheOnly: false,
-          });
-        } catch {
-          previewUrl = null;
+        const { profile, cacheOnly, cacheKey, requestKey } = thumbnailCacheKeys(root, photo, "original", previewProfile, rawCacheOnly);
+        previewUrl = readThumbnailSource("original", cacheKey) ?? null;
+        if (!previewUrl) {
+          const request = acquireThumbnail(requestKey, "original", () =>
+            tauriApi.thumbnailFor({ root, relativePath: photo.relativePath, variant: "original", profile, cacheOnly }).then((source) => source ?? ""),
+          );
+          signal?.addEventListener("abort", request.release);
+          try {
+            const source = await request.promise;
+            rememberThumbnailSource("original", cacheKey, source, request.generation);
+            previewUrl = source || null;
+          } finally {
+            signal?.removeEventListener("abort", request.release);
+            request.release();
+          }
         }
       }
       return {
@@ -1389,7 +1386,7 @@ export default function App() {
         zoomMode: "fit" as const,
       };
     },
-    [root, previewProfile, theme],
+    [root, previewProfile, rawCacheOnly, theme],
   );
 
   const toggleSecondaryDisplay = useCallback(async () => {
@@ -1411,19 +1408,22 @@ export default function App() {
 
   useEffect(() => {
     if (!secondaryOpen) return;
-    let cancelled = false;
-    void buildSecondaryPayload(current)
-      .then((payload) => {
-        if (cancelled) return;
-        return tauriApi.syncSecondaryDisplay(payload).then((stillOpen) => {
-          if (!cancelled && !stillOpen) setSecondaryOpen(false);
-        });
-      })
-      .catch(() => {});
+    const controller = new AbortController();
+    const { signal } = controller;
+    const timer = window.setTimeout(() => {
+      void buildSecondaryPayload(current, signal)
+        .then(async (payload) => {
+          if (signal.aborted) return;
+          const stillOpen = await tauriApi.syncSecondaryDisplay(payload);
+          if (!signal.aborted && !stillOpen) setSecondaryOpen(false);
+        })
+        .catch(() => {});
+    }, 60);
     return () => {
-      cancelled = true;
+      window.clearTimeout(timer);
+      controller.abort();
     };
-  }, [secondaryOpen, current, theme, buildSecondaryPayload]);
+  }, [secondaryOpen, current, buildSecondaryPayload]);
 
   const checkForUpdates = useCallback(async () => {
     if (checkingUpdate) return;
@@ -1539,7 +1539,8 @@ export default function App() {
     setShortcutStatus,
     settings,
     onCloseSettings: closeSettings,
-    commandPaletteOpen: commandPaletteOpen || aiBatchDialogOpen || copyPicksOpen || analyticsOpen,
+    commandPaletteOpen,
+    modalOpen: aiBatchDialogOpen || copyPicksOpen || analyticsOpen,
     onToggleCommandPalette: () => setCommandPaletteOpen((openState) => !openState),
     onToggleFilmstrip: toggleFilmstrip,
     onToggleClipping: () => setShowClipping((on) => {
@@ -1594,9 +1595,10 @@ export default function App() {
 
       {scanProgress && <ScanProgressDialog progress={scanProgress} />}
 
-      {photos.length > 0 && (
+      {!settings && photos.length > 0 && (
         <>
           <LibraryToolbar
+            filterCount={activeFilterChips(advancedFilter).length}
             filter={filter}
             stats={stats}
             reviewed={reviewed}
@@ -1633,7 +1635,7 @@ export default function App() {
             />
           )}
 
-          {resumeOffer && !settings && (
+          {resumeOffer && (
             <ResumeSessionBanner
               photoName={resumeOffer.photoName}
               activeFilter={resumeOffer.activeFilter}
@@ -1644,11 +1646,11 @@ export default function App() {
             />
           )}
 
-          {thumbnailProgress && !thumbnailProgress.done && !settings && (
+          {thumbnailProgress && !thumbnailProgress.done && (
             <ThumbnailWarmupBar progress={thumbnailProgress} />
           )}
 
-          {aiAnalysisProgress && !aiAnalysisProgress.done && !settings && (
+          {aiAnalysisProgress && !aiAnalysisProgress.done && (
             <AiAnalysisBar progress={aiAnalysisProgress} />
           )}
 
@@ -1754,7 +1756,7 @@ export default function App() {
         />
       ) : (
         <>
-          {view === "grid" ? (
+          {view === "grid" && libraryItems.length > 0 ? (
             <GalleryView
               root={root}
               gridMode={gridMode}
@@ -1863,13 +1865,23 @@ export default function App() {
               onNudgePan={nudgeComparePan}
             />
           ) : (
-            <section className="empty">
+            <section className="empty empty-results">
               <h1>{view === "compare" ? "至少加入兩張照片才能比較" : "沒有符合篩選的照片"}</h1>
               <p>{view === "compare" ? `回到圖庫，以 ${shortcutLabel(shortcuts["compare-toggle"])} 將照片放入比較清單。` : "調整篩選條件或搜尋文字，繼續檢視圖庫。"}</p>
+              {view === "compare" ? (
+                <button type="button" className="primary" onClick={() => setView("grid")}>回到圖庫</button>
+              ) : (
+                <button type="button" className="primary" onClick={() => {
+                  setSearch("");
+                  setFilter("all");
+                  setAdvancedFilter(emptyAdvancedFilter);
+                  setSemanticMode(false);
+                }}>清除搜尋與篩選</button>
+              )}
             </section>
           )}
 
-          {showReviewHint && (
+          {showReviewHint && libraryItems.length > 0 && view === "grid" && !showAdvancedFilters && (
             <section className="workflow-hint" aria-label="第一輪篩選提示">
               <span>
                 <strong>第一輪篩選</strong>
@@ -1967,7 +1979,7 @@ export default function App() {
       {toast && (
         <div data-glass-host="" className="shortcut-toast">
           <GlassLayer material="clear" blur={3} tint={0.64} swell={false} pull={false} optics={GLASS_POPOVER_OPTICS} />
-          <span role="status">{toast.message}</span>
+          <span role="status" title={toast.message}>{toast.message}</span>
           {toast.undo && (
             <button type="button" onClick={() => void undo()} disabled={!lastAction || saving}>
               復原 <kbd>{undoShortcutLabel()}</kbd>

@@ -1,3 +1,4 @@
+import { moveRadioFocus } from "../../lib/radioKeys";
 import { labels } from "../../lib/constants";
 import { GLASS_CONTROL_GROUP_OPTICS } from "../../lib/glassOptics";
 import type { Decision, SortOption } from "../../types/photo";
@@ -6,6 +7,7 @@ import { GlassLayer } from "../liquid-glass/glass-layer";
 import { GlassLens } from "../liquid-glass/glass-lens";
 
 type LibraryToolbarProps = {
+  filterCount: number;
   filter: "all" | Decision;
   stats: Record<"all" | Decision, number>;
   reviewed: number;
@@ -28,6 +30,7 @@ type LibraryToolbarProps = {
 
 export function LibraryToolbar({
   filter,
+  filterCount,
   stats,
   reviewed,
   showAdvancedFilters,
@@ -49,7 +52,7 @@ export function LibraryToolbar({
   return (
     <nav aria-label="圖庫工具列">
       <div className="library-tools-start">
-        <div className="filter-group" role="radiogroup" aria-label="篩選照片" data-glass-host="">
+        <div className="filter-group" role="radiogroup" onKeyDown={moveRadioFocus} aria-label="篩選照片" data-glass-host="">
           <GlassLens value={filter} />
           {(["all", "unreviewed", "keep", "reject"] as const).map((nextFilter) => {
             const selected = filter === nextFilter;
@@ -59,6 +62,7 @@ export function LibraryToolbar({
                 type="button"
                 role="radio"
                 aria-checked={selected}
+                tabIndex={selected ? 0 : -1}
                 className={selected ? "active" : ""}
                 onClick={() => onFilterChange(nextFilter)}
               >
@@ -74,10 +78,13 @@ export function LibraryToolbar({
           type="button"
           data-glass-host=""
           className={showAdvancedFilters ? "active icon-button filter-toggle-button" : "icon-button filter-toggle-button"}
+          aria-expanded={showAdvancedFilters}
+          aria-controls={showAdvancedFilters ? "advanced-filters" : undefined}
           aria-pressed={showAdvancedFilters}
           onClick={onToggleAdvancedFilters}
           aria-label="進階篩選"
-          title="進階篩選"
+          title={filterCount ? `已套用 ${filterCount} 項進階條件` : "進階篩選"}
+          aria-description={filterCount ? `已套用 ${filterCount} 項進階條件` : undefined}
         >
           <GlassLayer
             material="clear"
@@ -87,6 +94,7 @@ export function LibraryToolbar({
             optics={GLASS_CONTROL_GROUP_OPTICS}
           />
           <Icon name="filter" />
+          {filterCount > 0 && <span className="filter-count" aria-hidden="true">{filterCount}</span>}
         </button>
         {burstGroupCount > 0 && (
           <button
@@ -106,7 +114,8 @@ export function LibraryToolbar({
         <span className="review-progress review-complete-label" role="status">第一輪完成</span>
       ) : (
         <output className="review-progress" aria-label={`審查進度 ${reviewed} / ${stats.all}`}>
-          {reviewed} / {stats.all}
+          <span>已審 {reviewed} / {stats.all}</span>
+          <progress aria-hidden="true" value={reviewed} max={stats.all} />
         </output>
       )}
       <div className="library-tools-end">
@@ -146,7 +155,7 @@ export function LibraryToolbar({
           id="photo-search"
           value={search}
           onChange={(event) => onSearchChange(event.target.value)}
-          placeholder={semanticMode ? "語意搜尋（例：夕陽、微笑人像、sunset）" : "搜尋"}
+          placeholder={semanticMode ? "語意搜尋，如夕陽" : "搜尋檔名、相機、鏡頭"}
         />
         <label className="sort-control">
           <span className="sr-only">排序</span>

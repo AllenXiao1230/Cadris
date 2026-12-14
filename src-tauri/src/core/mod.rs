@@ -4,6 +4,7 @@ pub mod color;
 pub mod copy_picks;
 pub mod db;
 pub mod export;
+pub(crate) mod image_budget;
 pub mod paths;
 pub mod protocol;
 pub mod scan;

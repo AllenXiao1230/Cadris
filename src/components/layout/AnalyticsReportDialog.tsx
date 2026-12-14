@@ -1,3 +1,5 @@
+import { moveRadioFocus } from "../../lib/radioKeys";
+import { useDialogFocus } from "../../hooks/useDialogFocus";
 import { useMemo, useState } from "react";
 import { computeLibraryAnalytics, formatAnalyticsMarkdown, type AnalyticsBucket } from "../../lib/analytics";
 import { bytes } from "../../lib/format";
@@ -16,7 +18,7 @@ type AnalyticsReportDialogProps = {
 };
 
 function BucketList({ title, buckets }: { title: string; buckets: AnalyticsBucket[] }) {
-  const maxTotal = Math.max(1, ...buckets.map((b) => b.total));
+  const maxTotal = buckets.reduce((max, b) => Math.max(max, b.total), 1);
   if (buckets.length === 0) return null;
   return (
     <section className="analytics-section">
@@ -53,6 +55,7 @@ export function AnalyticsReportDialog({
   onExportReport,
   onNotify,
 }: AnalyticsReportDialogProps) {
+  const dialogRef = useDialogFocus(open, onClose);
   const [scope, setScope] = useState<"all" | "filtered">("all");
   const [exporting, setExporting] = useState(false);
 
@@ -99,6 +102,8 @@ export function AnalyticsReportDialog({
     >
       <div
         className="dialog-card analytics-dialog-card"
+        ref={dialogRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-labelledby="analytics-dialog-title"
@@ -115,11 +120,12 @@ export function AnalyticsReportDialog({
           </button>
         </div>
 
-        <div className="analytics-scope-row" role="radiogroup" aria-label="統計範圍">
+        <div className="analytics-scope-row" role="radiogroup" onKeyDown={moveRadioFocus} aria-label="統計範圍">
           <button
             type="button"
             role="radio"
             aria-checked={scope === "all"}
+            tabIndex={scope === "all" ? 0 : -1}
             className={scope === "all" ? "active" : ""}
             onClick={() => setScope("all")}
           >
@@ -129,6 +135,7 @@ export function AnalyticsReportDialog({
             type="button"
             role="radio"
             aria-checked={scope === "filtered"}
+            tabIndex={scope === "filtered" ? 0 : -1}
             className={scope === "filtered" ? "active" : ""}
             onClick={() => setScope("filtered")}
           >

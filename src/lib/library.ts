@@ -217,6 +217,20 @@ export function selectionForItem(
   return { selection: paths, anchor: index };
 }
 
+/** Rows contain contiguous, increasing item indices. */
+export function galleryRowForIndex(rows: GalleryRow[], index: number) {
+  let low = 0;
+  let high = rows.length - 1;
+  while (low <= high) {
+    const middle = Math.floor((low + high) / 2);
+    const items = rows[middle].items;
+    if (index < items[0].index) high = middle - 1;
+    else if (index > items[items.length - 1].index) low = middle + 1;
+    else return middle;
+  }
+  return -1;
+}
+
 export function verticalGridTarget(
   active: number,
   rowsDelta: number,
@@ -229,7 +243,7 @@ export function verticalGridTarget(
   if (gridMode === "square") {
     return Math.max(0, Math.min(totalItems - 1, active + rowsDelta * Math.max(1, columnCount)));
   }
-  const currentRowIndex = galleryRows.findIndex((row) => row.items.some((entry) => entry.index === active));
+  const currentRowIndex = galleryRowForIndex(galleryRows, active);
   if (currentRowIndex < 0) return Math.max(0, Math.min(totalItems - 1, active));
   const targetRowIndex = Math.max(0, Math.min(galleryRows.length - 1, currentRowIndex + rowsDelta));
   const currentRow = galleryRows[currentRowIndex];
