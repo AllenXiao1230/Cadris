@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/assets/cadris-brand-banner.svg" alt="Cadris — Find the frames worth keeping." width="100%" />
+</p>
+
 # Cadris
 
 > Find the frames worth keeping.
@@ -18,7 +22,7 @@ Cadris 是以鍵盤為中心的本機照片篩選工具，使用同一套 React�
 2. 點選照片，使用 `Z` 保留、`X` 淘汰、`U` 清除旗標，或按 `0`–`5` 設定星等。多選時，操作會套用到整個選取範圍。
 3. 按 `Space` 開啟單張檢視；程式會先完整呈現構圖，再按 `Space` 或「1:1」以原始像素檢查細節。可用左右鍵換張、滑桿／滾輪縮放與拖曳或方向鍵平移；按 `G` 回到圖庫。
 4. 遇到相近畫面時，以 `C` 加入比較清單，再按「比較」同時檢視 2–8 張照片。
-5. 使用「未審／保留／淘汰」篩選與上方審查進度完成一輪選片。旗標與星等會在每次操作時保存，無須另按存檔。
+5. 使用標頭的「篩選列」按鈕切換「未審／保留／淘汰」篩選，搭配選單列旁的審查進度完成一輪選片。旗標與星等會在每次操作時保存，無須另按存檔。
 
 「設定 → 旗標後自動下一張」可讓旗標快捷鍵操作後接續換張；星等操作不會自動換張。未審篩選中的照片一旦設為保留或淘汰，會從目前清單移除。
 
@@ -27,7 +31,8 @@ Cadris 是以鍵盤為中心的本機照片篩選工具，使用同一套 React�
 ### 圖庫與篩選
 
 - 遞迴掃描照片，分批回報索引進度，重用未變更檔案的索引資料；略過以 `.` 開頭的檔案／資料夾與符號連結。
-- 標頭會顯示目前工作進度。按一下可查看掃描、縮圖、AI 分析、語意索引及模型下載的個別進度，按 Esc 收起。完成後自動隱藏。
+- 標頭整合選單列、審查進度、背景工作進度與「篩選列」收合開關（顯示作用中篩選條件數徽章）；展開背景工作可查看掃描、縮圖、AI 分析、語意索引及模型下載的個別進度，按 Esc 收起，完成後自動隱藏。
+- 圖庫篩選列預設收合，點選標頭「篩選列」才展開；「進階篩選」以錨定浮動彈窗展開，不壓縮圖庫檢視高度。
 - 卡片上方顯示旗標、星等、色標和實際配對格式，下方顯示連拍與 AI 提示。小卡片會精簡資訊，例如「+1」代表另有一個配對檔案。滑鼠停留可查看完整說明。
 - 正方形與依照片比例排列的圖庫；正方形格點完整呈現照片，不裁切畫面。可調整縮圖大小，並只渲染可視範圍附近的卡片。
 - 搜尋檔名、相機與鏡頭；依檔名、拍攝時間或星等排序。
@@ -37,7 +42,7 @@ Cadris 是以鍵盤為中心的本機照片篩選工具，使用同一套 React�
 
 ### 單張、比較與連拍
 
-- 單張檢視會先完整呈現整張照片，並提供「1:1」原始像素檢查、滑桿／滾輪縮放、拖曳或方向鍵平移與 EXIF 資訊。缺少的拍攝時間、相機、鏡頭或曝光資料會顯示為 `—`。
+- 單張檢視完整保留無遮擋畫面，初次開啟呈現完整構圖；底部評等欄旁整合「1:1」原始像素檢查與縮放控制，「輔助」彈出選單整合曝光溢位（`J`）、對焦峰值（`P`）與底部底片帶（`F`），並支援滑桿／滾輪縮放、拖曳或方向鍵平移與 EXIF 資訊。缺少的拍攝時間、相機、鏡頭或曝光資料會顯示為 `—`。
 - 最多 8 張同步比較，可同步縮放、拖曳或方向鍵平移，以及切換中央或四角檢查區域。
 - 同一資料夾內，同主檔名的 RAW 與 JPEG／HEIC 等已算圖格式會合併為配對項目；配對操作會一起更新其旗標與星等。
 - 依拍攝時間將同一資料夾內至少 3 張相鄰照片歸為連拍組。預設間隔為 1.5 秒，可在設定中調整為 0.5–5 秒；可加入比較並手動指定最佳照片。
@@ -55,8 +60,8 @@ Cadris 是以鍵盤為中心的本機照片篩選工具，使用同一套 React�
 - 廣色域色彩管理（ICC / EXIF）：掃描時自動識別內嵌 ICC Profile（Display P3、Adobe RGB、ProPhoto RGB、Rec. 2020、sRGB）並於單張資訊顯示；生成 JPEG / PNG 縮圖與 RAW 內嵌預覽時完整保留原檔 ICC Profile，確保廣色域螢幕精準呈現色調。
 - 雙螢幕審片模式與審片統計報告：從「檢視」開啟獨立雙螢幕預覽視窗（自動定位至第二顯示器、即時同步選取照片／主題／旗標與 1:1 切換）。「交付」選單與命令面板提供「審片統計與交片報告」，按機身、鏡頭、焦段、光圈、ISO、色彩空間、拍攝日期與 AI 品質分佈產出圖表，並支援一鍵複製或匯出 Markdown／JSON 交片報告。
 - 後期軟體串接與交付：提供非破壞「複製精選檔至資料夾」（相同檔略過、不同檔自動加序號）、原地標準 `.xmp` Sidecar 安全合併（保留 Lightroom／Capture One 調色參數）、外部決定匯入（`.xmp`／Finder／JSON）、色彩標籤（`6`–`9`）與單張備註、Finder／外部修圖軟體直開（`⌘R`／`⌘E`）、純 Rust Canon `.CR3` 內嵌預覽加速，以及預設離線、僅手動點擊才查詢的手動版本更新檢查。
-- 頂端工具列將指令分為「圖庫」、「檢視」、「篩選」、「AI 工具」、「交付」與「外觀」。展開選單後用左右鍵換類別、上下鍵選指令、Enter 執行、Esc 收合。設定頁左側可切換區段，窄視窗改用頂端選單。點選區段標題旁的資訊按鈕可閱讀詳細說明。
-- 午夜藍、石墨、暖灰、深海、梅影、琥珀、銀墨與純黑八套主題，命令面板（`⌘K`／`Ctrl+K`），單張底部底片帶（`F`），即時 RGB 直方圖／過曝警示（`J`）／對焦峰值（`P`），以及可自訂、檢查衝突與還原預設值的快捷鍵。
+- 頂端工具列將指令分為「圖庫」、「檢視」、「篩選」、「AI 工具」（含「AI 最佳加入比較」）、「交付」與「外觀」。展開選單後用左右鍵換類別、上下鍵選指令、Enter 執行、Esc 收合。設定頁左側可切換區段，窄視窗改用頂端選單。點選區段標題旁的資訊按鈕可閱讀詳細說明。
+- 品牌識別採用 Cadris 09.1 純粹單線單色系統（Pure Single-Line Monochrome，支援光學線寬補償與 macOS 觀景窗角標／Windows 深色方形圖示），零色彩干擾攝影校色；介面提供午夜藍、石墨、暖灰、深海、梅影、琥珀、銀墨與純黑八套主題，命令面板（`⌘K`／`Ctrl+K`），單張底部底片帶（`F`），即時 RGB 直方圖／過曝警示（`J`）／對焦峰值（`P`），以及可自訂、檢查衝突與還原預設值的快捷鍵。
 
 ## 支援格式與平台差異
 
@@ -229,7 +234,7 @@ pnpm audit:dependencies
 
 > 選配實機測試環境變數：設定 `CADRIS_TEST_ONNX_MODELS_DIR=<模型目錄>` 可加測本機 CoreML／DirectML 3 模型端對端推論；設定 `CADRIS_TEST_LIVE_DOWNLOAD=1` 可加測真實 HTTPS 模型下載與 BLAKE3 驗證。
 
-[Quality 工作流程](.github/workflows/quality.yml) 設定於 push 與 pull request 執行前端、Rust、相依套件稽核，以及 Windows 原生建置、macOS WebKit Retina 1:1 像素檢查與臨時簽署 DMG 驗證；[Release 工作流程](.github/workflows/release.yml) 則於推送語意化版本標籤 `v*.*.*`（或手動觸發）時先通過全套品質與版本一致性關卡，再產出 macOS（`.dmg`、`.app.tar.gz`）與 Windows（`.msi`、NSIS `.exe`）安裝包、`SHA256SUMS.txt` 與草稿 GitHub Release（支援選配 Apple／Tauri 簽署與公證 secrets，未設定 Apple 憑證時，macOS 僅產出臨時簽署的測試包）。最新執行結果可查看 [GitHub Actions](https://github.com/AllenXiao1230/Cadris/actions)。
+[Quality 工作流程](.github/workflows/quality.yml) 設定於 `master` 分支 push 與 pull request 執行前端、Rust、相依套件稽核，以及 Windows 原生建置、macOS WebKit Retina 1:1 像素檢查與臨時簽署 DMG 驗證（並啟用同分支 `concurrency` 自動取消舊排隊執行，避免與標籤發行重複觸發）；[Release 工作流程](.github/workflows/release.yml) 則於推送語意化版本標籤 `v*.*.*`（或手動觸發）時先通過全套品質與版本一致性關卡，再產出 macOS（`.dmg`、`.app.tar.gz`）與 Windows（`.msi`、NSIS `.exe`）安裝包、`SHA256SUMS.txt` 與草稿 GitHub Release（支援選配 Apple／Tauri 簽署與公證 secrets，未設定 Apple 憑證時，macOS 僅產出臨時簽署的測試包）。最新執行結果可查看 [GitHub Actions](https://github.com/AllenXiao1230/Cadris/actions)。
 
 Playwright 流程使用模擬的 Tauri 回應，不能取代真實桌面環境的照片預覽、Finder 標籤與格式相容性測試。原生驗證應使用測試用照片副本，確認開啟、預覽、批次決定、重新開啟後保留資料，以及平台標籤同步。每個候選版依照[發行前實機驗收清單](docs/release-smoke-test.md)記錄 JPEG、HEIC、RAW 與封裝程式的結果。
 
@@ -284,15 +289,17 @@ src-tauri/
 │   ├── core/               核心模組（db、paths、scan、thumbnails/、image_budget、protocol、sync、watcher、ai、assistance、color、copy_picks、export、secondary、semantic、updater）
 │   └── tests.rs            Rust 單元與整合測試
 ├── capabilities/           Tauri 權限設定
-├── icons/                  macOS／Windows 桌面應用程式圖示
+├── icons/                  macOS（觀景窗角標）／Windows（深色方形）Concept 09.1 單色桌面圖示
 └── tauri.conf.json         視窗、安全與打包設定
 docs/
 ├── architecture.md         前後端分層、IPC 命令表與快取／資料流架構說明
 ├── task-log.md             專案任務完成紀錄
 ├── release-smoke-test.md   發行前實機驗收清單
 ├── performance-ui-review.md 選片效能與介面檢查紀錄
-└── assets/icon-concepts/   圖示設計草稿（不參與打包）
-public/                     靜態資源（應用程式標誌）
+└── assets/
+    ├── cadris-brand-banner.svg  Concept 09.1 單色橫式標語橫幅
+    └── icon-concepts/           早期圖示設計草稿（不參與打包）
+public/                     靜態資源（Concept 09.1 介面標誌 `cadris-logo.svg` 與光學補償 `favicon.svg`）
 e2e/                        Playwright 瀏覽器流程測試（Chromium 與 WebKit Retina）
 scripts/                    主題對比檢查與 macOS 封裝簽章驗證（check-theme-contrast.mjs、verify-macos-bundle.sh）
 .github/workflows/          CI 品質檢查（quality.yml）與雙平台自動發行管線（release.yml）

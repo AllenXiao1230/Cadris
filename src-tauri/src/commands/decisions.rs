@@ -234,8 +234,9 @@ pub(crate) fn save_photo_note_impl(
     relative_path: &str,
     note: &str,
 ) -> Result<(), String> {
+    const MAX_NOTE_CHARS: usize = 8_192;
     let _ = library_photo_path(root, relative_path)?;
-    let trimmed = note.trim();
+    let trimmed: String = note.trim().chars().take(MAX_NOTE_CHARS).collect();
     db.with_manifest(root, |connection, _| {
         connection
             .execute(

@@ -737,7 +737,7 @@ export function SettingsPage({
               )}
             </div>
           </div>
-          <p className="settings-note">目前版本：v{updateInfo?.currentVersion ?? "0.9.0"}</p>
+          <p className="settings-note">目前版本：v{updateInfo?.currentVersion ?? "0.10.0"}</p>
           {updateInfo && (
             <p className="settings-note" role="status">
               {updateInfo.message}

@@ -28,9 +28,13 @@ export function EmptyLibraryState({
   const clearKey = shortcutLabel(shortcuts.unreviewed);
   return (
     <section className="empty empty-guide" aria-labelledby="empty-guide-title">
-      <div className="empty-guide-mark" aria-hidden="true">
-        <Icon name="folder" />
-      </div>
+      {root ? (
+        <div className="empty-guide-mark" aria-hidden="true">
+          <Icon name="folder" />
+        </div>
+      ) : (
+        <img src="/cadris-logo.svg" alt="" aria-hidden="true" className="empty-guide-logo" />
+      )}
       <h1 id="empty-guide-title">{root ? "這個資料夾沒有可檢視的照片" : "從一個照片資料夾開始"}</h1>
       <p className="empty-lede">
         {root

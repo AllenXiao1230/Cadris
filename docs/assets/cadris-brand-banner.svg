@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 320" fill="none">
+  <title>Cadris — Find the frames worth keeping.</title>
+  <rect width="1200" height="320" rx="20" fill="#000000" />
+  <g transform="translate(323, 70)" stroke="#FFFFFF" stroke-width="8.4" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M 98 34 C 106 25, 117 20, 130 21 C 148 22, 161 36, 160 52 C 159 64, 149 71, 137 68 C 125 65, 113 51, 99 36 C 90 26, 80 21, 69 21 C 41 21, 20 50, 20 90 C 20 130, 41 159, 69 159 C 80 159, 90 154, 99 144 C 113 129, 125 115, 137 112 C 149 109, 159 116, 160 128 C 161 144, 148 158, 130 159 C 117 160, 106 155, 98 146" />
+    <path d="M 55 155 C 38 140, 35 110, 44 85 C 53 62, 75 51, 100 55" />
+    <path d="M 86 54 C 71 61, 65 76, 66 93 C 67 112, 80 125, 99 125" />
+  </g>
+  <text x="532" y="186" fill="#FFFFFF" font-family="'Inter', 'SF Pro Display', 'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="112" font-weight="600" letter-spacing="-3">cadris</text>
+  <text x="536" y="226" fill="#FFFFFF" fill-opacity="0.88" font-family="'Inter', 'SF Pro Text', 'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="24" font-weight="400" letter-spacing="0.2">Find the frames worth keeping.</text>
+</svg>

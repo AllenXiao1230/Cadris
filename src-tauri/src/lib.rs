@@ -70,12 +70,17 @@ pub fn run() {
         })
         .register_asynchronous_uri_scheme_protocol("cadris-photo", |context, request, responder| {
             let token = request.uri().path().trim_start_matches('/').to_string();
+            let origin = request
+                .headers()
+                .get(tauri::http::header::ORIGIN)
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_owned);
             let source = preview_source_for_token(
                 context.app_handle().state::<PreviewState>().inner(),
                 &token,
             );
             PROTOCOL_POOL.spawn(move || {
-                responder.respond(read_preview_response(source));
+                responder.respond(read_preview_response(source, origin.as_deref()));
             });
         })
         .invoke_handler(tauri::generate_handler![

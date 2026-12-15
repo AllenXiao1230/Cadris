@@ -83,6 +83,11 @@ pub fn copy_picks_impl(
 
     let paths = unique_library_paths(root, request.relative_paths)?;
     fs::create_dir_all(&destination).map_err(|error| format!("無法建立目的地資料夾：{error}"))?;
+    let dest_canonical =
+        fs::canonicalize(&destination).map_err(|error| format!("無法驗證目的地資料夾：{error}"))?;
+    if dest_canonical == root_canonical || dest_canonical.starts_with(&root_canonical) {
+        return Err("目的地資料夾不能位於來源圖庫之內，請另選資料夾".into());
+    }
 
     let total = paths.len();
     let root_display = root.to_string_lossy().into_owned();
@@ -98,12 +103,24 @@ pub fn copy_picks_impl(
             let source_meta = fs::metadata(&source)
                 .map_err(|error| format!("{relative_path}：無法讀取來源資訊（{error}）"))?;
             let mut target =
-                resolve_target_path(&destination, &relative_path, request.preserve_structure)?;
+                resolve_target_path(&dest_canonical, &relative_path, request.preserve_structure)?;
             if let Some(parent) = target.parent() {
                 fs::create_dir_all(parent)
                     .map_err(|error| format!("{relative_path}：無法建立子目錄（{error}）"))?;
+                let canonical_parent = fs::canonicalize(parent)
+                    .map_err(|error| format!("{relative_path}：無法驗證目標子目錄（{error}）"))?;
+                if !canonical_parent.starts_with(&dest_canonical) {
+                    return Err(format!("{relative_path}：拒絕複製至符號連結外部目錄"));
+                }
+                let file_name = target
+                    .file_name()
+                    .ok_or_else(|| format!("無效的檔案名稱：{relative_path}"))?;
+                target = canonical_parent.join(file_name);
             }
-            if target.exists() {
+            if let Ok(target_meta) = fs::symlink_metadata(&target) {
+                if target_meta.file_type().is_symlink() {
+                    return Err(format!("{relative_path}：拒絕覆寫符號連結目標"));
+                }
                 if same_file_identity(&source_meta, &target) {
                     skipped += 1;
                     return Ok(());
@@ -111,6 +128,9 @@ pub fn copy_picks_impl(
                 target = next_suffixed_path(&target).ok_or_else(|| {
                     format!("{relative_path}：目標資料夾存在過多同名檔案，已中止複製")
                 })?;
+                if fs::symlink_metadata(&target).is_ok() {
+                    return Err(format!("{relative_path}：目標檔案已存在或為符號連結"));
+                }
                 renamed += 1;
             }
             fs::copy(&source, &target)

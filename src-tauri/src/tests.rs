@@ -1198,7 +1198,7 @@ fn resolve_library_folder_accepts_directory_or_contained_photo() {
 fn protocol_404_response_sets_no_store_cache_control() {
     use crate::core::protocol::read_preview_response;
     use tauri::http;
-    let missing = read_preview_response(None);
+    let missing = read_preview_response(None, Some("tauri://localhost"));
     assert_eq!(missing.status(), http::StatusCode::NOT_FOUND);
     assert_eq!(
         missing
@@ -1212,7 +1212,22 @@ fn protocol_404_response_sets_no_store_cache_control() {
             .headers()
             .get(http::header::ACCESS_CONTROL_ALLOW_ORIGIN)
             .and_then(|v| v.to_str().ok()),
-        Some("*")
+        Some("tauri://localhost")
+    );
+    assert_eq!(
+        missing
+            .headers()
+            .get(http::header::X_CONTENT_TYPE_OPTIONS)
+            .and_then(|v| v.to_str().ok()),
+        Some("nosniff")
+    );
+
+    let untrusted = read_preview_response(None, Some("https://evil.example"));
+    assert_eq!(
+        untrusted
+            .headers()
+            .get(http::header::ACCESS_CONTROL_ALLOW_ORIGIN),
+        None
     );
 }
 
@@ -1849,6 +1864,61 @@ fn semver_update_comparison_and_url_validation() {
     assert!(
         validate_release_url("https://github.com/AllenXiao1230/Cadris/releases\n--evil").is_err()
     );
+    assert!(validate_release_url(
+        "https://github.com/AllenXiao1230/Cadris/../../attacker/repo/releases"
+    )
+    .is_err());
+    assert!(
+        validate_release_url("https://github.com/AllenXiao1230/Cadris/releases?a=1&calc.exe")
+            .is_err()
+    );
+    assert!(
+        validate_release_url("https://github.com/AllenXiao1230/Cadris/releases|whoami").is_err()
+    );
+    assert!(validate_release_url("https://github.com/AllenXiao1230/Cadris/releases#frag").is_err());
+}
+
+#[test]
+fn security_hardening_regression_checks() {
+    use crate::{
+        commands::tools::{export_report_file_impl, validate_external_editor},
+        core::{export::csv_cell, semantic::SemanticState},
+    };
+
+    // CSV formula neutralization must cover leading whitespace and newlines.
+    assert_eq!(csv_cell("=SUM(A1)"), "\"'=SUM(A1)\"");
+    assert_eq!(
+        csv_cell("  =HYPERLINK(\"x\")"),
+        "\"'  =HYPERLINK(\"\"x\"\")\""
+    );
+    assert_eq!(csv_cell("\n+cmd"), "\"'\n+cmd\"");
+    assert_eq!(csv_cell("\t@evil"), "\"'\t@evil\"");
+    assert_eq!(csv_cell("normal text"), "\"normal text\"");
+
+    // External editor path validation rejects relative paths and control characters.
+    assert!(validate_external_editor("relative/editor.exe").is_err());
+    assert!(validate_external_editor("/usr/bin/open\0evil").is_err());
+
+    // Report export rejects traversal and oversized payloads, succeeds cleanly for valid .md.
+    let dir = test_directory("security-report-export");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let traversal = dir.join("..").join("escape.md");
+    assert!(export_report_file_impl(&traversal.to_string_lossy(), "ok").is_err());
+    let bad_ext = dir.join("report.exe");
+    assert!(export_report_file_impl(&bad_ext.to_string_lossy(), "ok").is_err());
+    let valid = dir.join("report.md");
+    export_report_file_impl(&valid.to_string_lossy(), "# Cadris Report\n").unwrap();
+    assert_eq!(fs::read_to_string(&valid).unwrap(), "# Cadris Report\n");
+    fs::remove_dir_all(&dir).unwrap();
+
+    // Semantic model loader rejects missing/tampered models via BLAKE3 verification.
+    let model_dir = test_directory("security-semantic-integrity");
+    let _ = fs::remove_dir_all(&model_dir);
+    fs::create_dir_all(&model_dir).unwrap();
+    let state = SemanticState::new(model_dir.clone());
+    assert!(state.load_models().is_err());
+    fs::remove_dir_all(&model_dir).unwrap();
 }
 
 #[test]

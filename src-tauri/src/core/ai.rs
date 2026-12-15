@@ -330,8 +330,8 @@ impl AiState {
 
     fn is_installed(&self, spec: ModelSpec) -> bool {
         spec.files.iter().all(|file| {
-            fs::metadata(self.file_path(spec, file))
-                .map(|metadata| metadata.is_file() && metadata.len() == file.size_bytes)
+            fs::symlink_metadata(self.file_path(spec, file))
+                .map(|metadata| metadata.file_type().is_file() && metadata.len() == file.size_bytes)
                 .unwrap_or(false)
         })
     }
@@ -603,6 +603,12 @@ fn download_file_verified(
         .header("User-Agent", concat!("Cadris/", env!("CARGO_PKG_VERSION")))
         .call()
         .map_err(|error| format!("無法下載 {model_name}：{error}"))?;
+    if !response.status().is_success() {
+        return Err(format!(
+            "無法下載 {model_name}：伺服器回應狀態碼 {}",
+            response.status().as_u16()
+        ));
+    }
     let max_allowed_bytes = file.size_bytes.saturating_add(4096);
     let total_bytes = response
         .headers()
@@ -615,8 +621,12 @@ fn download_file_verified(
     }
 
     let mut reader = response.into_body().into_reader();
-    let mut output =
-        fs::File::create(temp).map_err(|error| format!("無法建立暫存模型檔：{error}"))?;
+    let _ = fs::remove_file(temp);
+    let mut output = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(temp)
+        .map_err(|error| format!("無法建立暫存模型檔：{error}"))?;
     let mut buffer = vec![0u8; 64 * 1024];
     let mut downloaded = 0_u64;
     let mut hasher = blake3::Hasher::new();

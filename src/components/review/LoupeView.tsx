@@ -391,7 +391,9 @@ export function LoupeView({
       <aside>
         <span className={`loupe-decision-pill ${current.decision}`}>{labels[current.decision]}</span>
         <h2>{current.name}</h2>
-        <p>{current.relativePath}</p>
+        {current.relativePath !== current.name && (
+          <p className="loupe-relative-path">{current.relativePath}</p>
+        )}
         <LoupeHistogram histogram={histogram} />
         {assistance?.faces && assistance.faces.length > 0 && onFocusFace && (
           <section className="face-focus-strip" aria-label="人臉對焦檢視">

@@ -135,10 +135,27 @@ fn read_preview_failure_paths(connection: &Connection) -> HashSet<String> {
 }
 
 pub fn open_manifest(root: &Path) -> Result<Connection, String> {
+    let canonical_root = fs::canonicalize(root).map_err(|_| "找不到目前圖庫資料夾".to_string())?;
     let state_dir = root.join(".cadris");
+    if let Ok(meta) = fs::symlink_metadata(&state_dir) {
+        if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+            return Err("拒絕使用符號連結或無效的 .cadris 目錄".into());
+        }
+    }
     fs::create_dir_all(&state_dir).map_err(|error| format!("無法建立 Cadris 圖庫資料：{error}"))?;
-    let connection = Connection::open(state_dir.join("manifest.sqlite"))
-        .map_err(|error| format!("無法開啟 Cadris 圖庫資料：{error}"))?;
+    let canonical_state =
+        fs::canonicalize(&state_dir).map_err(|_| "無法驗證 .cadris 目錄位置".to_string())?;
+    if !canonical_state.starts_with(&canonical_root) {
+        return Err("拒絕存取圖庫外部的 .cadris 目錄".into());
+    }
+    let db_path = canonical_state.join("manifest.sqlite");
+    if let Ok(meta) = fs::symlink_metadata(&db_path) {
+        if meta.file_type().is_symlink() {
+            return Err("拒絕開啟符號連結指向的 manifest.sqlite".into());
+        }
+    }
+    let connection =
+        Connection::open(db_path).map_err(|error| format!("無法開啟 Cadris 圖庫資料：{error}"))?;
     connection
         .execute_batch(
             "PRAGMA journal_mode = WAL;

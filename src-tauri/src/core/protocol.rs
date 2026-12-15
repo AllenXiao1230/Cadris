@@ -1,8 +1,9 @@
 use crate::{core::paths::worker_count, models::PreviewSource};
 use rayon::{ThreadPool, ThreadPoolBuilder};
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{hash_map::RandomState, BTreeMap, HashMap, HashSet},
     fs,
+    hash::{BuildHasher, Hasher},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicU64, Ordering},
@@ -19,7 +20,12 @@ static PREVIEW_NONCE: LazyLock<[u8; 16]> = LazyLock::new(|| {
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_nanos())
         .unwrap_or(0);
+    // RandomState draws OS CSPRNG entropy per instance; mix two instances with process context.
+    let entropy_a = RandomState::new().build_hasher().finish();
+    let entropy_b = RandomState::new().build_hasher().finish();
     let mut hasher = blake3::Hasher::new();
+    hasher.update(&entropy_a.to_le_bytes());
+    hasher.update(&entropy_b.to_le_bytes());
     hasher.update(&std::process::id().to_le_bytes());
     hasher.update(&nanos.to_le_bytes());
     let hash = hasher.finalize();
@@ -143,21 +149,40 @@ pub fn clear_preview_sources(state: &PreviewState) {
     }
 }
 
+pub fn allowed_preview_origin(origin: Option<&str>) -> Option<&'static str> {
+    match origin? {
+        "tauri://localhost" => Some("tauri://localhost"),
+        "http://tauri.localhost" => Some("http://tauri.localhost"),
+        "https://tauri.localhost" => Some("https://tauri.localhost"),
+        #[cfg(debug_assertions)]
+        "http://localhost:1420" => Some("http://localhost:1420"),
+        #[cfg(debug_assertions)]
+        "http://127.0.0.1:1420" => Some("http://127.0.0.1:1420"),
+        _ => None,
+    }
+}
+
 pub fn preview_response(
     status: http::StatusCode,
     mime: &'static str,
     body: Vec<u8>,
+    origin: Option<&str>,
 ) -> http::Response<Vec<u8>> {
     let cache_control = if status == http::StatusCode::OK {
         "private, max-age=300"
     } else {
         "no-store"
     };
-    http::Response::builder()
+    let mut builder = http::Response::builder()
         .status(status)
         .header(http::header::CONTENT_TYPE, mime)
         .header(http::header::CACHE_CONTROL, cache_control)
-        .header(http::header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+        .header(http::header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .header(http::header::VARY, "Origin");
+    if let Some(allowed) = allowed_preview_origin(origin) {
+        builder = builder.header(http::header::ACCESS_CONTROL_ALLOW_ORIGIN, allowed);
+    }
+    builder
         .body(body)
         .unwrap_or_else(|_| http::Response::new(Vec::new()))
 }
@@ -186,11 +211,15 @@ fn read_preview_bytes(
     Ok((bytes, permit))
 }
 
-pub fn read_preview_response(source: Option<PreviewSource>) -> http::Response<Vec<u8>> {
+pub fn read_preview_response(
+    source: Option<PreviewSource>,
+    origin: Option<&str>,
+) -> http::Response<Vec<u8>> {
     match source {
         Some(source) => match read_preview_bytes(&source.path) {
             Ok((bytes, permit)) => {
-                let mut response = preview_response(http::StatusCode::OK, source.mime, bytes);
+                let mut response =
+                    preview_response(http::StatusCode::OK, source.mime, bytes, origin);
                 // Keep the reservation until the response leaves the protocol handler.
                 response.extensions_mut().insert(Arc::new(permit));
                 response
@@ -199,17 +228,20 @@ pub fn read_preview_response(source: Option<PreviewSource>) -> http::Response<Ve
                 http::StatusCode::PAYLOAD_TOO_LARGE,
                 "text/plain; charset=utf-8",
                 "影像過大，無法載入預覽".as_bytes().to_vec(),
+                origin,
             ),
             Err(_) => preview_response(
                 http::StatusCode::NOT_FOUND,
                 "text/plain; charset=utf-8",
                 "影像已不存在".as_bytes().to_vec(),
+                origin,
             ),
         },
         None => preview_response(
             http::StatusCode::NOT_FOUND,
             "text/plain; charset=utf-8",
             "找不到受控預覽來源".as_bytes().to_vec(),
+            origin,
         ),
     }
 }

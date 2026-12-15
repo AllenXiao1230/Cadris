@@ -50,13 +50,13 @@ Cadris/
 │   └── components/
 │       ├── liquid-glass/              # WebGL2 液態玻璃引擎（源自 bilalgursen/liquid-glass：engine、dom-snapshot、GlassLayer、GlassLens）
 │       ├── common/                    # 共用元件（CachedPhotoImage、ErrorBoundary、Icon）
-│       ├── layout/                    # 殼層版面元件（AppHeader、LibraryToolbar、BottomDock、EmptyLibraryState、BackgroundActivity、ReviewCompleteBanner、CommandMenus、CommandPalette、ResumeSessionBanner、CopyPicksDialog、AnalyticsReportDialog）
-│       ├── gallery/                   # 虛擬化圖庫、進階篩選與 AI 批次預覽（GalleryView、AdvancedFilters、AiBatchApplyDialog）
-│       ├── review/                    # 單張、直方圖、底片帶、比較與雙螢幕視窗（LoupeView、LoupeHistogram、LoupeFilmstrip、CompareView、SecondaryLoupeApp）
+│       ├── layout/                    # 殼層版面元件（AppHeader 含審查進度與篩選列開關、可收合 LibraryToolbar、BottomDock 整合單張縮放與「輔助」選單、EmptyLibraryState、BackgroundActivity、ReviewCompleteBanner、CommandMenus、CommandPalette、ResumeSessionBanner、CopyPicksDialog、AnalyticsReportDialog）
+│       ├── gallery/                   # 虛擬化圖庫、錨定浮動進階篩選與 AI 批次預覽（GalleryView、AdvancedFilters、AiBatchApplyDialog）
+│       ├── review/                    # 無遮擋單張檢視、直方圖、底片帶、比較與雙螢幕視窗（LoupeView、LoupeHistogram、LoupeFilmstrip、CompareView、SecondaryLoupeApp）
 │       └── settings/                  # 設定頁面、分區導覽與說明框（SettingsPage、SettingsLayout、SettingsHelp）
 ├── src-tauri/                         # Rust + Tauri 2 桌面核心
 │   ├── capabilities/default.json      # 主視窗權限設定
-│   ├── icons/                         # macOS / Windows 桌面打包圖示
+│   ├── icons/                         # macOS（觀景窗角標）／Windows（深色方形）Concept 09.1 單色桌面圖示（含 <=32px 光學加粗）
 │   ├── tauri.conf.json                # 視窗、CSP 與打包設定
 │   └── src/
 │       ├── main.rs                    # 桌面執行檔入口
@@ -96,12 +96,16 @@ Cadris/
 │   ├── task-log.md                    # 專案任務完成紀錄
 │   ├── release-smoke-test.md          # 發行前實機驗收清單
 │   ├── performance-ui-review.md       # 選片效能與介面檢查紀錄
-│   └── assets/icon-concepts/          # 應用程式圖示設計草稿（不參與打包）
+│   └── assets/
+│       ├── cadris-brand-banner.svg    # Concept 09.1 單色橫式標語橫幅（GitHub README）
+│       └── icon-concepts/             # 早期應用程式圖示設計草稿（不參與打包）
 ├── e2e/cadris.spec.ts                 # Playwright 瀏覽器端對端流程測試（Chromium 與 WebKit Retina）
 ├── scripts/
 │   ├── check-theme-contrast.mjs       # WCAG 對比度與 CSS token 檢查腳本
 │   └── verify-macos-bundle.sh         # macOS App 封裝與掛載 DMG 簽章完整性驗證
-└── public/cadris-logo.svg             # 介面標誌
+└── public/
+    ├── cadris-logo.svg                # Concept 09.1 純白反白介面標誌（標頭、空白啟動頁、雙螢幕待機）
+    └── favicon.svg                    # Concept 09.1 光學加粗微圖示 Favicon（自動適應深淺色分頁）
 ```
 
 ## 前後端職責與資料流
@@ -115,7 +119,7 @@ Cadris 採「前端管理檢視與互動狀態、Rust 負責檔案系統與持�
 - **後端（Rust / Tauri 2）**
   - 所有檔案 I/O、SQLite 讀寫、影像解碼與分析都透過 `commands::run_blocking` 移交至背景執行緒，避免阻塞 UI 執行緒。
   - 透過 `core::paths::library_photo_path` 嚴格驗證相對路徑，防止路徑穿越（`..`）與指向圖庫外部的符號連結。
-  - 透過自訂非同步 URI 協定 `cadris-photo://`（Windows 為 `http://cadris-photo.localhost/`）串流本機影像，避免將大量二進位圖片轉成 Base64 `data:` URL。
+  - 透過自訂非同步 URI 協定 `cadris-photo://`（Windows 為 `http://cadris-photo.localhost/`）串流本機影像，並附帶 `Access-Control-Allow-Origin: *` 標頭，搭配前端 `CachedPhotoImage` 預設 `crossOrigin="anonymous"` 與 `diagnosticsRunner.ts`（Web Worker 失敗時自動降級主執行緒），確保單張直方圖、曝光溢位與對焦峰值於桌面 WebView 中可安全讀取畫布像素，且避免將大量二進位圖片轉成 Base64 `data:` URL。
 
 ## Tauri IPC 介面
 
@@ -219,5 +223,6 @@ Cadris 採「前端管理檢視與互動狀態、Rust 負責檔案系統與持�
 | 前端單元測試 | `pnpm test` | Vitest（Node 與 jsdom 環境）驗證 RAW 配對、連拍分組、多選、快取鍵、影像診斷、縮圖排程器與關鍵元件 |
 | 瀏覽器流程測試 | `pnpm test:e2e`（另於 macOS CI 以 `CADRIS_WEBKIT=1` 執行 WebKit 檢核） | Playwright 模擬 Tauri IPC 驗證鍵盤工作流、單張 1:1 縮放與 Retina 截圖像素清晰度、曝光／峰值疊層、AI 批次預覽、交付對話框與響應式版面 |
 | Rust 靜態與單元測試 | `cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test` | SQLite Schema v12（含色彩空間、AI 快取、語意向量與色標佇列）、路徑安全、快取修剪、Canon CR3／RAF／TIFF 預覽、macOS `ImageIO`、Windows WIC（含 EXIF 旋轉）、`quick-xml` XMP 合併、Copy Picks、CoreML ONNX 與 Finder 標籤同步 |
+| 品質檢查管線 | `.github/workflows/quality.yml` | 僅於 `master` push 與 pull request 觸發，啟用同分支 `concurrency` 自動取消舊執行，驗證前端、Rust、相依套件稽核、Windows 建置、macOS WebKit Retina 與臨時簽署 DMG |
 | 雙平台發行管線 | `.github/workflows/release.yml` | 標籤 `v*.*.*` 觸發版本一致性與全套品質關卡、原生建置 macOS（`.dmg`／`.app.tar.gz`）與 Windows（`.msi`／NSIS `.exe`）、產出 `SHA256SUMS.txt` 與草稿 GitHub Release |
 | 發行前實機驗收 | 見 [release-smoke-test.md](release-smoke-test.md) | 實體 macOS／Windows 封裝程式與真實 JPEG / HEIC / RAW 測試圖庫驗證 |

@@ -26,10 +26,188 @@ use crate::{
 };
 use std::{
     fs,
-    path::{Path, PathBuf},
+    io::Write,
+    path::{Component, Path, PathBuf},
     process::Command,
 };
 use tauri::{AppHandle, State};
+
+const MAX_REPORT_BYTES: usize = 16 * 1024 * 1024;
+
+#[cfg(target_os = "windows")]
+fn windows_display_path(path: &Path) -> PathBuf {
+    let raw = path.to_string_lossy();
+    if let Some(stripped) = raw.strip_prefix(r"\\?\UNC\") {
+        PathBuf::from(format!(r"\\{stripped}"))
+    } else if let Some(stripped) = raw.strip_prefix(r"\\?\") {
+        PathBuf::from(stripped)
+    } else {
+        path.to_path_buf()
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn windows_shell_open(target: &std::ffi::OsStr) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::{
+        core::{w, PCWSTR},
+        Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
+    };
+    let wide: Vec<u16> = target.encode_wide().chain(std::iter::once(0)).collect();
+    // ShellExecuteW bypasses cmd.exe entirely, preventing shell metacharacter injection (&, |, ^, %).
+    let result = unsafe {
+        ShellExecuteW(
+            None,
+            w!("open"),
+            PCWSTR::from_raw(wide.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if (result.0 as isize) <= 32 {
+        return Err(format!(
+            "系統無法開啟目標項目（ShellExecuteW 錯誤碼 {}）",
+            result.0 as isize
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+fn windows_reveal_in_explorer(path: &Path) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::{
+        core::PCWSTR,
+        Win32::{
+            Foundation::RPC_E_CHANGED_MODE,
+            System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED},
+            UI::Shell::{ILCreateFromPathW, ILFree, SHOpenFolderAndSelectItems},
+        },
+    };
+    let display = windows_display_path(path);
+    let wide: Vec<u16> = display
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    let should_uninit = hr.is_ok();
+    if hr.is_err() && hr != RPC_E_CHANGED_MODE {
+        return Err(format!("無法初始化檔案總管介面（0x{:08x}）", hr.0 as u32));
+    }
+    let result = (|| -> Result<(), String> {
+        let pidl = unsafe { ILCreateFromPathW(PCWSTR::from_raw(wide.as_ptr())) };
+        if pidl.is_null() {
+            return Err("無法定位檔案路徑".into());
+        }
+        let open_result = unsafe { SHOpenFolderAndSelectItems(pidl, None, 0) };
+        unsafe { ILFree(Some(pidl)) };
+        open_result.map_err(|error| format!("無法在檔案總管顯示檔案：{error}"))
+    })();
+    if should_uninit {
+        unsafe { CoUninitialize() };
+    }
+    result
+}
+
+pub(crate) fn validate_external_editor(editor_path: &str) -> Result<PathBuf, String> {
+    if editor_path.contains('\0') || editor_path.chars().any(char::is_control) {
+        return Err("外部編輯器路徑無效，請在設定中重新選擇".into());
+    }
+    let raw = Path::new(editor_path);
+    if !raw.is_absolute() {
+        return Err("外部編輯器必須為完整路徑，請在設定中重新選擇".into());
+    }
+    let canonical = fs::canonicalize(raw)
+        .map_err(|_| "找不到指定的外部編輯器，請在設定中重新選擇".to_string())?;
+    let meta = fs::metadata(&canonical)
+        .map_err(|_| "找不到指定的外部編輯器，請在設定中重新選擇".to_string())?;
+    #[cfg(target_os = "macos")]
+    {
+        let is_app_bundle = meta.is_dir()
+            && canonical
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("app"));
+        if !meta.is_file() && !is_app_bundle {
+            return Err("指定的外部編輯器不是可執行檔或 .app 應用程式".into());
+        }
+        Ok(canonical)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        if !meta.is_file() {
+            return Err("指定的外部編輯器必須為可執行檔案".into());
+        }
+        #[cfg(target_os = "windows")]
+        {
+            Ok(windows_display_path(&canonical))
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            Ok(canonical)
+        }
+    }
+}
+
+pub(crate) fn export_report_file_impl(destination: &str, content: &str) -> Result<(), String> {
+    let trimmed = destination.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        return Err("無效的報告檔案路徑".into());
+    }
+    if content.len() > MAX_REPORT_BYTES {
+        return Err("報告內容超出上限（16 MB），無法匯出".into());
+    }
+    let dest = PathBuf::from(trimmed);
+    if dest
+        .components()
+        .any(|component| matches!(component, Component::ParentDir))
+    {
+        return Err("報告檔案路徑不得包含上層目錄跳脫".into());
+    }
+    let ext = dest
+        .extension()
+        .and_then(|value| value.to_str())
+        .map(|value| value.to_ascii_lowercase());
+    if !matches!(ext.as_deref(), Some("md" | "json" | "txt")) {
+        return Err("報告檔案僅支援 .md、.json 或 .txt 格式".into());
+    }
+    if let Ok(meta) = fs::symlink_metadata(&dest) {
+        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+            return Err("拒絕覆寫符號連結或非一般檔案".into());
+        }
+    }
+    if let Some(parent) = dest.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent).map_err(|error| format!("無法建立報告資料夾：{error}"))?;
+        }
+    }
+    let file_name = dest
+        .file_name()
+        .and_then(|value| value.to_str())
+        .ok_or_else(|| "無效的報告檔案名稱".to_string())?;
+    let temp = dest.with_file_name(format!(".{file_name}.{}.tmp", std::process::id()));
+    let _ = fs::remove_file(&temp);
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp)
+        .map_err(|error| format!("無法建立暫存報告檔：{error}"))?;
+    if let Err(error) = file
+        .write_all(content.as_bytes())
+        .and_then(|_| file.flush())
+    {
+        drop(file);
+        let _ = fs::remove_file(&temp);
+        return Err(format!("無法寫入審片報告：{error}"));
+    }
+    drop(file);
+    fs::rename(&temp, &dest).map_err(|error| {
+        let _ = fs::remove_file(&temp);
+        format!("無法儲存審片報告：{error}")
+    })
+}
 
 #[tauri::command]
 pub async fn export_decisions(
@@ -113,13 +291,7 @@ pub async fn reveal_in_file_manager(root: String, relative_path: String) -> Resu
         }
         #[cfg(target_os = "windows")]
         {
-            let mut arg = std::ffi::OsString::from("/select,");
-            arg.push(&path);
-            Command::new("explorer")
-                .arg(arg)
-                .status()
-                .map_err(|error| format!("無法在檔案總管顯示檔案：{error}"))?;
-            Ok(())
+            windows_reveal_in_explorer(&path)
         }
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         {
@@ -142,15 +314,14 @@ pub async fn open_in_external_editor(
 ) -> Result<(), String> {
     run_blocking(move || {
         let path = library_photo_path(Path::new(&root), &relative_path)?;
-        let editor = editor_path
+        let editor = match editor_path
             .as_deref()
             .map(str::trim)
-            .filter(|value| !value.is_empty());
-        if let Some(app_path) = editor {
-            if !Path::new(app_path).exists() {
-                return Err("找不到指定的外部編輯器，請在設定中重新選擇".into());
-            }
-        }
+            .filter(|value| !value.is_empty())
+        {
+            Some(raw) => Some(validate_external_editor(raw)?),
+            None => None,
+        };
         #[cfg(target_os = "macos")]
         {
             let mut cmd = Command::new("/usr/bin/open");
@@ -164,27 +335,30 @@ pub async fn open_in_external_editor(
         }
         #[cfg(target_os = "windows")]
         {
+            let display_photo = windows_display_path(&path);
             if let Some(app_path) = editor {
                 Command::new(app_path)
-                    .arg(&path)
+                    .arg(&display_photo)
                     .spawn()
                     .map_err(|error| format!("無法以外部編輯器開啟照片：{error}"))?;
+                Ok(())
             } else {
-                Command::new("cmd")
-                    .args(["/C", "start", ""])
-                    .arg(&path)
-                    .spawn()
-                    .map_err(|error| format!("無法以系統預設程式開啟照片：{error}"))?;
+                windows_shell_open(display_photo.as_os_str())
+                    .map_err(|error| format!("無法以系統預設程式開啟照片：{error}"))
             }
-            Ok(())
         }
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         {
-            let program = editor.unwrap_or("xdg-open");
-            Command::new(program)
-                .arg(&path)
-                .spawn()
-                .map_err(|error| format!("無法以外部編輯器開啟照片：{error}"))?;
+            match editor {
+                Some(program) => Command::new(program)
+                    .arg(&path)
+                    .spawn()
+                    .map_err(|error| format!("無法以外部編輯器開啟照片：{error}"))?,
+                None => Command::new("xdg-open")
+                    .arg(&path)
+                    .spawn()
+                    .map_err(|error| format!("無法以外部編輯器開啟照片：{error}"))?,
+            };
             Ok(())
         }
     })
@@ -317,10 +491,27 @@ pub async fn clear_thumbnail_cache(
     let db = db.inner().clone();
     run_blocking(move || {
         let root_path = PathBuf::from(root);
+        let state_dir = root_path.join(".cadris");
         let cache = cache_directory(&root_path);
         clear_preview_sources(&preview_state);
-        if cache.exists() {
-            fs::remove_dir_all(&cache).map_err(|error| format!("無法清除衍生預覽快取：{error}"))?;
+        if let Ok(state_meta) = fs::symlink_metadata(&state_dir) {
+            if state_meta.file_type().is_symlink() {
+                return Err("拒絕清除符號連結指向的快取目錄".into());
+            }
+        }
+        if let Ok(cache_meta) = fs::symlink_metadata(&cache) {
+            if cache_meta.file_type().is_symlink() {
+                return Err("拒絕清除符號連結指向的快取目錄".into());
+            }
+            let canonical_root =
+                fs::canonicalize(&root_path).map_err(|_| "找不到目前圖庫資料夾".to_string())?;
+            let canonical_cache =
+                fs::canonicalize(&cache).map_err(|_| "無法驗證快取資料夾位置".to_string())?;
+            if !canonical_cache.starts_with(&canonical_root) {
+                return Err("拒絕清除圖庫外部的快取目錄".into());
+            }
+            fs::remove_dir_all(&canonical_cache)
+                .map_err(|error| format!("無法清除衍生預覽快取：{error}"))?;
         }
         let (bytes, files, available_bytes) = scan_cache_directory(&root_path);
         db.with_manifest(&root_path, |connection, _| {
@@ -332,24 +523,7 @@ pub async fn clear_thumbnail_cache(
 
 #[tauri::command]
 pub async fn export_report_file(destination: String, content: String) -> Result<(), String> {
-    run_blocking(move || {
-        let dest = PathBuf::from(destination.trim());
-        let ext = dest
-            .extension()
-            .and_then(|value| value.to_str())
-            .map(|value| value.to_ascii_lowercase());
-        if !matches!(ext.as_deref(), Some("md" | "json" | "txt")) {
-            return Err("報告檔案僅支援 .md、.json 或 .txt 格式".into());
-        }
-        if let Some(parent) = dest.parent() {
-            if !parent.as_os_str().is_empty() {
-                fs::create_dir_all(parent)
-                    .map_err(|error| format!("無法建立報告資料夾：{error}"))?;
-            }
-        }
-        fs::write(&dest, content.as_bytes()).map_err(|error| format!("無法寫入審片報告：{error}"))
-    })
-    .await
+    run_blocking(move || export_report_file_impl(&destination, &content)).await
 }
 
 #[tauri::command]
@@ -371,12 +545,8 @@ pub async fn open_release_url(url: String) -> Result<(), String> {
         }
         #[cfg(target_os = "windows")]
         {
-            Command::new("cmd")
-                .args(["/C", "start", ""])
-                .arg(&safe_url)
-                .spawn()
-                .map_err(|error| format!("無法開啟發行頁面：{error}"))?;
-            Ok(())
+            windows_shell_open(std::ffi::OsStr::new(&safe_url))
+                .map_err(|error| format!("無法開啟發行頁面：{error}"))
         }
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         {

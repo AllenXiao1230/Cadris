@@ -13,9 +13,42 @@ use rusqlite::{params, Connection};
 use std::{
     collections::BTreeMap,
     fs,
-    io::Cursor,
+    io::{Cursor, Read, Write},
     path::{Path, PathBuf},
 };
+
+const MAX_XMP_READ_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_JSON_IMPORT_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_NOTE_CHARS: usize = 8_192;
+
+fn read_bounded_regular_file(path: &Path, max_bytes: u64) -> Result<String, String> {
+    let meta = fs::symlink_metadata(path).map_err(|error| format!("無法讀取檔案資訊：{error}"))?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return Err("拒絕讀取符號連結或非一般檔案".into());
+    }
+    if meta.len() > max_bytes {
+        return Err("檔案過大，超出安全讀取上限".into());
+    }
+    let file = fs::File::open(path).map_err(|error| format!("無法開啟檔案：{error}"))?;
+    let mut buffer = String::new();
+    let mut limited = file.take(max_bytes.saturating_add(1));
+    limited
+        .read_to_string(&mut buffer)
+        .map_err(|error| format!("無法讀取檔案內容：{error}"))?;
+    if buffer.len() as u64 > max_bytes {
+        return Err("檔案過大，超出安全讀取上限".into());
+    }
+    Ok(buffer)
+}
+
+fn verify_safe_target_file(path: &Path) -> Result<(), String> {
+    if let Ok(meta) = fs::symlink_metadata(path) {
+        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+            return Err("拒絕覆寫符號連結或非一般檔案".into());
+        }
+    }
+    Ok(())
+}
 
 pub struct ExportRow {
     pub relative_path: String,
@@ -38,11 +71,12 @@ fn decision_priority(decision: &str) -> u8 {
     }
 }
 
-fn csv_cell(value: &str) -> String {
-    let neutralized = if value
-        .chars()
-        .next()
-        .is_some_and(|first| matches!(first, '=' | '+' | '-' | '@' | '\t' | '\r'))
+pub(crate) fn csv_cell(value: &str) -> String {
+    let first_raw = value.chars().next();
+    let first_trimmed = value.trim_start().chars().next();
+    let is_formula_trigger = |ch: char| matches!(ch, '=' | '+' | '-' | '@' | '\t' | '\r' | '\n');
+    let neutralized = if first_raw.is_some_and(is_formula_trigger)
+        || first_trimmed.is_some_and(is_formula_trigger)
     {
         format!("'{value}")
     } else {
@@ -587,6 +621,7 @@ pub fn write_export_rows(rows: Vec<ExportRow>, request: ExportRequest) -> Result
     let destination = PathBuf::from(request.destination);
     match request.format.as_str() {
         "csv" => {
+            verify_safe_target_file(&destination)?;
             let mut content = String::from(
                 "relative_path,name,extension,camera,lens,captured_at,decision,rating,color_label,note\n",
             );
@@ -614,6 +649,7 @@ pub fn write_export_rows(rows: Vec<ExportRow>, request: ExportRequest) -> Result
             fs::write(&destination, content).map_err(|error| format!("無法寫入 CSV：{error}"))?;
         }
         "json" => {
+            verify_safe_target_file(&destination)?;
             let data = rows
                 .into_iter()
                 .map(|row| {
@@ -690,6 +726,7 @@ pub fn sync_inplace_xmp_sidecars(
     rows: Vec<ExportRow>,
     include_cleared: bool,
 ) -> Result<XmpSyncResult, String> {
+    let canonical_root = fs::canonicalize(root).map_err(|_| "找不到目前圖庫資料夾".to_string())?;
     let mut sidecars = BTreeMap::<PathBuf, (String, u8, String, String)>::new();
     let mut skipped = 0_usize;
 
@@ -727,16 +764,47 @@ pub fn sync_inplace_xmp_sidecars(
     let mut failed = Vec::new();
     for (sidecar, (decision, rating, color_label, note)) in sidecars {
         let write_attempt: Result<(), String> = (|| {
-            let existing = if sidecar.is_file() {
-                fs::read_to_string(&sidecar).ok()
-            } else {
-                None
+            let parent = sidecar
+                .parent()
+                .ok_or_else(|| "無效的 XMP 路徑".to_string())?;
+            let canonical_parent =
+                fs::canonicalize(parent).map_err(|_| "找不到 XMP 所在目錄".to_string())?;
+            if !canonical_parent.starts_with(&canonical_root) {
+                return Err("拒絕寫入圖庫目錄之外的 XMP 檔案".into());
+            }
+            let file_name = sidecar
+                .file_name()
+                .ok_or_else(|| "無效的 XMP 檔案名稱".to_string())?;
+            let safe_sidecar = canonical_parent.join(file_name);
+            let existing = match fs::symlink_metadata(&safe_sidecar) {
+                Ok(meta) => {
+                    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                        return Err("拒絕覆寫符號連結或非一般檔案".into());
+                    }
+                    read_bounded_regular_file(&safe_sidecar, MAX_XMP_READ_BYTES).ok()
+                }
+                Err(_) => None,
             };
             let merged =
                 merge_xmp_content(existing.as_deref(), &decision, rating, &color_label, &note);
-            let temp = sidecar.with_extension("xmp.tmp");
-            fs::write(&temp, merged).map_err(|error| format!("寫入暫存 XMP 失敗：{error}"))?;
-            fs::rename(&temp, &sidecar).map_err(|error| {
+            let temp = canonical_parent.join(format!(
+                ".{}.{}.tmp",
+                file_name.to_string_lossy(),
+                std::process::id()
+            ));
+            let _ = fs::remove_file(&temp);
+            let mut file = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&temp)
+                .map_err(|error| format!("建立暫存 XMP 失敗：{error}"))?;
+            if let Err(error) = file.write_all(merged.as_bytes()).and_then(|_| file.flush()) {
+                drop(file);
+                let _ = fs::remove_file(&temp);
+                return Err(format!("寫入暫存 XMP 失敗：{error}"));
+            }
+            drop(file);
+            fs::rename(&temp, &safe_sidecar).map_err(|error| {
                 let _ = fs::remove_file(&temp);
                 format!("更新 XMP 失敗：{error}")
             })?;
@@ -782,7 +850,7 @@ pub fn import_external_decisions_impl(
                     continue;
                 };
                 let sidecar = photo_path.with_extension("xmp");
-                let Ok(content) = fs::read_to_string(&sidecar) else {
+                let Ok(content) = read_bounded_regular_file(&sidecar, MAX_XMP_READ_BYTES) else {
                     continue;
                 };
                 let (decision, rating, color_label, note) = parse_xmp_metadata(&content);
@@ -790,12 +858,15 @@ pub fn import_external_decisions_impl(
                 {
                     continue;
                 }
+                let bounded_note = note
+                    .map(|value| value.chars().take(MAX_NOTE_CHARS).collect())
+                    .unwrap_or(row.note);
                 updates.push((
                     row.relative_path,
                     decision.unwrap_or(row.decision),
                     rating.unwrap_or(row.rating),
                     color_label.unwrap_or(row.color_label),
-                    note.unwrap_or(row.note),
+                    bounded_note,
                 ));
             }
         }
@@ -839,8 +910,8 @@ pub fn import_external_decisions_impl(
         }
         "json" => {
             let path = json_path.ok_or_else(|| "請選擇要匯入的 Cadris JSON 檔案".to_string())?;
-            let raw =
-                fs::read_to_string(path).map_err(|error| format!("無法讀取 JSON 檔案：{error}"))?;
+            let raw = read_bounded_regular_file(path, MAX_JSON_IMPORT_BYTES)
+                .map_err(|error| format!("無法讀取 JSON 檔案：{error}"))?;
             let parsed: serde_json::Value =
                 serde_json::from_str(&raw).map_err(|error| format!("JSON 格式無效：{error}"))?;
             let entries = parsed
@@ -884,11 +955,13 @@ pub fn import_external_decisions_impl(
                     .filter(|v| matches!(*v, "none" | "red" | "yellow" | "blue" | "purple"))
                     .unwrap_or(&existing.color_label)
                     .to_string();
-                let note = entry
+                let note: String = entry
                     .get("note")
                     .and_then(|v| v.as_str())
                     .unwrap_or(&existing.note)
-                    .to_string();
+                    .chars()
+                    .take(MAX_NOTE_CHARS)
+                    .collect();
                 updates.push((rel.to_string(), decision, rating, color_label, note));
             }
         }

@@ -143,7 +143,7 @@ export function CompareView({
             </div>
             <footer>
               <span>{photo.extension} · {ratingLabel(photo.rating)}</span>
-              <span>{labels[photo.decision]}</span>
+              <span className={`compare-decision ${photo.decision}`}>{labels[photo.decision]}</span>
             </footer>
           </article>
         ))}

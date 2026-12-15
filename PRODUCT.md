@@ -32,17 +32,24 @@ Users open a photo folder, inspect a grid or a single image, and use Z, X, U, 0�
 
 ## Brand Commitments
 
-- Name: Cadris.
+- Name: Cadris (`cadris` in lowercase geometric sans-serif wordmark).
+- Tagline: `Find the frames worth keeping.`
+- Brand Identity Standard: **Concept 09.1 Pure Single-Line Monochrome (`Monochrome V1.0`)**.
+  - Core mark: single unbroken uniform-width monoline `C` with round caps/joins (`public/cadris-logo.svg`, `public/favicon.svg`, `docs/assets/cadris-brand-banner.svg`, `src-tauri/icons/`).
+  - Official monochrome tone matrix: Pure Black Positive (`#000000` on `#FFFFFF`), Pure White Reversed (`#FFFFFF` on `#000000` for dark UI/menu bar/watermarks), Midnight Navy (`#0D1B2A` on `#F8FAFC`), Cool Silver (`#94A3B8` on `#1E293B`).
+  - Lockup geometry: `0.35H` icon-to-wordmark gap, minimum `1x` safe clear space around the lockup, horizontal lockup minimum `100px` / `25mm` (switch to Standalone Icon below this), standalone icon minimum `16px` / `6mm`.
+  - Platform icons & optical stroke compensation: macOS `>= 64px` uses Viewfinder Corner Badge (single-line `C` + 4 corner brackets on `#000000` squircle); Windows uses Midnight Navy `#0D1B2A` square with `#FFFFFF` Standalone `C` (no outer brackets); `<= 32px` (including `32x32.png`, `Square30x30Logo.png`, `16–32px` ICO frames, and `favicon.svg`) removes outer brackets and optically thickens the monoline stroke for non-Retina pixel clarity.
+  - Strict monochrome don'ts: never use double lines/parallel rails, outer decorative frames/rings, stretching/rotation/re-spacing, low-contrast pairings, drop shadows, outer glow, gradient fills, or bevel/emboss effects on the brand mark.
 - Voice: calm, direct, photographer-oriented, and reassuring about library safety.
 - Product behavior remains keyboard-first; visual redesign must not reduce image-review focus.
 
 ## Evidence on Hand
 
+- Brand identity assets: `public/cadris-logo.svg`, `public/favicon.svg`, `docs/assets/cadris-brand-banner.svg`, `src-tauri/icons/` (derived from *Cadris 09.1 單色品牌標誌排列與使用規範手冊 / Monochrome V1.0*).
 - Current UI: `src/App.tsx`, `src/styles/App.css`, `src/components/`.
 - Desktop configuration: `src-tauri/tauri.conf.json`.
 - Architecture and IPC reference: `docs/architecture.md`.
 - Product behavior and keyboard reference: `README.md`.
-- No user-supplied visual assets or externally verified brand imagery are available.
 
 ## Product Principles
 

@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 180 180" fill="none">
+  <title>Cadris</title>
+  <style>
+    .mark { stroke: #000000; }
+    @media (prefers-color-scheme: dark) {
+      .mark { stroke: #FFFFFF; }
+    }
+  </style>
+  <g class="mark" stroke-width="12.5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M 98 34 C 106 25, 117 20, 130 21 C 148 22, 161 36, 160 52 C 159 64, 149 71, 137 68 C 125 65, 113 51, 99 36 C 90 26, 80 21, 69 21 C 41 21, 20 50, 20 90 C 20 130, 41 159, 69 159 C 80 159, 90 154, 99 144 C 113 129, 125 115, 137 112 C 149 109, 159 116, 160 128 C 161 144, 148 158, 130 159 C 117 160, 106 155, 98 146" />
+    <path d="M 55 155 C 38 140, 35 110, 44 85 C 53 62, 75 51, 100 55" />
+    <path d="M 86 54 C 71 61, 65 76, 66 93 C 67 112, 80 125, 99 125" />
+  </g>
+</svg>

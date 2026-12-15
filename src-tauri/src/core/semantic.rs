@@ -383,10 +383,18 @@ impl SemanticState {
 
     fn is_installed(&self, spec: SemanticSpec) -> bool {
         let path = self.model_path(spec);
-        let Ok(metadata) = fs::metadata(&path) else {
+        let Ok(metadata) = fs::symlink_metadata(&path) else {
             return false;
         };
-        metadata.is_file() && metadata.len() == spec.size_bytes
+        metadata.file_type().is_file() && metadata.len() == spec.size_bytes
+    }
+
+    fn verify_installed(&self, spec: SemanticSpec) -> bool {
+        let path = self.model_path(spec);
+        self.is_installed(spec)
+            && file_blake3_hex(&path)
+                .map(|hash| hash.eq_ignore_ascii_case(spec.blake3_hex))
+                .unwrap_or(false)
     }
 
     pub fn status(&self) -> SemanticModelStatus {
@@ -457,24 +465,58 @@ impl SemanticState {
                 .header("User-Agent", concat!("Cadris/", env!("CARGO_PKG_VERSION")))
                 .call()
                 .map_err(|error| format!("下載 {} 失敗：{error}", spec.name))?;
+            if !response.status().is_success() {
+                return Err(format!(
+                    "下載 {} 失敗：伺服器回應狀態碼 {}",
+                    spec.name,
+                    response.status().as_u16()
+                ));
+            }
+            let max_allowed_bytes = spec.size_bytes.saturating_add(4096);
+            if let Some(content_length) = response
+                .headers()
+                .get("content-length")
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.parse::<u64>().ok())
+            {
+                if content_length > max_allowed_bytes {
+                    return Err(format!("{} 檔案大小異常，已中止下載", spec.name));
+                }
+            }
             let mut reader = response.body_mut().as_reader();
-            let mut file =
-                fs::File::create(&tmp).map_err(|error| format!("無法建立暫存檔：{error}"))?;
+            let mut file = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&tmp)
+                .map_err(|error| format!("無法建立暫存檔：{error}"))?;
             let mut hasher = blake3::Hasher::new();
             let mut buf = [0u8; 64 * 1024];
             let mut downloaded = 0_u64;
             let mut last_emit = Instant::now();
             loop {
-                let read = reader
-                    .read(&mut buf)
-                    .map_err(|error| format!("讀取 {} 失敗：{error}", spec.name))?;
+                let read = match reader.read(&mut buf) {
+                    Ok(read) => read,
+                    Err(error) => {
+                        drop(file);
+                        let _ = fs::remove_file(&tmp);
+                        return Err(format!("讀取 {} 失敗：{error}", spec.name));
+                    }
+                };
                 if read == 0 {
                     break;
                 }
-                file.write_all(&buf[..read])
-                    .map_err(|error| format!("寫入 {} 失敗：{error}", spec.name))?;
+                downloaded = downloaded.saturating_add(read as u64);
+                if downloaded > max_allowed_bytes {
+                    drop(file);
+                    let _ = fs::remove_file(&tmp);
+                    return Err(format!("下載的 {} 超出預期大小，已中止", spec.name));
+                }
+                if let Err(error) = file.write_all(&buf[..read]) {
+                    drop(file);
+                    let _ = fs::remove_file(&tmp);
+                    return Err(format!("寫入 {} 失敗：{error}", spec.name));
+                }
                 hasher.update(&buf[..read]);
-                downloaded += read as u64;
                 if last_emit.elapsed().as_millis() >= 120 {
                     last_emit = Instant::now();
                     let _ = app.emit(
@@ -547,8 +589,13 @@ impl SemanticState {
         if let Some(existing) = guard.as_ref() {
             return Ok(existing.clone());
         }
-        if !SEMANTIC_SPECS.iter().all(|spec| self.is_installed(*spec)) {
-            return Err("尚未下載離線語意搜尋模型，請至「設定 → 離線語意搜尋」下載".into());
+        if !SEMANTIC_SPECS
+            .iter()
+            .all(|spec| self.verify_installed(*spec))
+        {
+            return Err(
+                "尚未下載或語意搜尋模型完整性驗證失敗，請至「設定 → 離線語意搜尋」重新下載".into(),
+            );
         }
         let env = ensure_ort_env()?;
         let threads = std::thread::available_parallelism()

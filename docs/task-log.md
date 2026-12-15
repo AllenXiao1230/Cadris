@@ -6,6 +6,24 @@
 
 ## 2026-12-16
 
+### 任務 29　全介面視覺精修與安全審計修補（v0.10.0）
+
+- **全介面視覺精修**：修復彈窗開啟時提示氣泡遮擋底部按鈕的問題；導入 `--surface-elevated` 消除命令面板與彈窗文字穿透；補齊審片統計關閉按鈕與彈窗內開關樣式；收斂午夜藍預設光暈為中性冷藍、統一底片帶「保留」綠色徽章與底部縮放玻璃膠囊；優化單張資訊欄去重與排版節奏、3 張並排比較滿高並列與 390px 行動版篩選列配置。
+- **全程式安全審計與修補**：
+  - Windows 移除 `cmd /C start` 與 `explorer /select,` 參數串接，改採原生 Win32 `ShellExecuteW` 與 `SHOpenFolderAndSelectItems`，根除檔名／URL 命令注入與逗號參數注入，並嚴格驗證外部編輯器路徑。
+  - 收緊 `validate_release_url`（阻擋 `..` 路徑跳脫、查詢／片段與 shell 特殊字元）並限制更新檢查重導次數與回應大小上限（512 KB）。
+  - 補齊語意模型載入前 BLAKE3 完整性驗證、下載串流位元組上限與 `create_new` 獨佔暫存檔建立，與 AI 模型安全防線對齊。
+  - 修補 `sync_inplace_xmp_sidecars`、`copy_picks_impl`、`open_manifest`、`clear_thumbnail_cache` 與 `export_report_file` 的符號連結逃逸／任意檔案覆寫與無界讀寫風險，並補強 CSV 公式注入防禦（涵蓋前導空白與換行）與備註長度上限。
+  - 自訂預覽協定 `cadris-photo://` 由萬用 `Access-Control-Allow-Origin: *` 收斂為僅回傳白名單 Tauri 來源並補上 `X-Content-Type-Options: nosniff` 與系統 CSPRNG 隨機 nonce。
+- **發行流程**：更新 `.github/workflows/release.yml`，推送 `v*.*.*` 標籤後於品質與雙平台建置通過時直接公開發布 GitHub Release（不存為草稿），並升級版本至 `0.10.0`。
+
+### 任務 28　導入 Concept 09.1 單色品牌標誌系統與更新全專案文檔
+
+- 依《Cadris 09.1 單色品牌標誌排列與使用規範手冊（Monochrome V1.0）》重建純單線單色標誌：更新 `public/cadris-logo.svg`（深色介面純白反白獨立標誌）、新增 `public/favicon.svg`（光學加粗微圖示並透過 `prefers-color-scheme` 適應深淺色分頁，於 `index.html` 載入）與 `docs/assets/cadris-brand-banner.svg`（橫式標語組合，`0.35H` 間距與 `1x` 安全留白）。
+- 依平台規範與光學線寬補償重製 `src-tauri/icons/` 全套桌面圖示：macOS 64–512 px 與 `icon.icns` 採純黑圓角＋純白觀景窗角標徽章；Windows 方磚與多解析度 `icon.ico`（16–256 px）採午夜深藍 `#0D1B2A` 底＋純白獨立 C 標誌；32 px 以下（`32x32.png`、`Square30x30Logo.png`、`icon.ico` 16–32 px 幀）移除外圍角標並適度加粗筆畫。
+- 更新啟動空白頁（`EmptyLibraryState.tsx`）於未開啟圖庫時呈現純白反白單線標誌（零外框、零陰影），並同步補齊 `.github/workflows/quality.yml`（限 `master` 觸發與 `concurrency` 防排隊）紀錄。
+- 全面同步更新 `README.md`、`PRODUCT.md`、`docs/architecture.md`、`docs/release-smoke-test.md`、`docs/performance-ui-review.md` 與 `docs/task-log.md`。
+
 ### 任務 27　精簡篩選介面與整合單張控制列（v0.9.0）
 
 - 已審進度條移至頂端選單列，圖庫篩選與搜尋列預設收合於單一「篩選列」按鈕（含作用中條件數徽章），點擊才展開。

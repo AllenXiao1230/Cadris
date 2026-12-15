@@ -43,12 +43,19 @@ pub(crate) fn is_newer_version(current: &str, latest: &str) -> bool {
     }
 }
 
+const MAX_UPDATE_RESPONSE_BYTES: u64 = 512 * 1024;
+
 pub fn validate_release_url(url: &str) -> Result<&str, String> {
     let trimmed = url.trim();
-    if !trimmed.starts_with(ALLOWED_RELEASE_URL_PREFIX)
-        || trimmed
+    let Some(rest) = trimmed.strip_prefix(ALLOWED_RELEASE_URL_PREFIX) else {
+        return Err("僅允許開啟官方 Cadris GitHub 發行頁面".into());
+    };
+    if rest.is_empty()
+        || rest.contains("..")
+        || rest.contains("//")
+        || !rest
             .chars()
-            .any(|ch| ch.is_whitespace() || ch.is_control())
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-' | '/' | '~'))
     {
         return Err("僅允許開啟官方 Cadris GitHub 發行頁面".into());
     }
@@ -62,6 +69,7 @@ fn build_update_agent() -> ureq::Agent {
         .build();
     ureq::Agent::config_builder()
         .tls_config(tls)
+        .max_redirects(3)
         .timeout_global(Some(Duration::from_secs(10)))
         .http_status_as_error(false)
         .build()
@@ -95,6 +103,8 @@ pub fn check_latest_release() -> Result<AppUpdateInfo, String> {
 
     let body = response
         .body_mut()
+        .with_config()
+        .limit(MAX_UPDATE_RESPONSE_BYTES)
         .read_to_string()
         .map_err(|error| format!("無法讀取更新資訊：{error}"))?;
     let parsed: GitHubReleaseResponse =
