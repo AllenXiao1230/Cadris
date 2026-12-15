@@ -2,21 +2,21 @@ import type { ThumbnailVariant } from "../types/photo";
 
 const thumbnailSources: Record<ThumbnailVariant, Map<string, string>> = { grid: new Map(), detail: new Map(), original: new Map() };
 const thumbnailSourceLimits: Record<ThumbnailVariant, number> = { grid: 512, detail: 32, original: 4 };
-const thumbnailPriority: Record<ThumbnailVariant, number> = { original: 0, detail: 1, grid: 2 };
+// Each Set preserves FIFO order and allows direct cancellation even during rapid scrolling.
+const queues: Record<ThumbnailVariant, Set<string>> = { original: new Set(), detail: new Set(), grid: new Set() };
+const priorityOrder = [queues.original, queues.detail, queues.grid];
 const MAX_CONCURRENT_THUMBNAILS = 6;
 const QUEUE_DELAY_MS = 8;
 type ThumbnailTask = {
   failure?: string;
   consumers: number;
   started: boolean;
-  priority: number;
   generation: number;
   promise: Promise<string>;
   resolve: (source: string) => void;
   load: () => Promise<string>;
 };
 const thumbnailRequests = new Map<string, ThumbnailTask>();
-const thumbnailQueue: string[] = [];
 let activeThumbnailLoads = 0;
 let queueTimer: number | null = null;
 let cacheGeneration = 0;
@@ -47,8 +47,11 @@ export function evictThumbnailSource(variant: ThumbnailVariant, key: string) {
 
 function runThumbnailQueue() {
   queueTimer = null;
-  while (activeThumbnailLoads < MAX_CONCURRENT_THUMBNAILS && thumbnailQueue.length) {
-    const requestKey = thumbnailQueue.shift()!;
+  while (activeThumbnailLoads < MAX_CONCURRENT_THUMBNAILS) {
+    const queue = priorityOrder.find((pending) => pending.size);
+    if (!queue) break;
+    const requestKey = queue.values().next().value!;
+    queue.delete(requestKey);
     const task = thumbnailRequests.get(requestKey);
     if (!task || task.started || task.consumers <= 0) continue;
     task.started = true;
@@ -68,13 +71,8 @@ function runThumbnailQueue() {
 }
 
 function scheduleThumbnailQueue() {
-  if (queueTimer !== null || !thumbnailQueue.length) return;
+  if (queueTimer !== null || activeThumbnailLoads >= MAX_CONCURRENT_THUMBNAILS || !priorityOrder.some((queue) => queue.size)) return;
   queueTimer = globalThis.setTimeout(runThumbnailQueue, QUEUE_DELAY_MS);
-}
-
-function removeQueuedRequest(requestKey: string) {
-  const index = thumbnailQueue.indexOf(requestKey);
-  if (index >= 0) thumbnailQueue.splice(index, 1);
 }
 
 export function acquireThumbnail(requestKey: string, variant: ThumbnailVariant, load: () => Promise<string>) {
@@ -82,10 +80,9 @@ export function acquireThumbnail(requestKey: string, variant: ThumbnailVariant, 
   if (!task) {
     let resolvePromise: (source: string) => void = () => undefined;
     const promise = new Promise<string>((resolve) => { resolvePromise = resolve; });
-    task = { consumers: 0, started: false, priority: thumbnailPriority[variant], generation: cacheGeneration, promise, resolve: resolvePromise, load };
+    task = { consumers: 0, started: false, generation: cacheGeneration, promise, resolve: resolvePromise, load };
     thumbnailRequests.set(requestKey, task);
-    const insertAt = thumbnailQueue.findIndex((queuedKey) => (thumbnailRequests.get(queuedKey)?.priority ?? Infinity) > task!.priority);
-    thumbnailQueue.splice(insertAt < 0 ? thumbnailQueue.length : insertAt, 0, requestKey);
+    queues[variant].add(requestKey);
     scheduleThumbnailQueue();
   }
   const boundTask = task;
@@ -101,7 +98,7 @@ export function acquireThumbnail(requestKey: string, variant: ThumbnailVariant, 
       if (thumbnailRequests.get(requestKey) !== boundTask) return;
       boundTask.consumers -= 1;
       if (!boundTask.started && boundTask.consumers <= 0) {
-        removeQueuedRequest(requestKey);
+        queues[variant].delete(requestKey);
         thumbnailRequests.delete(requestKey);
         boundTask.resolve("");
       }
@@ -133,7 +130,7 @@ export function clearThumbnailRequests() {
     if (!task.started) task.resolve("");
   });
   thumbnailRequests.clear();
-  thumbnailQueue.length = 0;
+  for (const queue of priorityOrder) queue.clear();
 }
 
 export function clearThumbnailCache() {

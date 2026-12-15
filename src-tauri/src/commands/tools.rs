@@ -25,7 +25,6 @@ use crate::{
     },
 };
 use std::{
-    collections::HashSet,
     fs,
     path::{Path, PathBuf},
     process::Command,
@@ -41,7 +40,7 @@ pub async fn export_decisions(
     let db = db.inner().clone();
     run_blocking(move || {
         let rows = db.with_manifest(Path::new(&root), |connection, _| {
-            read_export_rows(connection)
+            read_export_rows(connection, None)
         })?;
         write_export_rows(rows, request)
     })
@@ -66,9 +65,10 @@ pub async fn sync_xmp_sidecars(
     let db = db.inner().clone();
     run_blocking(move || {
         let root_path = PathBuf::from(&root);
-        let rows = db.with_manifest(&root_path, |connection, _| read_export_rows(connection))?;
-        let filter = relative_paths.map(|items| items.into_iter().collect::<HashSet<_>>());
-        sync_inplace_xmp_sidecars(&root_path, rows, filter.as_ref())
+        let rows = db.with_manifest(&root_path, |connection, _| {
+            read_export_rows(connection, relative_paths.as_deref())
+        })?;
+        sync_inplace_xmp_sidecars(&root_path, rows, relative_paths.is_some())
     })
     .await
 }

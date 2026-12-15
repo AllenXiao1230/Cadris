@@ -11,7 +11,7 @@ type AnalyticsReportDialogProps = {
   libraryName: string;
   allPhotos: Photo[];
   visiblePhotos: Photo[];
-  assistanceByPath: Record<string, AssistanceResult>;
+  assistanceByPath: ReadonlyMap<string, AssistanceResult>;
   onClose: () => void;
   onExportReport: (format: "md" | "json", content: string) => Promise<void>;
   onNotify: (message: string) => void;

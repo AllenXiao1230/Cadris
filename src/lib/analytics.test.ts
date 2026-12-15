@@ -84,7 +84,7 @@ describe("library analytics report", () => {
       },
     };
 
-    const report = computeLibraryAnalytics(photos, "整個圖庫", ai);
+    const report = computeLibraryAnalytics(photos, "整個圖庫", new Map(Object.entries(ai)));
     expect(report.total).toBe(4);
     expect(report.keep).toBe(2);
     expect(report.reject).toBe(1);

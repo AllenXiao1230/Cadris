@@ -291,6 +291,26 @@ test("applies a selected star value without clearing a multi-selection", async (
   await expect.poll(() => page.evaluate(() => (window as unknown as { __CADRIS_TEST__: { ratingWrites: { paths: string[]; rating: number }[] } }).__CADRIS_TEST__.ratingWrites)).toEqual([{ paths: ["one.JPG", "two.RAF", "three.JPG"], rating: 5 }]);
 });
 
+test("uses current ratings after sorting, batch edits and undo", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "開啟照片資料夾" }).click();
+  const sort = page.getByRole("combobox", { name: "排序" });
+  const items = page.getByRole("listbox", { name: "照片選取清單" }).getByRole("option");
+  await sort.selectOption("name-desc");
+  await expect(items.first()).toHaveAccessibleName(/two\.RAF/);
+  await items.first().click();
+  await items.nth(1).click({ modifiers: ["Control"] });
+  await page.keyboard.press("4");
+  await expect(items.first()).toHaveAccessibleName(/two\.RAF.*4 \/ 5 星/);
+  await sort.selectOption("rating-desc");
+  await expect(items.first()).toHaveAccessibleName(/one\.JPG.*5 \/ 5 星/);
+  await expect(items.nth(1)).toHaveAccessibleName(/three\.JPG.*4 \/ 5 星/);
+  await items.first().focus();
+  await page.keyboard.press("Control+z");
+  await expect(items.nth(1)).toHaveAccessibleName(/three\.JPG.*未評等/);
+  await expect(items.last()).toHaveAccessibleName(/two\.RAF.*未評等/);
+});
+
 test("focuses the rating menu and returns focus after Escape", async ({ page }) => {
   await page.goto("/");
   await page.getByRole("button", { name: "開啟照片資料夾" }).click();

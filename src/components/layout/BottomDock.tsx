@@ -16,7 +16,6 @@ type BottomDockProps = {
   gridSize: number;
   current?: Photo;
   selectedCount: number;
-  selectionLength: number;
   comparison: string[];
   saving: boolean;
   shortcuts?: ShortcutMap;
@@ -36,7 +35,6 @@ export function BottomDock({
   gridSize,
   current,
   selectedCount,
-  selectionLength,
   comparison,
   saving,
   shortcuts = defaultShortcuts,
@@ -263,7 +261,7 @@ export function BottomDock({
           <span>{isCurrentInComparison ? "移出比較" : "加入比較"}</span>
           <kbd>{compareKey}</kbd>
         </button>
-        {selectionLength > 1 && (
+        {selectedCount > 1 && (
           <button type="button" onClick={onAddSelectionToComparison} aria-label="將選取照片加入比較" title="加入已選照片">
             ＋選
           </button>

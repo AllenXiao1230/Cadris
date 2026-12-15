@@ -1,7 +1,7 @@
 use crate::{core::paths::worker_count, models::PreviewSource};
 use rayon::{ThreadPool, ThreadPoolBuilder};
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{BTreeMap, HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
     sync::{
@@ -44,8 +44,8 @@ pub struct PreviewState {
 #[derive(Default)]
 struct PreviewEntries {
     sources: HashMap<String, PreviewSource>,
-    by_source: HashMap<(PathBuf, &'static str), String>,
-    order: VecDeque<String>,
+    by_source: HashMap<(PathBuf, &'static str), u64>,
+    order: BTreeMap<u64, String>,
 }
 
 pub fn preview_url(token: &str) -> String {
@@ -74,23 +74,24 @@ pub fn register_preview_source(
         .entries
         .lock()
         .map_err(|_| "無法更新預覽來源".to_string())?;
-    let source_key = (source.path.clone(), source.mime);
-    if let Some(existing) = entries.by_source.get(&source_key).cloned() {
-        entries.order.retain(|token| token != &existing);
-        entries.order.push_back(existing.clone());
-        return Ok(preview_url(&existing));
-    }
     let seq = PREVIEW_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let source_key = (source.path.clone(), source.mime);
+    if let Some(previous) = entries.by_source.insert(source_key, seq) {
+        if let Some(token) = entries.order.remove(&previous) {
+            let url = preview_url(&token);
+            entries.order.insert(seq, token);
+            return Ok(url);
+        }
+    }
     let mut hasher = blake3::Hasher::new();
     hasher.update(&*PREVIEW_NONCE);
     hasher.update(&seq.to_le_bytes());
     let digest = hasher.finalize().to_hex();
     let token = format!("{}-{seq:x}", &digest[..16]);
     entries.sources.insert(token.clone(), source);
-    entries.by_source.insert(source_key, token.clone());
-    entries.order.push_back(token.clone());
-    while entries.order.len() > PREVIEW_SOURCE_LIMIT {
-        if let Some(expired) = entries.order.pop_front() {
+    entries.order.insert(seq, token.clone());
+    if entries.order.len() > PREVIEW_SOURCE_LIMIT {
+        if let Some((_, expired)) = entries.order.pop_first() {
             if let Some(removed) = entries.sources.remove(&expired) {
                 entries.by_source.remove(&(removed.path, removed.mime));
             }
@@ -103,43 +104,34 @@ pub fn preview_source_for_token(state: &PreviewState, token: &str) -> Option<Pre
     state.entries.lock().ok()?.sources.get(token).cloned()
 }
 
+impl PreviewEntries {
+    fn retain_paths(&mut self, keep: impl Fn(&Path) -> bool) {
+        self.by_source.retain(|(path, _), seq| {
+            if keep(path) {
+                return true;
+            }
+            if let Some(token) = self.order.remove(seq) {
+                self.sources.remove(&token);
+            }
+            false
+        });
+    }
+}
+
 pub fn evict_preview_paths(state: &PreviewState, paths: &[PathBuf]) {
     if paths.is_empty() {
         return;
     }
+    let removed: HashSet<_> = paths.iter().map(PathBuf::as_path).collect();
     if let Ok(mut entries) = state.entries.lock() {
-        let removed_tokens: Vec<String> = entries
-            .sources
-            .iter()
-            .filter(|(_, source)| paths.iter().any(|path| path == &source.path))
-            .map(|(token, _)| token.clone())
-            .collect();
-        for token in removed_tokens {
-            if let Some(removed) = entries.sources.remove(&token) {
-                entries.by_source.remove(&(removed.path, removed.mime));
-            }
-            entries.order.retain(|item| item != &token);
-        }
+        entries.retain_paths(|path| !removed.contains(path));
     }
 }
 
 pub fn evict_preview_outside_root(state: &PreviewState, root: &Path) {
     let canonical_root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     if let Ok(mut entries) = state.entries.lock() {
-        let removed_tokens: Vec<String> = entries
-            .sources
-            .iter()
-            .filter(|(_, source)| {
-                !source.path.starts_with(root) && !source.path.starts_with(&canonical_root)
-            })
-            .map(|(token, _)| token.clone())
-            .collect();
-        for token in removed_tokens {
-            if let Some(removed) = entries.sources.remove(&token) {
-                entries.by_source.remove(&(removed.path, removed.mime));
-            }
-            entries.order.retain(|item| item != &token);
-        }
+        entries.retain_paths(|path| path.starts_with(root) || path.starts_with(&canonical_root));
     }
 }
 

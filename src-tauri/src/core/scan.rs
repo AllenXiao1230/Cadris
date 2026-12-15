@@ -22,7 +22,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicU64, AtomicUsize, Ordering},
-        Arc, LazyLock, Mutex,
+        LazyLock, Mutex,
     },
     thread,
     time::{Duration, Instant},
@@ -350,22 +350,6 @@ pub fn migrate_renamed_decisions(
             }
         }
     }
-    let mut new_by_fingerprint = HashMap::<String, Vec<String>>::new();
-    for (relative_path, fingerprint) in fingerprints {
-        if !indexed.contains_key(relative_path) {
-            new_by_fingerprint
-                .entry(fingerprint.clone())
-                .or_default()
-                .push(relative_path.clone());
-        }
-    }
-    missing_by_fingerprint
-        .values_mut()
-        .for_each(|paths| paths.sort());
-    new_by_fingerprint
-        .values_mut()
-        .for_each(|paths| paths.sort());
-
     // Preserve previously recorded unresolved conflicts whose old_path was removed from
     // `library_photos` on an earlier scan so subsequent scans never silently drop them.
     let existing_conflicts: Vec<(String, String, String, u8, Vec<String>)> = {
@@ -391,18 +375,36 @@ pub fn migrate_renamed_decisions(
             .map_err(|error| format!("無法讀取待處理的路徑變更：{error}"))?
     };
 
-    let mut current_by_fingerprint = HashMap::<String, Vec<String>>::new();
+    if missing_by_fingerprint.is_empty() && existing_conflicts.is_empty() {
+        return Ok(());
+    }
+
+    // Only group fingerprints involved in a possible rename or a pending conflict.
+    let mut current_by_fingerprint: HashMap<String, Vec<String>> = existing_conflicts
+        .iter()
+        .map(|(_, fingerprint, ..)| (fingerprint.clone(), Vec::new()))
+        .collect();
+    let mut new_by_fingerprint = HashMap::<String, Vec<String>>::new();
     for (relative_path, fingerprint) in fingerprints {
-        if current_paths.contains(relative_path) {
-            current_by_fingerprint
+        if missing_by_fingerprint.contains_key(fingerprint) && !indexed.contains_key(relative_path)
+        {
+            new_by_fingerprint
                 .entry(fingerprint.clone())
                 .or_default()
                 .push(relative_path.clone());
         }
+        if let Some(paths) = current_by_fingerprint.get_mut(fingerprint) {
+            if current_paths.contains(relative_path) {
+                paths.push(relative_path.clone());
+            }
+        }
     }
-    current_by_fingerprint
+    for paths in missing_by_fingerprint
         .values_mut()
-        .for_each(|paths| paths.sort());
+        .chain(new_by_fingerprint.values_mut())
+    {
+        paths.sort();
+    }
 
     let transaction = connection
         .transaction()
@@ -503,13 +505,10 @@ pub fn migrate_renamed_decisions(
             .filter(|candidate| current_paths.contains(candidate))
             .collect();
         if let Some(matched) = current_by_fingerprint.get(&fingerprint) {
-            for path in matched {
-                if !live_candidates.contains(path) {
-                    live_candidates.push(path.clone());
-                }
-            }
+            live_candidates.extend(matched.iter().cloned());
         }
         live_candidates.sort();
+        live_candidates.dedup();
         if live_candidates.is_empty() {
             continue;
         }
@@ -741,8 +740,8 @@ pub fn scan_library_worker(
     } else {
         "解析新增與變動照片"
     };
-    let completed = Arc::new(AtomicU64::new(cached_count as u64));
-    let last_progress = Arc::new(AtomicU64::new(cached_count as u64));
+    let completed = AtomicU64::new(cached_count as u64);
+    let last_progress = AtomicU64::new(cached_count as u64);
     let changed_records = SCAN_POOL.install(|| {
         candidates
             .par_iter()
@@ -818,7 +817,7 @@ pub fn scan_library_worker(
     for (candidate, _, exif) in changed_records {
         photos.push(photo_from_exif(candidate, exif, &decisions, &extras));
     }
-    photos.sort_by_key(|photo| photo.name.to_lowercase());
+    photos.sort_by_cached_key(|photo| photo.name.to_lowercase());
 
     if !refresh_paths.is_empty() || indexed.len() != photos.len() {
         emit_scan_update(

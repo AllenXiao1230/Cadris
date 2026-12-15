@@ -18,6 +18,12 @@ type UseAiAssistanceOptions = {
   setStatus: (message: string) => void;
 };
 
+function indexAssistance(items: AssistanceResult[]) {
+  const byPath = new Map<string, AssistanceResult>();
+  for (const item of items) byPath.set(item.relativePath, item);
+  return byPath;
+}
+
 export function useAiAssistance({
   root,
   aiTier,
@@ -25,7 +31,7 @@ export function useAiAssistance({
   libraryGenerationRef,
   setStatus,
 }: UseAiAssistanceOptions) {
-  const [assistance, setAssistance] = useState<Record<string, AssistanceResult>>({});
+  const [assistanceByPath, setAssistance] = useState(() => new Map<string, AssistanceResult>());
   const [aiModelStatus, setAiModelStatus] = useState<AiModelStatus | null>(null);
   const [aiDownloadProgress, setAiDownloadProgress] = useState<AiDownloadProgress | null>(null);
   const [aiAnalysisProgress, setAiAnalysisProgress] = useState<AiAnalysisProgress | null>(null);
@@ -69,13 +75,13 @@ export function useAiAssistance({
     const generation = libraryGenerationRef.current;
     let cancelled = false;
     // Results from another tier use different models, so never mix them with the selected tier.
-    setAssistance({});
+    setAssistance(new Map());
     void tauriApi.cachedAssistance(root, aiTier)
       .then((items) => {
         if (cancelled || libraryGenerationRef.current !== generation || !Array.isArray(items) || !items.length) {
           return;
         }
-        setAssistance((prev) => (Object.keys(prev).length > 0 ? prev : Object.fromEntries(items.map((item) => [item.relativePath, item]))));
+        setAssistance((prev) => prev.size ? prev : indexAssistance(items));
       })
       .catch(() => undefined);
     return () => {
@@ -154,9 +160,13 @@ export function useAiAssistance({
         aiTier,
       );
       if (libraryGenerationRef.current !== generation) return;
-      setAssistance(Object.fromEntries(items.map((item) => [item.relativePath, item])));
-      const blurry = items.filter((item) => item.blurHint).length;
-      const best = items.filter((item) => item.recommendedBest).length;
+      setAssistance(indexAssistance(items));
+      let blurry = 0;
+      let best = 0;
+      for (const item of items) {
+        if (item.blurHint) blurry++;
+        if (item.recommendedBest) best++;
+      }
       const engine = items[0]?.engine ?? "local-vision";
       const engineName = engine.startsWith("onnx-") ? `本機 ONNX (${engine.replace("onnx-", "")})` : "本機視覺引擎";
       setStatus(`AI 分析完成（${engineName}）：推薦最佳 ${best} 張、疑似模糊 ${blurry} 張，僅供參考且不會自動修改旗標。`);
@@ -173,13 +183,13 @@ export function useAiAssistance({
   }, [aiTier, analyzingAi, libraryGenerationRef, photos, root, setStatus]);
 
   const clearAssistance = useCallback(() => {
-    setAssistance({});
+    setAssistance(new Map());
     setAiAnalysisProgress(null);
     setAnalyzingAi(false);
   }, []);
 
   return {
-    assistance,
+    assistanceByPath,
     aiModelStatus,
     aiDownloadProgress,
     aiAnalysisProgress,

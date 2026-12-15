@@ -11,7 +11,7 @@ use quick_xml::{
 };
 use rusqlite::{params, Connection};
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::BTreeMap,
     fs,
     io::Cursor,
     path::{Path, PathBuf},
@@ -537,15 +537,29 @@ pub fn parse_xmp_metadata(
     (decision, rating, color_label, note)
 }
 
-pub fn read_export_rows(connection: &Connection) -> Result<Vec<ExportRow>, String> {
+pub fn read_export_rows(
+    connection: &Connection,
+    only_paths: Option<&[String]>,
+) -> Result<Vec<ExportRow>, String> {
+    // One bound JSON array keeps large selections below SQLite's parameter limit.
+    let paths = only_paths
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(|error| format!("無法整理匯出路徑：{error}"))?;
+    let filter = if paths.is_some() {
+        "WHERE p.relative_path IN (SELECT value FROM json_each(?1))"
+    } else {
+        ""
+    };
     let mut statement = connection
-        .prepare_cached(
+        .prepare_cached(&format!(
             "SELECT p.relative_path, p.name, p.extension, p.camera, p.lens, p.captured_at, d.decision, d.rating, d.color_label, d.note
-             FROM library_photos p LEFT JOIN decisions d ON d.relative_path = p.relative_path ORDER BY p.relative_path",
-        )
+             FROM library_photos p LEFT JOIN decisions d ON d.relative_path = p.relative_path
+             {filter} ORDER BY p.relative_path",
+        ))
         .map_err(|error| format!("無法準備匯出：{error}"))?;
     let rows = statement
-        .query_map([], |row| {
+        .query_map(rusqlite::params_from_iter(paths), |row| {
             Ok(ExportRow {
                 relative_path: row.get::<_, String>(0)?,
                 name: row.get::<_, String>(1)?,
@@ -674,22 +688,17 @@ pub fn write_export_rows(rows: Vec<ExportRow>, request: ExportRequest) -> Result
 pub fn sync_inplace_xmp_sidecars(
     root: &Path,
     rows: Vec<ExportRow>,
-    only_paths: Option<&HashSet<String>>,
+    include_cleared: bool,
 ) -> Result<XmpSyncResult, String> {
     let mut sidecars = BTreeMap::<PathBuf, (String, u8, String, String)>::new();
     let mut skipped = 0_usize;
 
     for row in rows {
-        if let Some(filter) = only_paths {
-            if !filter.contains(&row.relative_path) {
-                continue;
-            }
-        }
         let has_metadata = row.decision != "unreviewed"
             || row.rating > 0
             || row.color_label != "none"
             || !row.note.trim().is_empty();
-        if !has_metadata && only_paths.is_none() {
+        if !has_metadata && !include_cleared {
             skipped += 1;
             continue;
         }
@@ -753,7 +762,7 @@ pub fn import_external_decisions_impl(
     json_path: Option<&Path>,
     only_unreviewed: bool,
 ) -> Result<ImportDecisionsResult, String> {
-    let rows = read_export_rows(connection)?;
+    let rows = read_export_rows(connection, None)?;
     let mut updates: Vec<(String, String, u8, String, String)> = Vec::new();
     let mut skipped = 0_usize;
 
@@ -922,6 +931,6 @@ pub fn export_library_decisions(
     connection: &Connection,
     request: ExportRequest,
 ) -> Result<(), String> {
-    let rows = read_export_rows(connection)?;
+    let rows = read_export_rows(connection, None)?;
     write_export_rows(rows, request)
 }

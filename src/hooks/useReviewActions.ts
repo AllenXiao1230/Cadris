@@ -2,7 +2,7 @@ import { useCallback, type Dispatch, type MutableRefObject, type SetStateAction 
 import type { AiBatchPlan } from "../components/gallery/AiBatchApplyDialog";
 import { colorLabels, labels } from "../lib/constants";
 import { ratingLabel } from "../lib/format";
-import { buildLibraryItems } from "../lib/library";
+import { buildLibraryItems, type PhotoChange } from "../lib/library";
 import { tauriApi } from "../lib/tauriApi";
 import type {
   BurstInfo,
@@ -19,7 +19,7 @@ const MAX_UNDO_HISTORY = 50;
 type UseReviewActionsOptions = {
   root: string;
   photos: Photo[];
-  setPhotos: Dispatch<SetStateAction<Photo[]>>;
+  updatePhotos: (...changes: PhotoChange[]) => void;
   selectedPhotos: Photo[];
   currentItem: LibraryItem | undefined;
   current: Photo | undefined;
@@ -47,7 +47,7 @@ type UseReviewActionsOptions = {
 export function useReviewActions({
   root,
   photos,
-  setPhotos,
+  updatePhotos,
   selectedPhotos,
   currentItem,
   current,
@@ -79,14 +79,22 @@ export function useReviewActions({
     [autoSyncXmp, root],
   );
 
+  const targets = selectedPhotos.length ? selectedPhotos : currentItem?.photos ?? [];
+
+  function rememberAction(changed: Photo[], field: LastAction["field"], after: LastAction["after"]) {
+    const action: LastAction = {
+      photos: changed.map((photo) => ({
+        relativePath: photo.relativePath,
+        name: photo.name,
+        before: photo[field] ?? "none",
+      })),
+      field,
+      after,
+    };
+    setUndoStack((stack) => [...stack.slice(-(MAX_UNDO_HISTORY - 1)), action]);
+  }
+
   async function decision(value: Decision, fromShortcut = false) {
-    const targets = selectedPhotos.length
-      ? selectedPhotos
-      : currentItem?.kind === "pair"
-        ? currentItem.photos
-        : current
-          ? [current]
-          : [];
     if (!root || !targets.length || saving || targets.every((photo) => photo.decision === value)) return;
     const libGen = libraryGenerationRef.current;
     setSaving(true);
@@ -94,20 +102,8 @@ export function useReviewActions({
       const targetPathList = targets.map((photo) => photo.relativePath);
       const result = await tauriApi.saveDecisionsBatch(root, targetPathList, value);
       if (libraryGenerationRef.current !== libGen) return;
-      const targetPaths = new Set(targetPathList);
-      setPhotos((all) =>
-        all.map((item) => (targetPaths.has(item.relativePath) ? { ...item, decision: value } : item)),
-      );
-      const action: LastAction = {
-        photos: targets.map((photo) => ({
-          relativePath: photo.relativePath,
-          name: photo.name,
-          before: photo.decision,
-        })),
-        field: "decision",
-        after: value,
-      };
-      setUndoStack((stack) => [...stack.slice(-(MAX_UNDO_HISTORY - 1)), action]);
+      updatePhotos({ paths: targetPathList, patch: { decision: value } });
+      rememberAction(targets, "decision", value);
       maybeAutoSyncXmp(targetPathList);
       const subject = targets.length > 1 ? `${targets.length} 張照片` : targets[0].name;
       setStatus(
@@ -130,13 +126,6 @@ export function useReviewActions({
   }
 
   async function rating(value: number, fromShortcut = false) {
-    const targets = selectedPhotos.length
-      ? selectedPhotos
-      : currentItem?.kind === "pair"
-        ? currentItem.photos
-        : current
-          ? [current]
-          : [];
     if (!root || !targets.length || saving || targets.every((photo) => photo.rating === value)) return;
     const libGen = libraryGenerationRef.current;
     setSaving(true);
@@ -144,20 +133,8 @@ export function useReviewActions({
       const targetPathList = targets.map((photo) => photo.relativePath);
       await tauriApi.saveRatingsBatch(root, targetPathList, value);
       if (libraryGenerationRef.current !== libGen) return;
-      const targetPaths = new Set(targetPathList);
-      setPhotos((all) =>
-        all.map((item) => (targetPaths.has(item.relativePath) ? { ...item, rating: value } : item)),
-      );
-      const action: LastAction = {
-        photos: targets.map((photo) => ({
-          relativePath: photo.relativePath,
-          name: photo.name,
-          before: photo.rating,
-        })),
-        field: "rating",
-        after: value,
-      };
-      setUndoStack((stack) => [...stack.slice(-(MAX_UNDO_HISTORY - 1)), action]);
+      updatePhotos({ paths: targetPathList, patch: { rating: value } });
+      rememberAction(targets, "rating", value);
       maybeAutoSyncXmp(targetPathList);
       const subject = targets.length > 1 ? `${targets.length} 張照片` : targets[0].name;
       setStatus(`${subject} 已設為 ${ratingLabel(value)}。`);
@@ -171,14 +148,7 @@ export function useReviewActions({
     }
   }
 
-  async function applyColorLabel(color: ColorLabel, fromShortcut = false) {
-    const targets = selectedPhotos.length
-      ? selectedPhotos
-      : currentItem?.kind === "pair"
-        ? currentItem.photos
-        : current
-          ? [current]
-          : [];
+  async function applyColorLabel(color: ColorLabel) {
     if (!root || !targets.length || saving) return;
     const nextColor: ColorLabel = targets.every((photo) => (photo.colorLabel ?? "none") === color)
       ? "none"
@@ -189,26 +159,12 @@ export function useReviewActions({
       const targetPathList = targets.map((photo) => photo.relativePath);
       await tauriApi.saveColorLabelsBatch(root, targetPathList, nextColor);
       if (libraryGenerationRef.current !== libGen) return;
-      const targetPaths = new Set(targetPathList);
-      setPhotos((all) =>
-        all.map((item) =>
-          targetPaths.has(item.relativePath) ? { ...item, colorLabel: nextColor } : item,
-        ),
-      );
-      const action: LastAction = {
-        photos: targets.map((photo) => ({
-          relativePath: photo.relativePath,
-          name: photo.name,
-          before: photo.colorLabel ?? "none",
-        })),
-        field: "colorLabel",
-        after: nextColor,
-      };
-      setUndoStack((stack) => [...stack.slice(-(MAX_UNDO_HISTORY - 1)), action]);
+      updatePhotos({ paths: targetPathList, patch: { colorLabel: nextColor } });
+      rememberAction(targets, "colorLabel", nextColor);
       maybeAutoSyncXmp(targetPathList);
       const subject = targets.length > 1 ? `${targets.length} 張照片` : targets[0].name;
       setStatus(`${subject} 色彩標籤已設為${colorLabels[nextColor]}。`);
-      if (fromShortcut || targets.length > 0) notify(`色標：${colorLabels[nextColor]}`, true);
+      notify(`色標：${colorLabels[nextColor]}`, true);
     } catch {
       if (libraryGenerationRef.current === libGen) {
         setStatus("色彩標籤尚未保存，請確認圖庫可寫入。");
@@ -230,10 +186,7 @@ export function useReviewActions({
     try {
       await Promise.all(pairPaths.map((path) => tauriApi.savePhotoNote(root, path, trimmed)));
       if (libraryGenerationRef.current !== libGen) return;
-      const pathSet = new Set(pairPaths);
-      setPhotos((all) =>
-        all.map((photo) => (pathSet.has(photo.relativePath) ? { ...photo, note: trimmed } : photo)),
-      );
+      updatePhotos({ paths: pairPaths, patch: { note: trimmed } });
       maybeAutoSyncXmp(pairPaths);
       setStatus("已儲存單張備註。");
     } catch {
@@ -278,13 +231,7 @@ export function useReviewActions({
         await tauriApi.saveRatingsBatch(root, siblingPaths, entry.previousRating);
       }
       if (libraryGenerationRef.current !== libGen) return;
-      setPhotos((all) =>
-        all.map((photo) =>
-          targetSet.has(photo.relativePath)
-            ? { ...photo, decision: entry.previousDecision, rating: entry.previousRating }
-            : photo,
-        ),
-      );
+      updatePhotos({ paths: targetPaths, patch: { decision: entry.previousDecision, rating: entry.previousRating } });
       setDecisionHistory((entries) => entries.filter((item) => item.id !== entry.id));
       setUndoStack((stack) =>
         stack.filter((action) => !action.photos.some((photo) => targetSet.has(photo.relativePath))),
@@ -318,14 +265,7 @@ export function useReviewActions({
           ),
         );
         if (libraryGenerationRef.current !== libGen) return;
-        const before = new Map(
-          lastAction.photos.map((photo) => [photo.relativePath, photo.before as Decision]),
-        );
-        setPhotos((all) =>
-          all.map((item) =>
-            before.has(item.relativePath) ? { ...item, decision: before.get(item.relativePath)! } : item,
-          ),
-        );
+        updatePhotos(...Array.from(groups, ([decision, paths]) => ({ paths, patch: { decision } })));
         setStatus(
           results.some((result) => result.pendingNativeSync)
             ? `已復原 ${subject} 的旗標；${nativeTagSystem}會自動重試同步。`
@@ -345,19 +285,7 @@ export function useReviewActions({
           ),
         );
         if (libraryGenerationRef.current !== libGen) return;
-        const before = new Map(
-          lastAction.photos.map((photo) => [
-            photo.relativePath,
-            (photo.before as ColorLabel) ?? "none",
-          ]),
-        );
-        setPhotos((all) =>
-          all.map((item) =>
-            before.has(item.relativePath)
-              ? { ...item, colorLabel: before.get(item.relativePath)! }
-              : item,
-          ),
-        );
+        updatePhotos(...Array.from(groups, ([colorLabel, paths]) => ({ paths, patch: { colorLabel } })));
         setStatus(`已復原 ${subject} 的色彩標籤。`);
       } else {
         const groups = new Map<number, string[]>();
@@ -373,14 +301,7 @@ export function useReviewActions({
           ),
         );
         if (libraryGenerationRef.current !== libGen) return;
-        const before = new Map(
-          lastAction.photos.map((photo) => [photo.relativePath, photo.before as number]),
-        );
-        setPhotos((all) =>
-          all.map((item) =>
-            before.has(item.relativePath) ? { ...item, rating: before.get(item.relativePath)! } : item,
-          ),
-        );
+        updatePhotos(...Array.from(groups, ([rating, paths]) => ({ paths, patch: { rating } })));
         setStatus(`已復原 ${subject} 的星等。`);
       }
       maybeAutoSyncXmp(lastAction.photos.map((photo) => photo.relativePath));
@@ -393,6 +314,23 @@ export function useReviewActions({
     } finally {
       if (libraryGenerationRef.current === libGen) setSaving(false);
     }
+  }
+
+  async function saveMixedDecisions(keep: Photo[], reject: Photo[]) {
+    const generation = libraryGenerationRef.current;
+    const keepPaths = keep.map((photo) => photo.relativePath);
+    const rejectPaths = reject.map((photo) => photo.relativePath);
+    await Promise.all([
+      keepPaths.length && tauriApi.saveDecisionsBatch(root, keepPaths, "keep"),
+      rejectPaths.length && tauriApi.saveDecisionsBatch(root, rejectPaths, "reject"),
+    ]);
+    if (libraryGenerationRef.current !== generation) return false;
+    updatePhotos(
+      { paths: keepPaths, patch: { decision: "keep" } },
+      { paths: rejectPaths, patch: { decision: "reject" } },
+    );
+    rememberAction([...keep, ...reject], "decision", "keep");
+    return true;
   }
 
   async function pickComparisonWinner(winner: Photo) {
@@ -422,53 +360,7 @@ export function useReviewActions({
     }
     setSaving(true);
     try {
-      const updates: Promise<unknown>[] = [];
-      if (winnerChanges.length) {
-        updates.push(
-          tauriApi.saveDecisionsBatch(
-            root,
-            winnerChanges.map((photo) => photo.relativePath),
-            "keep",
-          ),
-        );
-      }
-      if (loserChanges.length) {
-        updates.push(
-          tauriApi.saveDecisionsBatch(
-            root,
-            loserChanges.map((photo) => photo.relativePath),
-            "reject",
-          ),
-        );
-      }
-      await Promise.all(updates);
-      if (libraryGenerationRef.current !== libGen) return;
-      const keepPaths = new Set(winnerChanges.map((photo) => photo.relativePath));
-      const rejectPaths = new Set(loserChanges.map((photo) => photo.relativePath));
-      setPhotos((all) =>
-        all.map((photo) => {
-          if (keepPaths.has(photo.relativePath)) return { ...photo, decision: "keep" };
-          if (rejectPaths.has(photo.relativePath)) return { ...photo, decision: "reject" };
-          return photo;
-        }),
-      );
-      const action: LastAction = {
-        photos: [
-          ...winnerChanges.map((photo) => ({
-            relativePath: photo.relativePath,
-            name: photo.name,
-            before: photo.decision,
-          })),
-          ...loserChanges.map((photo) => ({
-            relativePath: photo.relativePath,
-            name: photo.name,
-            before: photo.decision,
-          })),
-        ],
-        field: "decision",
-        after: "keep",
-      };
-      setUndoStack((stack) => [...stack.slice(-(MAX_UNDO_HISTORY - 1)), action]);
+      if (!await saveMixedDecisions(winnerChanges, loserChanges)) return;
       setStatus(`已保留 ${winner.name}，並將其餘 ${loserTargets.length} 張比較照片設為淘汰。`);
       notify(`已保留 ${winner.name}，其餘 ${loserTargets.length} 張淘汰`, true);
     } catch {
@@ -490,53 +382,7 @@ export function useReviewActions({
     const libGen = libraryGenerationRef.current;
     setSaving(true);
     try {
-      const tasks: Promise<unknown>[] = [];
-      if (plan.keepTargets.length) {
-        tasks.push(
-          tauriApi.saveDecisionsBatch(
-            root,
-            plan.keepTargets.map((photo) => photo.relativePath),
-            "keep",
-          ),
-        );
-      }
-      if (plan.rejectTargets.length) {
-        tasks.push(
-          tauriApi.saveDecisionsBatch(
-            root,
-            plan.rejectTargets.map((photo) => photo.relativePath),
-            "reject",
-          ),
-        );
-      }
-      await Promise.all(tasks);
-      if (libraryGenerationRef.current !== libGen) return;
-      const keepPaths = new Set(plan.keepTargets.map((photo) => photo.relativePath));
-      const rejectPaths = new Set(plan.rejectTargets.map((photo) => photo.relativePath));
-      setPhotos((all) =>
-        all.map((photo) => {
-          if (keepPaths.has(photo.relativePath)) return { ...photo, decision: "keep" };
-          if (rejectPaths.has(photo.relativePath)) return { ...photo, decision: "reject" };
-          return photo;
-        }),
-      );
-      const action: LastAction = {
-        photos: [
-          ...plan.keepTargets.map((photo) => ({
-            relativePath: photo.relativePath,
-            name: photo.name,
-            before: photo.decision,
-          })),
-          ...plan.rejectTargets.map((photo) => ({
-            relativePath: photo.relativePath,
-            name: photo.name,
-            before: photo.decision,
-          })),
-        ],
-        field: "decision",
-        after: "keep",
-      };
-      setUndoStack((stack) => [...stack.slice(-(MAX_UNDO_HISTORY - 1)), action]);
+      if (!await saveMixedDecisions(plan.keepTargets, plan.rejectTargets)) return;
       setAiBatchDialogOpen(false);
       setStatus(`已依 AI 建議保留 ${plan.keepTargets.length} 張、淘汰 ${plan.rejectTargets.length} 張。`);
       notify(

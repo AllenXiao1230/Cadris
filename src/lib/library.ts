@@ -7,10 +7,11 @@ import type {
   Photo,
   PreviewProfile,
   SelectionModifiers,
+  SortOption,
   ThumbnailVariant,
 } from "../types/photo";
 import { RAW_EXTENSIONS, RENDERED_EXTENSIONS } from "./constants";
-import { captureTime } from "./format";
+import { captureTime, comparePhotoNames, comparePhotoNamesNumeric } from "./format";
 
 export function thumbnailCacheKeys(
   root: string,
@@ -53,42 +54,86 @@ const photoPairKey = (photo: Photo) => {
   return `${folder}/${stem}`;
 };
 
-export function buildLibraryItems(photos: Photo[]): LibraryItem[] {
-  const candidates = new Map<string, Photo[]>();
-  for (const photo of photos) {
-    const key = photoPairKey(photo);
-    const list = candidates.get(key);
-    if (list) list.push(photo);
-    else candidates.set(key, [photo]);
-  }
-  const pairs = new Map<string, Photo[]>();
-  candidates.forEach((members, key) => {
-    if (members.some((photo) => RAW_EXTENSIONS.has(photo.extension)) && members.some((photo) => RENDERED_EXTENSIONS.has(photo.extension))) {
-      pairs.set(key, members);
-    }
+type PhotoIndex = Map<string, { position: number; name: string; timestamp: number; pairKey?: string }>;
+
+// Only a scan changes paths, EXIF or positions. Review edits reuse the same index.
+export function indexPhotos(photos: Photo[]): PhotoIndex {
+  const index: PhotoIndex = new Map();
+  const mixed = photos.some((photo) => RAW_EXTENSIONS.has(photo.extension))
+    && photos.some((photo) => RENDERED_EXTENSIONS.has(photo.extension));
+  photos.forEach((photo, position) => {
+    index.set(photo.relativePath, {
+      position,
+      name: photo.name,
+      timestamp: captureTime(photo.capturedAt),
+      pairKey: mixed ? photoPairKey(photo) : undefined,
+    });
   });
-  const seen = new Set<string>();
-  const items: LibraryItem[] = [];
-  for (const photo of photos) {
-    if (seen.has(photo.relativePath)) continue;
-    const key = photoPairKey(photo);
-    const pair = pairs.get(key);
-    if (!pair) {
-      seen.add(photo.relativePath);
-      items.push({ key: photo.relativePath, kind: "photo", primary: photo, photos: [photo] });
-      continue;
+  return index;
+}
+
+export type PhotoChange = {
+  paths: string[];
+  patch: Partial<Pick<Photo, "decision" | "rating" | "colorLabel" | "note">>;
+};
+
+export function applyPhotoChanges(photos: Photo[], index: PhotoIndex, changes: PhotoChange[]) {
+  const next = photos.slice();
+  for (const { paths, patch } of changes) {
+    for (const path of paths) {
+      const entry = index.get(path);
+      if (entry) next[entry.position] = { ...next[entry.position], ...patch };
     }
-    pair.forEach((member) => seen.add(member.relativePath));
-    const primary = pair.find((member) => RENDERED_EXTENSIONS.has(member.extension)) ?? pair[0];
-    items.push({ key: `pair:${key}`, kind: "pair", primary, photos: pair });
   }
+  return next;
+}
+
+export function scanOrder(index: PhotoIndex, sortBy: SortOption) {
+  if (sortBy === "rating-desc" || sortBy === "quality-desc") return null;
+  const direction = sortBy === "name-desc" || sortBy === "captured-newest" ? -1 : 1;
+  const byName = sortBy === "name-asc" || sortBy === "name-desc";
+  return [...index.values()].sort((left, right) => byName
+    ? direction * comparePhotoNamesNumeric(left.name, right.name)
+    : direction * (left.timestamp - right.timestamp) || comparePhotoNames(left.name, right.name));
+}
+
+export function buildLibraryItems(photos: Photo[], index?: PhotoIndex): LibraryItem[] {
+  const single = (photo: Photo): LibraryItem => ({
+    key: photo.relativePath, kind: "photo", primary: photo, photos: [photo],
+  });
+  if (!photos.some((photo) => RAW_EXTENSIONS.has(photo.extension))
+    || !photos.some((photo) => RENDERED_EXTENSIONS.has(photo.extension))) return photos.map(single);
+
+  const candidates = new Map<string, Photo[]>();
+  const keys = photos.map((photo) => {
+    const key = index?.get(photo.relativePath)?.pairKey ?? photoPairKey(photo);
+    const members = candidates.get(key);
+    if (members) members.push(photo);
+    else candidates.set(key, [photo]);
+    return key;
+  });
+  const items: LibraryItem[] = [];
+  photos.forEach((photo, position) => {
+    const key = keys[position];
+    const members = candidates.get(key);
+    if (!members) return;
+    if (members.length > 1 && members.some((member) => RAW_EXTENSIONS.has(member.extension))) {
+      const primary = members.find((member) => RENDERED_EXTENSIONS.has(member.extension));
+      if (primary) {
+        items.push({ key: `pair:${key}`, kind: "pair", primary, photos: members });
+        candidates.delete(key);
+        return;
+      }
+    }
+    items.push(single(photo));
+  });
   return items;
 }
 
-export function buildBurstGroups(items: LibraryItem[], gapMs = 1500): BurstGroup[] {
+export function buildBurstGroups(items: LibraryItem[], gapMs = 1500, index?: PhotoIndex): BurstGroup[] {
   const byFolder = new Map<string, { photo: Photo; timestamp: number }[]>();
   for (const item of items) {
-    const timestamp = captureTime(item.primary.capturedAt);
+    const timestamp = index?.get(item.primary.relativePath)?.timestamp ?? captureTime(item.primary.capturedAt);
     if (!timestamp) continue;
     const folder = folderOf(item.primary.relativePath);
     const list = byFolder.get(folder);
@@ -198,7 +243,6 @@ export function selectionForItem(
 ) {
   const item = items[index];
   if (!item) return { selection, anchor };
-  const selected = new Set(selection);
   const paths = item.photos.map((photo) => photo.relativePath);
   if (modifiers.shiftKey && anchor !== null) {
     const start = Math.min(anchor, index);
@@ -210,6 +254,7 @@ export function selectionForItem(
     };
   }
   if (modifiers.metaKey || modifiers.ctrlKey) {
+    const selected = new Set(selection);
     const allSelected = paths.every((path) => selected.has(path));
     paths.forEach((path) => (allSelected ? selected.delete(path) : selected.add(path)));
     return { selection: [...selected], anchor: index };

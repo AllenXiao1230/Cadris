@@ -36,19 +36,20 @@ import { useViewportPanZoom } from "./hooks/useViewportPanZoom";
 import { emptyAdvancedFilter, GRID_GAP, GRID_PADDING, shortcutGroups } from "./lib/constants";
 import {
   captureDateKey,
-  captureTime,
   comparePhotoNames,
-  comparePhotoNamesNumeric,
   isMacPlatform,
   shortcutLabel,
   undoShortcutLabel,
 } from "./lib/format";
 import { GLASS_DIALOG_OPTICS, GLASS_POPOVER_OPTICS } from "./lib/glassOptics";
 import {
+  applyPhotoChanges,
   buildBurstGroups,
   buildLibraryItems,
   collapseBurstItems,
   galleryRowForIndex,
+  indexPhotos,
+  scanOrder,
   rowAt,
   selectionForItem,
   thumbnailCacheKeys,
@@ -168,7 +169,7 @@ export default function App() {
   } = useViewportPanZoom();
 
   const [root, setRoot] = useState("");
-  const [photos, setPhotos] = useState<Photo[]>([]);
+  const [{ photos, photoIndex }, setLibrary] = useState(() => ({ photos: [] as Photo[], photoIndex: indexPhotos([]) }));
   const [ratiosByPath, setRatiosByPath] = useState<Record<string, number>>({});
   const [active, setActive] = useState(0);
   const [view, setView] = useState<View>("grid");
@@ -267,7 +268,7 @@ export default function App() {
   });
 
   const {
-    assistance,
+    assistanceByPath,
     aiModelStatus,
     aiDownloadProgress,
     aiAnalysisProgress,
@@ -300,17 +301,11 @@ export default function App() {
     [semanticMatches],
   );
   const selectedPaths = useMemo(() => new Set(selection), [selection]);
-  const photoByPath = useMemo(() => new Map(photos.map((photo) => [photo.relativePath, photo])), [photos]);
-  const photoIndexByPath = useMemo(() => new Map(photos.map((photo, index) => [photo.relativePath, index])), [photos]);
-  const capturedAtMsByPath = useMemo(
-    () => new Map(photos.map((photo) => [photo.relativePath, captureTime(photo.capturedAt)])),
-    [photos],
-  );
+  const orderedEntries = useMemo(() => scanOrder(photoIndex, sortBy), [photoIndex, sortBy]);
   const failedPreviewPaths = useMemo(
     () => new Set(cacheStatus?.failures.map((failure) => failure.relativePath) ?? []),
     [cacheStatus?.failures],
   );
-  const assistanceByPath = useMemo(() => new Map(Object.entries(assistance)), [assistance]);
 
   const visible = useMemo(() => {
     const term = search.trim().toLocaleLowerCase();
@@ -321,7 +316,7 @@ export default function App() {
     const minSizeBytes = advancedFilter.minSize ? Number(advancedFilter.minSize) * 1_000_000 : 0;
     const maxSizeBytes = advancedFilter.maxSize ? Number(advancedFilter.maxSize) * 1_000_000 : 0;
 
-    const matches = photos.filter((photo) => {
+    function matchesFilter(photo: Photo) {
       if (filter !== "all" && photo.decision !== filter) return false;
       if (advancedFilter.camera && photo.camera !== advancedFilter.camera) return false;
       if (advancedFilter.lens && photo.lens !== advancedFilter.lens) return false;
@@ -350,24 +345,19 @@ export default function App() {
       if (!term) return true;
       if (semanticMode && semanticMatches) return semanticScoreByPath.has(photo.relativePath);
       if (searchResults) return searchPaths.has(photo.relativePath);
-      return [photo.name, photo.camera, photo.lens]
-        .filter((value): value is string => Boolean(value))
-        .some((value) => value.toLocaleLowerCase().includes(term));
-    });
+      return photo.name.toLocaleLowerCase().includes(term) || photo.camera?.toLocaleLowerCase().includes(term) || photo.lens?.toLocaleLowerCase().includes(term);
+    }
+    const matches: Photo[] = [];
+    for (let i = 0; i < photos.length; i++) {
+      const photo = photos[orderedEntries ? orderedEntries[i].position : i];
+      if (matchesFilter(photo)) matches.push(photo);
+    }
+    if (orderedEntries && !(semanticMode && term && semanticMatches)) return matches;
     return matches.sort((left, right) => {
       if (semanticMode && term && semanticMatches) {
         const rightSem = semanticScoreByPath.get(right.relativePath) ?? -1;
         const leftSem = semanticScoreByPath.get(left.relativePath) ?? -1;
         if (rightSem !== leftSem) return rightSem - leftSem;
-      }
-      if (sortBy === "name-desc") return comparePhotoNamesNumeric(right.name, left.name);
-      if (sortBy === "captured-newest") {
-        return (capturedAtMsByPath.get(right.relativePath) ?? 0) - (capturedAtMsByPath.get(left.relativePath) ?? 0)
-          || comparePhotoNames(left.name, right.name);
-      }
-      if (sortBy === "captured-oldest") {
-        return (capturedAtMsByPath.get(left.relativePath) ?? 0) - (capturedAtMsByPath.get(right.relativePath) ?? 0)
-          || comparePhotoNames(left.name, right.name);
       }
       if (sortBy === "rating-desc") return right.rating - left.rating || comparePhotoNames(left.name, right.name);
       if (sortBy === "quality-desc") {
@@ -375,12 +365,12 @@ export default function App() {
         const leftScore = assistanceByPath.get(left.relativePath)?.qualityScore ?? -1;
         return rightScore - leftScore || comparePhotoNames(left.name, right.name);
       }
-      return comparePhotoNamesNumeric(left.name, right.name);
+      return 0; // Stable sort preserves the precomputed name or capture order on tied scores.
     });
-  }, [photos, filter, search, searchPaths, searchResults, semanticMode, semanticMatches, semanticScoreByPath, sortBy, advancedFilter, assistanceByPath, failedPreviewPaths, capturedAtMsByPath]);
+  }, [photos, filter, search, searchPaths, searchResults, semanticMode, semanticMatches, semanticScoreByPath, sortBy, advancedFilter, assistanceByPath, failedPreviewPaths, orderedEntries]);
 
-  const preLibraryItems = useMemo(() => buildLibraryItems(visible), [visible]);
-  const preBurstGroups = useMemo(() => buildBurstGroups(preLibraryItems, burstGapMs), [preLibraryItems, burstGapMs]);
+  const preLibraryItems = useMemo(() => buildLibraryItems(visible, photoIndex), [visible, photoIndex]);
+  const preBurstGroups = useMemo(() => buildBurstGroups(preLibraryItems, burstGapMs, photoIndex), [preLibraryItems, burstGapMs, photoIndex]);
   const preBurstPaths = useMemo(
     () => new Set(advancedFilter.burstOnly ? preBurstGroups.flatMap((group) => group.photos.map((photo) => photo.relativePath)) : []),
     [preBurstGroups, advancedFilter.burstOnly],
@@ -393,8 +383,8 @@ export default function App() {
     [preLibraryItems, advancedFilter.burstOnly, advancedFilter.pairedOnly, preBurstPaths],
   );
   const burstGroups = useMemo(
-    () => (advancedFilter.burstOnly || advancedFilter.pairedOnly ? buildBurstGroups(filteredLibraryItems, burstGapMs) : preBurstGroups),
-    [advancedFilter.burstOnly, advancedFilter.pairedOnly, burstGapMs, filteredLibraryItems, preBurstGroups],
+    () => (advancedFilter.burstOnly || advancedFilter.pairedOnly ? buildBurstGroups(filteredLibraryItems, burstGapMs, photoIndex) : preBurstGroups),
+    [advancedFilter.burstOnly, advancedFilter.pairedOnly, burstGapMs, filteredLibraryItems, preBurstGroups, photoIndex],
   );
   const libraryItems = useMemo(
     () => (collapseBursts
@@ -402,17 +392,29 @@ export default function App() {
       : filteredLibraryItems),
     [collapseBursts, filteredLibraryItems, burstGroups, burstBestFrames, assistanceByPath, expandedBursts],
   );
-  const actionablePaths = useMemo(() => new Set(libraryItems.flatMap((item) => item.photos.map((photo) => photo.relativePath))), [libraryItems]);
-  const selectedItems = useMemo(
-    () => selectedPaths.size ? libraryItems.filter((item) => item.photos.some((photo) => selectedPaths.has(photo.relativePath))) : [],
-    [libraryItems, selectedPaths],
-  );
-  const selectedPhotos = useMemo(() => {
-    const selected = selection
-      .map((relativePath) => photoByPath.get(relativePath))
-      .filter((photo): photo is Photo => photo !== undefined && actionablePaths.has(photo.relativePath));
-    return selected.sort((left, right) => (photoIndexByPath.get(left.relativePath) ?? 0) - (photoIndexByPath.get(right.relativePath) ?? 0));
-  }, [selection, photoByPath, photoIndexByPath, actionablePaths]);
+  const visibleIndexByPath = useMemo(() => {
+    const index = new Map<string, number>();
+    libraryItems.forEach((item, position) => {
+      for (const photo of item.photos) index.set(photo.relativePath, position);
+    });
+    return index;
+  }, [libraryItems]);
+  const { selectedItems, selectedPhotos } = useMemo(() => {
+    const positions = new Set<number>();
+    const selected: number[] = [];
+    for (const path of selection) {
+      const visibleIndex = visibleIndexByPath.get(path);
+      const entry = photoIndex.get(path);
+      if (visibleIndex === undefined || !entry) continue;
+      positions.add(visibleIndex);
+      selected.push(entry.position);
+    }
+    // The dock counts pairs in display order. Batch writes use individual files in scan order.
+    return {
+      selectedItems: [...positions].sort((a, b) => a - b).map((i) => libraryItems[i]),
+      selectedPhotos: selected.sort((a, b) => a - b).map((i) => photos[i]),
+    };
+  }, [selection, visibleIndexByPath, photoIndex, libraryItems, photos]);
   const burstByPhoto = useMemo(() => {
     const next = new Map<string, BurstInfo>();
     burstGroups.forEach((group) => group.photos.forEach((photo, position) => next.set(photo.relativePath, { position, total: group.photos.length, group })));
@@ -421,15 +423,18 @@ export default function App() {
   const currentItem = libraryItems[active] ?? libraryItems[0];
   const current = currentItem?.primary;
   const comparisonPhotos = useMemo(
-    () => comparison.map((relativePath) => photoByPath.get(relativePath)).filter((photo): photo is Photo => Boolean(photo)),
-    [comparison, photoByPath],
+    () => comparison.flatMap((path) => {
+      const entry = photoIndex.get(path);
+      return entry ? [photos[entry.position]] : [];
+    }),
+    [comparison, photoIndex, photos],
   );
   const currentBurst = current ? burstByPhoto.get(current.relativePath) : undefined;
   const aiBestPhotos = useMemo(
-    () => photos
-      .filter((photo) => assistanceByPath.get(photo.relativePath)?.recommendedBest)
-      .sort((left, right) => (assistanceByPath.get(right.relativePath)?.qualityScore ?? 0) - (assistanceByPath.get(left.relativePath)?.qualityScore ?? 0)),
-    [photos, assistanceByPath],
+    () => showAdvancedFilters && assistanceByPath.size
+      ? photos.filter((photo) => assistanceByPath.get(photo.relativePath)?.recommendedBest)
+      : [],
+    [photos, assistanceByPath, showAdvancedFilters],
   );
   const reviewed = stats.all - stats.unreviewed;
 
@@ -568,7 +573,7 @@ export default function App() {
     if (changedLibrary) {
       clearThumbnailCache();
       clearAssistance();
-      setPhotos([]);
+      setLibrary({ photos: [], photoIndex: indexPhotos([]) });
       setRatiosByPath({});
       setActive(0);
       setView("grid");
@@ -588,9 +593,9 @@ export default function App() {
     try {
       const data = await tauriApi.scanLibrary(folder, previewProfile);
       if (!isCurrentScan()) return;
-      const availablePaths = new Set(data.map((photo) => photo.relativePath));
+      const availablePaths = indexPhotos(data);
       const reviewedCount = data.filter((photo) => photo.decision !== "unreviewed").length;
-      setPhotos(data);
+      setLibrary({ photos: data, photoIndex: availablePaths });
       rememberRecentLibrary(folder, data.length, reviewedCount);
       if (changedLibrary) {
         setActive(0);
@@ -619,7 +624,8 @@ export default function App() {
       const tools = await refreshLibraryTools(folder, libGen);
       if (!isCurrentScan()) return;
       if (changedLibrary && tools?.session?.activePath && data.length) {
-        const savedPhoto = data.find((photo) => photo.relativePath === tools.session?.activePath);
+        const savedEntry = availablePaths.get(tools.session.activePath);
+        const savedPhoto = savedEntry && data[savedEntry.position];
         const savedFilter = tools.session.activeFilter;
         if (savedPhoto && (data[0]?.relativePath !== savedPhoto.relativePath || (savedFilter && savedFilter !== "all"))) {
           setResumeOffer({
@@ -667,7 +673,8 @@ export default function App() {
   }
 
   function addAiBestToComparison() {
-    const paths = aiBestPhotos
+    const paths = [...aiBestPhotos]
+      .sort((left, right) => (assistanceByPath.get(right.relativePath)?.qualityScore ?? 0) - (assistanceByPath.get(left.relativePath)?.qualityScore ?? 0))
       .map((photo) => photo.relativePath)
       .filter((path) => !comparison.includes(path))
       .slice(0, Math.max(0, 8 - comparison.length));
@@ -910,7 +917,10 @@ export default function App() {
   } = useReviewActions({
     root,
     photos,
-    setPhotos,
+    updatePhotos: (...changes) => setLibrary((library) => ({
+      ...library,
+      photos: applyPhotoChanges(library.photos, library.photoIndex, changes),
+    })),
     selectedPhotos,
     currentItem,
     current,
@@ -1030,8 +1040,8 @@ export default function App() {
     }
     preferredActivePathRef.current = targetPath;
     followActiveRef.current = true;
-    const directIndex = libraryItems.findIndex((item) => item.photos.some((photo) => photo.relativePath === targetPath));
-    if ((!targetFilter || targetFilter === filter) && directIndex >= 0) {
+    const directIndex = visibleIndexByPath.get(targetPath);
+    if ((!targetFilter || targetFilter === filter) && directIndex !== undefined) {
       setActive(directIndex);
       preferredActivePathRef.current = null;
     }
@@ -1260,17 +1270,17 @@ export default function App() {
   useEffect(() => { setActive(0); setSelection([]); setSelectionAnchor(null); }, [filter, search, sortBy, advancedFilter]);
   useEffect(() => {
     setSelection((items) => {
-      const visibleSelection = items.filter((path) => actionablePaths.has(path));
+      const visibleSelection = items.filter((path) => visibleIndexByPath.has(path));
       return visibleSelection.length === items.length ? items : visibleSelection;
     });
-  }, [actionablePaths]);
+  }, [visibleIndexByPath]);
   useEffect(() => {
     const preferredPath = preferredActivePathRef.current;
     if (!preferredPath) return;
-    const nextIndex = libraryItems.findIndex((item) => item.photos.some((photo) => photo.relativePath === preferredPath));
-    if (nextIndex >= 0) setActive(nextIndex);
+    const nextIndex = visibleIndexByPath.get(preferredPath);
+    if (nextIndex !== undefined) setActive(nextIndex);
     preferredActivePathRef.current = null;
-  }, [libraryItems]);
+  }, [visibleIndexByPath]);
   useEffect(() => { setActive((index) => Math.max(0, Math.min(index, Math.max(libraryItems.length - 1, 0)))); }, [libraryItems.length]);
   useEffect(() => { resetLoupe(); setActiveFaceIndex(-1); }, [current?.relativePath, resetLoupe]);
   useEffect(() => {
@@ -1280,10 +1290,10 @@ export default function App() {
   }, [view, settings, current?.relativePath, loupeStageRef]);
   useEffect(() => {
     setComparison((items) => {
-      const next = items.filter((relativePath) => photoByPath.has(relativePath));
+      const next = items.filter((relativePath) => photoIndex.has(relativePath));
       return next.length === items.length ? items : next;
     });
-  }, [photoByPath]);
+  }, [photoIndex]);
   useEffect(() => {
     const viewport = gridViewportRef.current;
     if (!viewport) return;
@@ -1903,7 +1913,6 @@ export default function App() {
             gridSize={gridSize}
             current={current}
             selectedCount={selectedItems.length}
-            selectionLength={selectedItems.length}
             comparison={comparison}
             saving={saving}
             shortcuts={shortcuts}
@@ -1964,7 +1973,7 @@ export default function App() {
             libraryName={root ? root.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || root : "Cadris"}
             allPhotos={photos}
             visiblePhotos={visible}
-            assistanceByPath={assistance}
+            assistanceByPath={assistanceByPath}
             onClose={() => setAnalyticsOpen(false)}
             onExportReport={exportAnalyticsReport}
             onNotify={notify}

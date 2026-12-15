@@ -27,6 +27,24 @@ describe("thumbnail request queue", () => {
     expect(calls).toEqual(["original", "grid"]);
   });
 
+  it("preserves per-variant order when a shared request loses a consumer", async () => {
+    vi.useFakeTimers();
+    const calls: string[] = [];
+    const load = (key: string) => async () => { calls.push(key); return key; };
+    const first = acquireThumbnail("a", "grid", load("a"));
+    const second = acquireThumbnail("b", "grid", load("b"));
+    const shared = acquireThumbnail("a", "grid", load("duplicate"));
+    const cancelled = acquireThumbnail("c", "detail", load("cancelled"));
+    const detail = acquireThumbnail("d", "detail", load("d"));
+    const original = acquireThumbnail("e", "original", load("e"));
+    first.release();
+    cancelled.release();
+    await vi.advanceTimersByTimeAsync(32);
+    expect(calls).toEqual(["e", "d", "a", "b"]);
+    await expect(Promise.all([shared.promise, second.promise, detail.promise, original.promise, cancelled.promise]))
+      .resolves.toEqual(["a", "b", "d", "e", ""]);
+  });
+
   it("limits thumbnail work to six concurrent loads", async () => {
     vi.useFakeTimers();
     const complete: (() => void)[] = [];

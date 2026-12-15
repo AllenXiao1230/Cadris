@@ -35,7 +35,7 @@ type UsePhotoKeyboardOptions = {
   toggleComparison: () => void;
   decision: (decision: Decision, fromShortcut?: boolean) => Promise<void>;
   rating: (rating: number, fromShortcut?: boolean) => Promise<void>;
-  colorLabel: (color: ColorLabel, fromShortcut?: boolean) => Promise<void>;
+  colorLabel: (color: ColorLabel) => Promise<void>;
   onRevealCurrent: () => void;
   onOpenExternalEditor: () => void;
   undo: () => Promise<void>;
@@ -176,7 +176,7 @@ export function usePhotoKeyboard(initialOptions: UsePhotoKeyboardOptions) {
       if (ratingAction) { void options.rating(Number(ratingAction.slice(-1)), true); return; }
       const colorAction = (["color-red", "color-yellow", "color-blue", "color-purple"] as const).find((action) => pressed === options.shortcuts[action]);
       if (colorAction) {
-        void options.colorLabel(colorAction.replace("color-", "") as ColorLabel, true);
+        void options.colorLabel(colorAction.replace("color-", "") as ColorLabel);
         return;
       }
       const isZoomIn = pressed === options.shortcuts["zoom-in"] || (options.shortcuts["zoom-in"] === "=" && pressed === "+");

@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { AssistanceResult, GalleryRow, Photo } from "../types/photo";
 import {
+  applyPhotoChanges,
+  indexPhotos,
+  scanOrder,
   buildBurstGroups,
   buildLibraryItems,
   collapseBurstItems,
@@ -23,6 +26,44 @@ const photo = (relativePath: string, extension = "JPG", capturedAt?: string): Ph
 });
 
 describe("photo library model", () => {
+  it("keeps numeric and date order stable across review changes and rescans", () => {
+    const photos = [
+      photo("a/10.JPG", "JPG", "2026:10:11 10:00:00"),
+      photo("a/2.JPG", "JPG", "2026:10:11 10:00:01"),
+      photo("b/2.JPG"),
+    ];
+    const index = indexPhotos(photos);
+    const order = scanOrder(index, "name-asc")!;
+    expect(order.map((entry) => entry.position)).toEqual([1, 2, 0]);
+    expect(scanOrder(index, "name-desc")!.map((entry) => entry.position)).toEqual([0, 1, 2]);
+    expect(scanOrder(index, "captured-newest")!.map((entry) => entry.position)).toEqual([1, 0, 2]);
+    expect(scanOrder(index, "captured-oldest")!.map((entry) => entry.position)).toEqual([2, 0, 1]);
+    expect(scanOrder(index, "rating-desc")).toBeNull();
+    expect(scanOrder(index, "quality-desc")).toBeNull();
+
+    const edited = applyPhotoChanges(photos, index, [
+      { paths: ["a/2.JPG", "removed.JPG"], patch: { decision: "keep" } },
+      { paths: ["a/2.JPG"], patch: { rating: 4, note: "test" } },
+    ]);
+    expect(edited[order[0].position]).toMatchObject({ decision: "keep", rating: 4, note: "test" });
+    expect(photos[1].decision).toBe("unreviewed");
+    expect(edited[0]).toBe(photos[0]);
+    expect(edited[2]).toBe(photos[2]);
+    expect(indexPhotos(edited.slice(1)).get("a/2.JPG")?.position).toBe(0);
+  });
+
+  it("pairs only visible partners and keeps separate folders and unmatched formats in place", () => {
+    const photos = [
+      photo("day/a.RAF", "RAF"), photo("day/b.JPG"), photo("day/A.JPG"),
+      photo("day/b.PNG", "PNG"), photo("other/a.JPG"),
+    ];
+    const index = indexPhotos(photos);
+    const items = buildLibraryItems(photos, index);
+    expect(items.map((item) => item.primary.relativePath)).toEqual(["day/A.JPG", "day/b.JPG", "day/b.PNG", "other/a.JPG"]);
+    expect(items[0].photos).toEqual([photos[0], photos[2]]);
+    expect(buildLibraryItems(photos.filter((p) => p !== photos[2]), index).every((item) => item.kind === "photo")).toBe(true);
+  });
+
   it("keeps RAW and rendered partners in one selection item", () => {
     const items = buildLibraryItems([photo("set/frame.RAF", "RAF"), photo("set/frame.JPG")]);
     expect(items).toHaveLength(1);

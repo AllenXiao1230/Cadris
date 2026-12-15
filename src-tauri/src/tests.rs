@@ -286,6 +286,42 @@ fn thumbnail_cache_uses_native_preview_urls_and_reuses_files() {
 }
 
 #[test]
+fn preview_eviction_keeps_live_tokens_and_discards_stale_urls() {
+    use crate::core::protocol::{evict_preview_outside_root, evict_preview_paths};
+    use crate::models::PreviewSource;
+
+    let root = test_directory("eviction");
+    let folder = root.join("album");
+    fs::create_dir_all(&folder).unwrap();
+    let state = PreviewState::default();
+    let register = |path: &Path| {
+        fs::write(path, b"preview").unwrap();
+        let source = PreviewSource {
+            path: path.to_owned(),
+            mime: "image/jpeg",
+        };
+        let url = register_preview_source(&state, source).unwrap();
+        url.rsplit('/').next().unwrap().to_owned()
+    };
+    let first = folder.join("a.jpg");
+    let a = register(&first);
+    let b = register(&folder.join("b.jpg"));
+    let other = register(&root.join("other.jpg"));
+    assert_eq!(register(&first), a);
+    evict_preview_outside_root(&state, &folder);
+    assert!(preview_source_for_token(&state, &other).is_none());
+    assert!(preview_source_for_token(&state, &a).is_some());
+    evict_preview_paths(
+        &state,
+        &[first.clone(), first.clone(), root.join("unknown.jpg")],
+    );
+    assert!(preview_source_for_token(&state, &a).is_none());
+    assert_ne!(register(&first), a);
+    assert_eq!(register(&folder.join("b.jpg")), b);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn thumbnail_path_uses_deterministic_blake3_hash() {
     let directory = test_directory("blake3-path");
     let a = thumbnail_path(
@@ -1058,6 +1094,15 @@ fn unresolved_migration_conflict_survives_second_scan() {
     // Scan 2: before.jpg is no longer in library_photos, yet the conflict must survive!
     let indexed_2 = read_indexed_photos(&connection).unwrap();
     let decisions_2 = read_decisions(&connection).unwrap();
+    let mut current_paths = current_paths;
+    let mut fp_after = fp_after;
+    for (name, fingerprint) in [
+        ("after-c.jpg", "same-photo"),
+        ("different.jpg", "unrelated"),
+    ] {
+        current_paths.insert(name.into());
+        fp_after.insert(name.into(), fingerprint.into());
+    }
     migrate_renamed_decisions(
         &mut connection,
         &indexed_2,
@@ -1067,14 +1112,17 @@ fn unresolved_migration_conflict_survives_second_scan() {
     )
     .unwrap();
 
-    let count: i64 = connection
+    let candidates: String = connection
         .query_row(
-            "SELECT COUNT(*) FROM decision_migration_conflicts WHERE old_path = 'before.jpg'",
+            "SELECT candidate_paths_json FROM decision_migration_conflicts WHERE old_path = 'before.jpg'",
             [],
             |row| row.get(0),
         )
         .unwrap();
-    assert_eq!(count, 1);
+    assert_eq!(
+        serde_json::from_str::<Vec<String>>(&candidates).unwrap(),
+        ["after-a.jpg", "after-b.jpg", "after-c.jpg"]
+    );
     drop(connection);
     fs::remove_dir_all(&directory).unwrap();
 }
@@ -1292,6 +1340,37 @@ fn copy_picks_skips_matching_files_and_suffixes_conflicts_without_touching_origi
 }
 
 #[test]
+fn targeted_xmp_sync_reads_only_selected_paths_and_can_clear_metadata() {
+    use crate::core::export::{read_export_rows, sync_inplace_xmp_sidecars};
+    let root = test_directory("targeted-xmp");
+    fs::create_dir_all(&root).unwrap();
+    let mut conn = open_manifest(&root).unwrap();
+    let paths = ["a.jpg", "b's.jpg", "c.jpg"];
+    let photos = paths.map(|name| test_photo(&root, name));
+    let fingerprints = paths
+        .into_iter()
+        .map(|p| (p.to_string(), p.to_string()))
+        .collect();
+    index_photos(&mut conn, &photos, &fingerprints, &HashMap::new()).unwrap();
+    assert!(read_export_rows(&conn, Some(&[])).unwrap().is_empty());
+    let selected = ["b's.jpg", "missing.jpg", "a.jpg", "a.jpg"].map(String::from);
+    let rows = read_export_rows(&conn, Some(&selected)).unwrap();
+    assert_eq!(
+        rows.iter()
+            .map(|row| row.relative_path.as_str())
+            .collect::<Vec<_>>(),
+        ["a.jpg", "b's.jpg"]
+    );
+    let sync = sync_inplace_xmp_sidecars(&root, rows, true).unwrap();
+    assert_eq!(sync.written, 2);
+    assert!(root.join("a.xmp").is_file());
+    assert!(!root.join("c.xmp").exists());
+    assert_eq!(read_export_rows(&conn, None).unwrap().len(), 3);
+    drop(conn);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn inplace_xmp_merge_preserves_existing_develop_settings_and_imports_back() {
     use crate::core::export::{
         import_external_decisions_impl, merge_xmp_content, read_export_rows,
@@ -1319,8 +1398,8 @@ fn inplace_xmp_merge_preserves_existing_develop_settings_and_imports_back() {
         [],
     )
     .unwrap();
-    let rows = read_export_rows(&conn).unwrap();
-    let sync = sync_inplace_xmp_sidecars(&root, rows, None).unwrap();
+    let rows = read_export_rows(&conn, None).unwrap();
+    let sync = sync_inplace_xmp_sidecars(&root, rows, false).unwrap();
     assert_eq!(sync.written, 1);
     assert!(root.join("shot.xmp").is_file());
 

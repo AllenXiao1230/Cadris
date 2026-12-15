@@ -148,7 +148,7 @@ const ISO_ORDER = [
 export function computeLibraryAnalytics(
   photos: Photo[],
   scopeLabel: string,
-  assistanceByPath: Record<string, AssistanceResult> = {},
+  assistanceByPath: ReadonlyMap<string, AssistanceResult> = new Map(),
 ): LibraryAnalyticsReport {
   let totalBytes = 0;
   let keep = 0;
@@ -184,7 +184,7 @@ export function computeLibraryAnalytics(
     const color = photo.colorLabel ?? "none";
     colorCounts[color] = (colorCounts[color] ?? 0) + 1;
 
-    const ai = assistanceByPath[photo.relativePath];
+    const ai = assistanceByPath.get(photo.relativePath);
     if (ai) {
       analyzedCount += 1;
       if (ai.blurHint) blurCount += 1;
