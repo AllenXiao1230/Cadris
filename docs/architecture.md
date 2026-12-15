@@ -26,7 +26,12 @@ Cadris/
 │   │   ├── library.test.ts            # 圖庫規則 Node 單元測試
 │   │   ├── thumbnailCache.ts          # 預覽來源 LRU 快取、世代防護與優先權排程佇列
 │   │   ├── thumbnailCache.test.ts     # 排程佇列、世代競爭與併發上限測試
+│   │   ├── loupe.ts                   # macOS Retina 1:1 像素密度量測與實繪尺寸定位
+│   │   ├── previewFailure.ts          # 預覽失敗原因分類與使用者提示文案
+│   │   ├── previewFailure.test.ts     # 預覽失敗分類單元測試
+│   │   ├── radioKeys.ts               # 分段切換與選單方向鍵導覽輔助
 │   │   ├── imageDiagnostics.ts        # RGB 直方圖、曝光溢位與 Sobel 對焦峰值純演算法
+│   │   ├── imageDiagnostics.test.ts   # 影像診斷演算法單元測試
 │   │   ├── diagnosticsRunner.ts       # Web Worker 非同步影像診斷排程器（自動降級主執行緒）
 │   │   ├── analytics.ts               # 審片統計、器材／曝光／色域彙整與 Markdown 交片報告格式化
 │   │   └── analytics.test.ts          # 審片統計與 Markdown 報表單元測試
@@ -38,13 +43,14 @@ Cadris/
 │   │   ├── useReviewActions.ts        # 旗標、星等、色彩標籤、備註、復原與批次套用邏輯
 │   │   ├── useDeliveryTools.ts        # 複製精選、XMP 合併、匯入決定與外部編輯器整合
 │   │   ├── useCommandPaletteItems.ts  # 分類選單和命令面板共用的指令、可用狀態與快捷鍵
+│   │   ├── useDialogFocus.ts          # 彈窗初始焦點、Tab 循環、Esc 關閉與焦點復原
 │   │   ├── usePreferences.ts          # 偏好設定狀態與持久化同步
 │   │   ├── useViewportPanZoom.ts      # 單張／比較檢視縮放與平移控制
 │   │   └── usePhotoKeyboard.ts        # 全域鍵盤操作與快捷鍵錄製
 │   └── components/
 │       ├── liquid-glass/              # WebGL2 液態玻璃引擎（源自 bilalgursen/liquid-glass：engine、dom-snapshot、GlassLayer、GlassLens）
 │       ├── common/                    # 共用元件（CachedPhotoImage、ErrorBoundary、Icon）
-│       ├── layout/                    # 殼層版面元件（Header、Toolbar、BottomDock、Empty、Progress、Banner、CommandMenus、CommandPalette、ResumeSessionBanner、CopyPicksDialog、AnalyticsReportDialog）
+│       ├── layout/                    # 殼層版面元件（AppHeader、LibraryToolbar、BottomDock、EmptyLibraryState、BackgroundActivity、ReviewCompleteBanner、CommandMenus、CommandPalette、ResumeSessionBanner、CopyPicksDialog、AnalyticsReportDialog）
 │       ├── gallery/                   # 虛擬化圖庫、進階篩選與 AI 批次預覽（GalleryView、AdvancedFilters、AiBatchApplyDialog）
 │       ├── review/                    # 單張、直方圖、底片帶、比較與雙螢幕視窗（LoupeView、LoupeHistogram、LoupeFilmstrip、CompareView、SecondaryLoupeApp）
 │       └── settings/                  # 設定頁面、分區導覽與說明框（SettingsPage、SettingsLayout、SettingsHelp）
@@ -89,9 +95,12 @@ Cadris/
 │   ├── architecture.md                # 本文件
 │   ├── task-log.md                    # 專案任務完成紀錄
 │   ├── release-smoke-test.md          # 發行前實機驗收清單
+│   ├── performance-ui-review.md       # 選片效能與介面檢查紀錄
 │   └── assets/icon-concepts/          # 應用程式圖示設計草稿（不參與打包）
-├── e2e/cadris.spec.ts                 # Playwright 瀏覽器端對端流程測試
-├── scripts/check-theme-contrast.mjs   # WCAG 對比度與 CSS token 檢查腳本
+├── e2e/cadris.spec.ts                 # Playwright 瀏覽器端對端流程測試（Chromium 與 WebKit Retina）
+├── scripts/
+│   ├── check-theme-contrast.mjs       # WCAG 對比度與 CSS token 檢查腳本
+│   └── verify-macos-bundle.sh         # macOS App 封裝與掛載 DMG 簽章完整性驗證
 └── public/cadris-logo.svg             # 介面標誌
 ```
 
@@ -100,7 +109,7 @@ Cadris/
 Cadris 採「前端管理檢視與互動狀態、Rust 負責檔案系統與持久化真相來源」的分層：
 
 - **前端（React / TypeScript）**
-  - 管理篩選、排序、選取、比較清單、最多 50 步復原堆疊、單張縮放／平移與虛擬化捲動。
+  - 管理篩選、排序、選取、比較清單、最多 50 步復原堆疊、單張縮放／平移與虛擬化捲動；重用圖庫索引與排序資訊，並由 `src/lib/loupe.ts` 依 macOS 螢幕像素密度計算單張 1:1 實繪尺寸與診斷疊層座標，在視窗縮放或更換螢幕時重新量測。
   - 透過 `src/lib/thumbnailCache.ts` 限制同時預覽請求上限（最多 6 個併發），依 `original > detail > grid` 優先排程，主視窗與副視窗共用排程。在單張檢視停留 350 ms 後，預先取得下一張的完整尺寸預覽來源。預載設為 0 或開啟設定時停止推測性預載，元件卸載時取消尚未啟動的佇列項目。
   - 僅將使用者介面偏好（主題、快捷鍵、格點大小／模式、預覽設定等）儲存在 `localStorage`；所有照片決定一律經由 Tauri 命令寫入圖庫資料庫。
 - **後端（Rust / Tauri 2）**
@@ -124,6 +133,12 @@ Cadris 採「前端管理檢視與互動狀態、Rust 負責檔案系統與持�
 | `commands::library` | `ai_model_status` | 查詢目前硬體加速器（CoreML / DirectML / CPU）與離線 ONNX 模型安裝狀態 |
 | `commands::library` | `download_ai_models` | 下載並驗證離線 ONNX 模型至應用程式資料目錄（發送 `cadris://ai-download-progress`） |
 | `commands::library` | `delete_ai_models` | 移除已下載的離線 ONNX 模型檔案以釋放空間 |
+| `commands::library` | `semantic_model_status` | 查詢選配離線 CLIP 語意模型安裝狀態與大小 |
+| `commands::library` | `download_semantic_models` | 下載並驗證 CLIP ViT-B/32 INT8 語意模型（發送 `cadris://semantic-download-progress`） |
+| `commands::library` | `delete_semantic_models` | 移除已下載的離線語意模型檔案 |
+| `commands::library` | `index_semantic_library` | 增量建立圖庫 512 維語意向量並快取至 SQLite（發送 `cadris://semantic-index-progress`） |
+| `commands::library` | `semantic_search_library` | 以中英文自然語言描述檢索並排序相符照片 |
+| `commands::library` | `semantic_index_count` | 查詢目前已建立語意索引的照片數量 |
 | `commands::decisions` | `save_decisions_batch` | 在單一交易中批次儲存旗標、寫入歷程並排入 Finder 標籤同步 |
 | `commands::decisions` | `save_ratings_batch` | 在單一交易中批次儲存星等（0–5）與歷程 |
 | `commands::decisions` | `save_color_labels_batch` | 批次儲存色彩標籤（紅／黃／藍／紫／清除）並同步至 macOS Finder 標籤 |
@@ -151,6 +166,14 @@ Cadris 採「前端管理檢視與互動狀態、Rust 負責檔案系統與持�
 | `commands::tools` | `cache_status` | 查詢衍生快取佔用空間、磁碟可用空間、上限與失敗紀錄 |
 | `commands::tools` | `set_cache_limit` | 調整快取上限（256 MB–16 GB）並立即修剪超額檔案 |
 | `commands::tools` | `clear_thumbnail_cache` | 清除記憶體預覽 token 與 `.cadris/thumbnails/` 衍生快取 |
+| `commands::tools` | `export_report_file` | 將審片統計與交片報告匯出為 `.md` 或 `.json` 檔案 |
+| `commands::tools` | `check_app_update` | 使用者手動點擊時查詢 GitHub Releases 並比對語意版本 |
+| `commands::tools` | `open_release_url` | 驗證官方白名單後於系統瀏覽器開啟指定發行頁 |
+| `commands::tools` | `open_secondary_display` | 開啟獨立雙螢幕預覽視窗並自動定位至副螢幕 |
+| `commands::tools` | `close_secondary_display` | 關閉雙螢幕預覽視窗 |
+| `commands::tools` | `sync_secondary_display` | 將目前照片、旗標、色標、主題與 1:1 狀態同步至副視窗 |
+| `commands::tools` | `secondary_display_state` | 讀取副視窗目前保存的同步狀態 |
+| `commands::tools` | `secondary_display_open` | 查詢雙螢幕預覽視窗是否開啟 |
 
 ### 後端事件
 
@@ -158,7 +181,10 @@ Cadris 採「前端管理檢視與互動狀態、Rust 負責檔案系統與持�
 - `cadris://thumbnail-progress`：首次開啟或有未快取照片時，回報背景縮圖預熱的已完成張數、總數與完成狀態。
 - `cadris://ai-download-progress`：下載離線 ONNX 模型時的即時位元組進度與完成狀態。
 - `cadris://ai-analysis-progress`：執行 AI 品質分析時的逐張進度、使用引擎與完成狀態。
+- `cadris://semantic-download-progress`：下載離線 CLIP 語意模型時的即時位元組進度與完成狀態。
+- `cadris://semantic-index-progress`：建立圖庫語意向量索引時的逐張進度與完成狀態。
 - `cadris://copy-picks-progress`：複製精選照片至目的地時的逐檔進度與完成狀態。
+- `cadris://secondary-sync`：同步主視窗選取照片、主題、旗標、色標與 1:1 狀態至副螢幕預覽視窗。
 - `cadris://library-changed`：檔案系統監看器偵測到圖庫內照片新增、刪除、改名或寫入時發送，由使用者決定何時重掃。
 
 [BackgroundActivity](../src/components/layout/BackgroundActivity.tsx) 將工作進度整合在標頭。圖庫工作依根目錄過濾，模型下載在切換圖庫時仍會顯示。展開明細後，每項工作有個別的進度與計數。
@@ -191,7 +217,7 @@ Cadris 採「前端管理檢視與互動狀態、Rust 負責檔案系統與持�
 | 主題與樣式檢查 | `pnpm test:contrast` | 驗證八套主題文字／強調色對比度 ≥ 4.5:1、無未定義 CSS 變數與主題外硬編碼色碼 |
 | 前端型別與打包 | `pnpm build` | TypeScript strict 檢查與 Vite 正式建置 |
 | 前端單元測試 | `pnpm test` | Vitest（Node 與 jsdom 環境）驗證 RAW 配對、連拍分組、多選、快取鍵、影像診斷、縮圖排程器與關鍵元件 |
-| 瀏覽器流程測試 | `pnpm test:e2e` | Playwright 模擬 Tauri IPC 驗證鍵盤工作流、單張 1:1 縮放、曝光／峰值疊層、AI 批次預覽、交付對話框與響應式版面 |
-| Rust 靜態與單元測試 | `cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test` | SQLite Schema v11（含 AI 快取與色標佇列）、路徑安全、快取修剪、Canon CR3／RAF／TIFF 預覽、macOS `ImageIO`、Windows WIC（含 EXIF 旋轉）、`quick-xml` XMP 合併、Copy Picks、CoreML ONNX 與 Finder 標籤同步 |
+| 瀏覽器流程測試 | `pnpm test:e2e`（另於 macOS CI 以 `CADRIS_WEBKIT=1` 執行 WebKit 檢核） | Playwright 模擬 Tauri IPC 驗證鍵盤工作流、單張 1:1 縮放與 Retina 截圖像素清晰度、曝光／峰值疊層、AI 批次預覽、交付對話框與響應式版面 |
+| Rust 靜態與單元測試 | `cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test` | SQLite Schema v12（含色彩空間、AI 快取、語意向量與色標佇列）、路徑安全、快取修剪、Canon CR3／RAF／TIFF 預覽、macOS `ImageIO`、Windows WIC（含 EXIF 旋轉）、`quick-xml` XMP 合併、Copy Picks、CoreML ONNX 與 Finder 標籤同步 |
 | 雙平台發行管線 | `.github/workflows/release.yml` | 標籤 `v*.*.*` 觸發版本一致性與全套品質關卡、原生建置 macOS（`.dmg`／`.app.tar.gz`）與 Windows（`.msi`／NSIS `.exe`）、產出 `SHA256SUMS.txt` 與草稿 GitHub Release |
 | 發行前實機驗收 | 見 [release-smoke-test.md](release-smoke-test.md) | 實體 macOS／Windows 封裝程式與真實 JPEG / HEIC / RAW 測試圖庫驗證 |

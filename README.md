@@ -216,7 +216,7 @@ pnpm exec playwright install chromium
 pnpm test:e2e
 ```
 
-`pnpm test` 透過 Vitest 執行核心邏輯（Node 環境）與關鍵元件（jsdom 環境）單元測試。含 React 整合、鍵盤工作流、單張診斷、AI 批次套用、交付對話框與 Tauri 事件的操作流程由 `pnpm test:e2e` 在 Chromium 執行。Playwright 第一次執行前需安裝 Chromium；Linux CI 使用 `pnpm exec playwright install --with-deps chromium` 補齊系統相依套件。測試會自動啟動開發伺服器。`pnpm test:watch` 可在修改核心邏輯時持續執行單元測試。
+`pnpm test` 透過 Vitest 執行核心邏輯（Node 環境）與關鍵元件（jsdom 環境）單元測試。含 React 整合、鍵盤工作流、單張診斷、AI 批次套用、交付對話框與 Tauri 事件的操作流程由 `pnpm test:e2e` 在 Chromium 執行；另可用 `CADRIS_WEBKIT=1 pnpm exec playwright test --grep "Retina loupe|fits a full-size|fits tall|pans a zoomed photo" --workers=1` 在 WebKit 驗證 Retina 1:1 像素清晰度（需先 `pnpm exec playwright install webkit`）。Playwright 第一次執行前需安裝 Chromium；Linux CI 使用 `pnpm exec playwright install --with-deps chromium` 補齊系統相依套件。測試會自動啟動開發伺服器。`pnpm test:watch` 可在修改核心邏輯時持續執行單元測試。
 
 Rust 檢查與套件稽核：
 
@@ -229,7 +229,7 @@ pnpm audit:dependencies
 
 > 選配實機測試環境變數：設定 `CADRIS_TEST_ONNX_MODELS_DIR=<模型目錄>` 可加測本機 CoreML／DirectML 3 模型端對端推論；設定 `CADRIS_TEST_LIVE_DOWNLOAD=1` 可加測真實 HTTPS 模型下載與 BLAKE3 驗證。
 
-[Quality 工作流程](.github/workflows/quality.yml) 設定於 push 與 pull request 執行前端、Rust、相依套件稽核，以及 Windows 原生建置與 macOS 臨時簽署的 DMG 驗證；[Release 工作流程](.github/workflows/release.yml) 則於推送語意化版本標籤 `v*.*.*`（或手動觸發）時先通過全套品質與版本一致性關卡，再產出 macOS（`.dmg`、`.app.tar.gz`）與 Windows（`.msi`、NSIS `.exe`）安裝包、`SHA256SUMS.txt` 與草稿 GitHub Release（支援選配 Apple／Tauri 簽署與公證 secrets，未設定 Apple 憑證時，macOS 僅產出臨時簽署的測試包）。最新執行結果可查看 [GitHub Actions](https://github.com/AllenXiao1230/Cadris/actions)。
+[Quality 工作流程](.github/workflows/quality.yml) 設定於 push 與 pull request 執行前端、Rust、相依套件稽核，以及 Windows 原生建置、macOS WebKit Retina 1:1 像素檢查與臨時簽署 DMG 驗證；[Release 工作流程](.github/workflows/release.yml) 則於推送語意化版本標籤 `v*.*.*`（或手動觸發）時先通過全套品質與版本一致性關卡，再產出 macOS（`.dmg`、`.app.tar.gz`）與 Windows（`.msi`、NSIS `.exe`）安裝包、`SHA256SUMS.txt` 與草稿 GitHub Release（支援選配 Apple／Tauri 簽署與公證 secrets，未設定 Apple 憑證時，macOS 僅產出臨時簽署的測試包）。最新執行結果可查看 [GitHub Actions](https://github.com/AllenXiao1230/Cadris/actions)。
 
 Playwright 流程使用模擬的 Tauri 回應，不能取代真實桌面環境的照片預覽、Finder 標籤與格式相容性測試。原生驗證應使用測試用照片副本，確認開啟、預覽、批次決定、重新開啟後保留資料，以及平台標籤同步。每個候選版依照[發行前實機驗收清單](docs/release-smoke-test.md)記錄 JPEG、HEIC、RAW 與封裝程式的結果。
 
@@ -265,23 +265,23 @@ src/
 ├── App.tsx                 應用程式主殼、圖庫狀態與延遲載入（React.lazy）編排
 ├── styles/App.css          版面、八套主題 token 與互動樣式
 ├── types/photo.ts          領域模型、篩選與 IPC 型別
-├── lib/                    常數、格式化、偏好讀寫、圖庫規則、縮圖排程、影像診斷與單元測試
+├── lib/                    常數、格式化、偏好讀寫、圖庫規則、縮圖排程、單張像素量測、預覽錯誤分類、影像診斷與單元測試
 ├── workers/                背景 Web Worker（diagnostics.worker.ts 計算直方圖／溢位／對焦峰值）
-├── hooks/                  偏好、鍵盤、縮放平移、AI 輔助、審片動作、交片工具與命令面板 hooks
+├── hooks/                  偏好、鍵盤、縮放平移、彈窗焦點、AI 輔助、語意搜尋、審片動作、交片工具與命令面板 hooks
 └── components/
     ├── liquid-glass/       WebGL2 液態玻璃引擎（engine、dom-snapshot、GlassLayer、GlassLens）
     ├── common/             共用元件（CachedPhotoImage、ErrorBoundary、Icon）
-    ├── layout/             標頭、工具列、底部列、空白態、背景工作、續接橫幅、命令面板與複製精選彈窗
+    ├── layout/             標頭、工具列、分類選單、底部列、空白態、背景工作、續接橫幅、命令面板、統計報告與複製精選彈窗
     ├── gallery/            虛擬化圖庫、進階篩選與 AI 建議批次套用預覽彈窗
-    ├── review/             單張檢視、直方圖、底片帶與多張比較檢視
-    └── settings/           設定頁面（延遲載入 chunk）
+    ├── review/             單張檢視、直方圖、底片帶、多張比較與雙螢幕預覽視窗
+    └── settings/           設定頁面、分區導覽與說明框（延遲載入 chunk）
 src-tauri/
 ├── src/
 │   ├── main.rs             桌面程式入口
 │   ├── lib.rs              Tauri Builder、cadris-photo 協定註冊與命令總匯
 │   ├── models.rs           跨 IPC 序列化型別
 │   ├── commands/           依領域拆分的 Tauri 命令層（library、decisions、sessions、tools）
-│   ├── core/               核心模組（db、paths、scan、thumbnails/、protocol、sync、watcher、ai、assistance、copy_picks、export）
+│   ├── core/               核心模組（db、paths、scan、thumbnails/、image_budget、protocol、sync、watcher、ai、assistance、color、copy_picks、export、secondary、semantic、updater）
 │   └── tests.rs            Rust 單元與整合測試
 ├── capabilities/           Tauri 權限設定
 ├── icons/                  macOS／Windows 桌面應用程式圖示
@@ -290,10 +290,11 @@ docs/
 ├── architecture.md         前後端分層、IPC 命令表與快取／資料流架構說明
 ├── task-log.md             專案任務完成紀錄
 ├── release-smoke-test.md   發行前實機驗收清單
+├── performance-ui-review.md 選片效能與介面檢查紀錄
 └── assets/icon-concepts/   圖示設計草稿（不參與打包）
 public/                     靜態資源（應用程式標誌）
-e2e/                        Playwright 瀏覽器流程測試
-scripts/                    主題對比與 CSS token 檢查
+e2e/                        Playwright 瀏覽器流程測試（Chromium 與 WebKit Retina）
+scripts/                    主題對比檢查與 macOS 封裝簽章驗證（check-theme-contrast.mjs、verify-macos-bundle.sh）
 .github/workflows/          CI 品質檢查（quality.yml）與雙平台自動發行管線（release.yml）
 ```
 
