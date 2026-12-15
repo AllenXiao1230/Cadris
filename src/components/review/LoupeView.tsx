@@ -151,7 +151,8 @@ export function LoupeView({
   onOpenExternalEditor,
 }: LoupeViewProps) {
   const [size, setSize] = useState<ReturnType<typeof measureLoupe>>(null);
-  const [loadedImage, setLoadedImage] = useState<HTMLImageElement | null>(null);
+  const [loaded, setLoaded] = useState<{ image: HTMLImageElement; src: string } | null>(null);
+  const loadedImage = loaded?.image ?? null;
   const [histogram, setHistogram] = useState<HistogramData | null>(null);
   const [noteDraft, setNoteDraft] = useState(current.note ?? "");
   const noteTimerRef = useRef<number | null>(null);
@@ -171,7 +172,7 @@ export function LoupeView({
 
   useLayoutEffect(() => {
     setSize(null);
-    setLoadedImage(null);
+    setLoaded(null);
     setHistogram(null);
     sampleCacheRef.current = null;
     histogramKeyRef.current = null;
@@ -232,7 +233,7 @@ export function LoupeView({
       observer?.disconnect();
       window.removeEventListener("resize", measure);
     };
-  }, [loadedImage, stageRef, onSetNativeScale]);
+  }, [loaded, loadedImage, stageRef, onSetNativeScale]);
 
   const nudgeForKey = (key: string) => {
     if (key === "ArrowLeft") return { x: 48, y: 0 };
@@ -332,7 +333,7 @@ export function LoupeView({
     return () => {
       cancelled = true;
     };
-  }, [loadedImage, current.relativePath, showClipping, showFocusPeaking]);
+  }, [loaded, loadedImage, current.relativePath, showClipping, showFocusPeaking]);
 
   const frame = size ? loupeFrame(size, scale, pan) : undefined;
   const fitScale = size?.fit ?? 1;
@@ -343,7 +344,7 @@ export function LoupeView({
 
   function handleImageLoad(image: HTMLImageElement) {
     onRememberRatio(current.relativePath, image);
-    setLoadedImage(image);
+    setLoaded({ image, src: image.currentSrc || image.src });
   }
 
   return (

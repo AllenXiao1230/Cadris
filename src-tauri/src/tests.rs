@@ -1207,6 +1207,13 @@ fn protocol_404_response_sets_no_store_cache_control() {
             .and_then(|v| v.to_str().ok()),
         Some("no-store")
     );
+    assert_eq!(
+        missing
+            .headers()
+            .get(http::header::ACCESS_CONTROL_ALLOW_ORIGIN)
+            .and_then(|v| v.to_str().ok()),
+        Some("*")
+    );
 }
 
 #[test]

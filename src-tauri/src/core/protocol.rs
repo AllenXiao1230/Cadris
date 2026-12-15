@@ -157,6 +157,7 @@ pub fn preview_response(
         .status(status)
         .header(http::header::CONTENT_TYPE, mime)
         .header(http::header::CACHE_CONTROL, cache_control)
+        .header(http::header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
         .body(body)
         .unwrap_or_else(|_| http::Response::new(Vec::new()))
 }

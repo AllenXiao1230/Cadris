@@ -119,6 +119,7 @@ export function CachedPhotoImage({
           <img
             className="preview-placeholder-image"
             src={progressiveFallback}
+            crossOrigin="anonymous"
             alt=""
             aria-hidden="true"
             draggable={false}
@@ -140,5 +141,5 @@ export function CachedPhotoImage({
     );
   }
 
-  return <img {...props} decoding={props.decoding ?? "async"} className={`${className ?? ""}${source ? "" : " is-loading"}`} data-preview-variant={variant} src={source ?? undefined} onError={handleError} />;
+  return <img {...props} crossOrigin={props.crossOrigin ?? "anonymous"} decoding={props.decoding ?? "async"} className={`${className ?? ""}${source ? "" : " is-loading"}`} data-preview-variant={variant} src={source ?? undefined} onError={handleError} />;
 }

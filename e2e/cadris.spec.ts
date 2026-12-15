@@ -622,20 +622,60 @@ test("offers a non-blocking resume banner while starting at the first photo", as
 
 test("toggles exposure clipping and focus peaking overlays in loupe view", async ({ page }) => {
   await page.goto("/");
+  await page.evaluate(() => {
+    const api = (window as unknown as {
+      __TAURI_INTERNALS__: { invoke: (command: string, args?: { variant?: string }) => Promise<unknown> };
+    }).__TAURI_INTERNALS__;
+    const invoke = api.invoke;
+    const source = document.createElement("canvas");
+    source.width = 240;
+    source.height = 160;
+    const ctx = source.getContext("2d")!;
+    ctx.fillStyle = "#000000";
+    ctx.fillRect(0, 0, 80, 160);
+    ctx.fillStyle = "#808080";
+    ctx.fillRect(80, 0, 80, 160);
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(160, 0, 80, 160);
+    const png = source.toDataURL();
+    api.invoke = (cmd, args) => cmd === "thumbnail_for" && args?.variant === "original"
+      ? Promise.resolve(png) : invoke(cmd, args);
+  });
   await page.getByRole("button", { name: "開啟照片資料夾" }).click();
   await page.getByRole("option", { name: /one\.JPG/ }).dblclick();
+  await expect(page.locator("img.loupe-image")).toHaveAttribute("crossorigin", "anonymous");
+  await expect(page.locator(".histogram-summary")).toBeVisible();
   const clipButton = page.getByRole("button", { name: "溢位" });
   const peakButton = page.getByRole("button", { name: "峰值" });
+  const overlay = page.locator(".loupe-diagnostic-overlay");
+  const sampleOverlay = () => overlay.evaluate((el: HTMLCanvasElement) => {
+    const data = el.getContext("2d")!.getImageData(0, 0, el.width, el.height).data;
+    let red = 0;
+    let blue = 0;
+    let cyan = 0;
+    for (let i = 0; i < data.length; i += 4) {
+      if (data[i + 3] === 0) continue;
+      if (data[i] > 200 && data[i + 2] < 120) red += 1;
+      else if (data[i + 2] > 200 && data[i + 1] > 195) cyan += 1;
+      else if (data[i + 2] > 200 && data[i] < 120) blue += 1;
+    }
+    return { red, blue, cyan };
+  });
   await expect(clipButton).toHaveAttribute("aria-pressed", "false");
   await page.locator(".stage").focus();
   await page.keyboard.press("j");
   await expect(clipButton).toHaveAttribute("aria-pressed", "true");
-  await expect(page.locator(".loupe-diagnostic-overlay")).toBeVisible();
-  await page.keyboard.press("p");
-  await expect(peakButton).toHaveAttribute("aria-pressed", "true");
+  await expect(overlay).toBeVisible();
+  await expect.poll(async () => {
+    const counts = await sampleOverlay();
+    return counts.red > 100 && counts.blue > 100;
+  }).toBe(true);
   await page.keyboard.press("j");
   await page.keyboard.press("p");
-  await expect(page.locator(".loupe-diagnostic-overlay")).toHaveCount(0);
+  await expect(peakButton).toHaveAttribute("aria-pressed", "true");
+  await expect.poll(async () => (await sampleOverlay()).cyan).toBeGreaterThan(50);
+  await page.keyboard.press("p");
+  await expect(overlay).toHaveCount(0);
 });
 
 test("previews and applies AI batch suggestions with single-step undo", async ({ page }) => {

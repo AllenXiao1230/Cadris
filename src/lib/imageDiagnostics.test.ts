@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildClippingOverlay, buildFocusPeakingOverlay, computeHistogram } from "./imageDiagnostics";
 
 describe("imageDiagnostics", () => {
@@ -53,5 +53,49 @@ describe("imageDiagnostics", () => {
     const sharpOverlay = buildFocusPeakingOverlay(sharp, width, height);
     const sharpLit = Array.from({ length: width * height }, (_, i) => sharpOverlay[i * 4 + 3]).filter((a) => a > 0).length;
     expect(sharpLit).toBeGreaterThan(0);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.resetModules();
+  });
+
+  it("falls back to main thread when diagnostics worker errors", async () => {
+    class FailingWorker {
+      onmessage: ((event: MessageEvent) => void) | null = null;
+      onerror: (() => void) | null = null;
+      onmessageerror: (() => void) | null = null;
+      postMessage() {
+        queueMicrotask(() => this.onerror?.());
+      }
+      terminate() {}
+    }
+    vi.stubGlobal("Worker", FailingWorker);
+    const { runImageDiagnostics } = await import("./diagnosticsRunner");
+    const width = 6;
+    const height = 6;
+    const source = new Uint8ClampedArray(width * height * 4);
+    for (let y = 0; y < height; y += 1) {
+      for (let x = 0; x < width; x += 1) {
+        const v = x < 3 ? 0 : 255;
+        const i = (y * width + x) * 4;
+        source[i] = v;
+        source[i + 1] = v;
+        source[i + 2] = v;
+        source[i + 3] = 255;
+      }
+    }
+    const result = await runImageDiagnostics({
+      source,
+      width,
+      height,
+      needHistogram: true,
+      needClipping: true,
+      needPeaking: true,
+    });
+    expect(result.histogram?.highlightClipPct).toBeCloseTo(50, 1);
+    expect(result.histogram?.shadowClipPct).toBeCloseTo(50, 1);
+    const lit = Array.from({ length: width * height }, (_, i) => result.overlay?.[i * 4 + 3] ?? 0).filter((a) => a > 0).length;
+    expect(lit).toBeGreaterThan(0);
   });
 });

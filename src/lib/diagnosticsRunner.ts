@@ -16,9 +16,28 @@ export type DiagnosticsResult = {
   overlay: Uint8ClampedArray | null;
 };
 
+type PendingEntry = {
+  resolve: (result: DiagnosticsResult) => void;
+  fallback: () => DiagnosticsResult;
+};
+
 let workerInstance: Worker | null | undefined;
 let requestSeq = 0;
-const pending = new Map<number, (result: DiagnosticsResult) => void>();
+const pending = new Map<number, PendingEntry>();
+
+function failWorker(worker: Worker) {
+  if (workerInstance === worker) workerInstance = null;
+  try {
+    worker.terminate();
+  } catch {
+    // Ignore termination errors on failed workers.
+  }
+  const entries = [...pending.values()];
+  pending.clear();
+  for (const entry of entries) {
+    entry.resolve(entry.fallback());
+  }
+}
 
 function getWorker(): Worker | null {
   if (workerInstance !== undefined) return workerInstance;
@@ -32,20 +51,18 @@ function getWorker(): Worker | null {
     });
     worker.onmessage = (event: MessageEvent<DiagnosticsWorkerResponse>) => {
       const { id, width, height, histogram, overlay } = event.data;
-      const resolve = pending.get(id);
-      if (!resolve) return;
+      const entry = pending.get(id);
+      if (!entry) return;
       pending.delete(id);
-      resolve({
+      entry.resolve({
         width,
         height,
         histogram,
         overlay: overlay ? new Uint8ClampedArray(overlay) : null,
       });
     };
-    worker.onerror = () => {
-      workerInstance = null;
-      pending.clear();
-    };
+    worker.onerror = () => failWorker(worker);
+    worker.onmessageerror = () => failWorker(worker);
     workerInstance = worker;
     return worker;
   } catch {
@@ -102,8 +119,9 @@ export function runImageDiagnostics(params: {
   }
   return new Promise<DiagnosticsResult>((resolve) => {
     const id = ++requestSeq;
-    pending.set(id, resolve);
-    // Copy pixel slice so the caller's cached downsampled buffer stays reusable when toggling overlays.
+    const fallback = () => runOnMainThread(source, width, height, needHistogram, needClipping, needPeaking);
+    pending.set(id, { resolve, fallback });
+    // Copy pixel slice so the caller's cached downsampled buffer stays reusable when toggling overlays or falling back.
     const copy = new Uint8ClampedArray(source);
     const payload: DiagnosticsWorkerRequest = {
       id,
@@ -114,6 +132,10 @@ export function runImageDiagnostics(params: {
       needClipping,
       needPeaking,
     };
-    worker.postMessage(payload, [copy.buffer]);
+    try {
+      worker.postMessage(payload, [copy.buffer]);
+    } catch {
+      failWorker(worker);
+    }
   });
 }
