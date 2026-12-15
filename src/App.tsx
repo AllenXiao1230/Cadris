@@ -14,15 +14,13 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { AdvancedFilters, activeFilterChips } from "./components/gallery/AdvancedFilters";
 import { GalleryView } from "./components/gallery/GalleryView";
-import { AiAnalysisBar } from "./components/layout/AiAnalysisBar";
+import { BackgroundActivity } from "./components/layout/BackgroundActivity";
 import { AppHeader } from "./components/layout/AppHeader";
 import { BottomDock } from "./components/layout/BottomDock";
 import { EmptyLibraryState } from "./components/layout/EmptyLibraryState";
 import { LibraryToolbar } from "./components/layout/LibraryToolbar";
 import { ResumeSessionBanner } from "./components/layout/ResumeSessionBanner";
 import { ReviewCompleteBanner } from "./components/layout/ReviewCompleteBanner";
-import { ScanProgressDialog } from "./components/layout/ScanProgressDialog";
-import { ThumbnailWarmupBar } from "./components/layout/ThumbnailWarmupBar";
 import { CompareView } from "./components/review/CompareView";
 import { LoupeFilmstrip } from "./components/review/LoupeFilmstrip";
 import { LoupeView } from "./components/review/LoupeView";
@@ -1349,6 +1347,7 @@ export default function App() {
   const buildSecondaryPayload = useCallback(
     async (photo: Photo | undefined, signal?: AbortSignal) => {
       let previewUrl: string | null = null;
+      let previewError: string | null = null;
       if (root && photo) {
         const { profile, cacheOnly, cacheKey, requestKey } = thumbnailCacheKeys(root, photo, "original", previewProfile, rawCacheOnly);
         previewUrl = readThumbnailSource("original", cacheKey) ?? null;
@@ -1361,6 +1360,7 @@ export default function App() {
             const source = await request.promise;
             rememberThumbnailSource("original", cacheKey, source, request.generation);
             previewUrl = source || null;
+            previewError = request.failure ?? null;
           } finally {
             signal?.removeEventListener("abort", request.release);
             request.release();
@@ -1373,6 +1373,8 @@ export default function App() {
         relativePath: photo?.relativePath ?? null,
         name: photo?.name ?? null,
         previewUrl,
+        previewError,
+        cacheOnly: rawCacheOnly,
         decision: photo?.decision ?? ("unreviewed" as Decision),
         rating: photo?.rating ?? 0,
         colorLabel: photo?.colorLabel ?? ("none" as const),
@@ -1584,6 +1586,17 @@ export default function App() {
       <AppHeader
         root={root}
         scanning={scanning}
+        activity={
+          <BackgroundActivity
+            root={root}
+            scan={scanProgress}
+            thumbnails={thumbnailProgress}
+            analysis={aiAnalysisProgress}
+            index={semanticIndexProgress}
+            aiDownload={aiDownloadProgress}
+            semanticDownload={semanticDownloadProgress}
+          />
+        }
         externalChanges={externalChanges}
         secondaryOpen={secondaryOpen}
         onChooseFolder={() => void choose()}
@@ -1592,8 +1605,6 @@ export default function App() {
         onOpenCommandPalette={() => setCommandPaletteOpen(true)}
         onOpenSettings={openSettings}
       />
-
-      {scanProgress && <ScanProgressDialog progress={scanProgress} />}
 
       {!settings && photos.length > 0 && (
         <>
@@ -1644,14 +1655,6 @@ export default function App() {
               onResume={handleResumeLastPosition}
               onDismiss={() => setResumeOffer(null)}
             />
-          )}
-
-          {thumbnailProgress && !thumbnailProgress.done && (
-            <ThumbnailWarmupBar progress={thumbnailProgress} />
-          )}
-
-          {aiAnalysisProgress && !aiAnalysisProgress.done && (
-            <AiAnalysisBar progress={aiAnalysisProgress} />
           )}
 
           {reviewed === stats.all && !reviewCompleteDismissed && (
@@ -1744,6 +1747,11 @@ export default function App() {
             onOpenReleasePage={(url) => void openReleasePage(url)}
           />
         </Suspense>
+      ) : !photos.length && scanProgress ? (
+        <section className="empty scan-empty">
+          <h1>{scanProgress.isFirstOpen ? "首次開啟圖庫" : "正在載入圖庫"}</h1>
+          <p>{scanProgress.phase}</p>
+        </section>
       ) : !photos.length ? (
         <EmptyLibraryState
           root={root}

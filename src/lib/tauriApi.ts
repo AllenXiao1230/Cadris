@@ -40,6 +40,7 @@ export const tauriApi = {
     variant: ThumbnailVariant;
     profile: PreviewProfile;
     cacheOnly: boolean;
+    refresh?: boolean;
   }) => invoke<string | null>("thumbnail_for", params),
 
   saveDecisionsBatch: (root: string, relativePaths: string[], decision: Decision) =>

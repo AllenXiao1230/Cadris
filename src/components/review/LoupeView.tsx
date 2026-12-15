@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent, type RefObject } from "react";
 import { colorLabels, defaultShortcuts, labels, LOUPE_MAX_SCALE, LOUPE_MIN_SCALE } from "../../lib/constants";
-import { bytes, isMacPlatform, ratingLabel, shortcutLabel } from "../../lib/format";
+import { bytes, isMacPlatform, photoFormats, ratingLabel, shortcutLabel } from "../../lib/format";
 import { GLASS_LIVE_OVERLAY_OPTICS } from "../../lib/glassOptics";
 import { runImageDiagnostics } from "../../lib/diagnosticsRunner";
 import type { HistogramData } from "../../lib/imageDiagnostics";
@@ -488,7 +488,7 @@ export function LoupeView({
         )}
         {currentItem?.kind === "pair" && (
           <section className="pair-summary">
-            <b>RAW + JPEG 配對 · {currentItem.photos.length} 個檔案</b>
+            <b>{photoFormats(currentItem.photos)} 配對 · {currentItem.photos.length} 個檔案</b>
             <p>旗標與星等會一起套用，原始檔不會被移動或刪除。</p>
           </section>
         )}

@@ -11,7 +11,8 @@ use crate::{
             SemanticState,
         },
         thumbnails::{
-            build_thumbnail, original_image_source, ForegroundThumbnailGuard, THUMBNAIL_POOL,
+            build_thumbnail_with_refresh, original_image_source, ForegroundThumbnailGuard,
+            THUMBNAIL_POOL,
         },
         watcher::{start_watching, LibraryWatchState},
     },
@@ -24,6 +25,7 @@ use std::path::{Path, PathBuf};
 use tauri::State;
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn thumbnail_for(
     preview_state: State<'_, PreviewState>,
     db: State<'_, DbState>,
@@ -32,6 +34,7 @@ pub async fn thumbnail_for(
     variant: String,
     profile: Option<String>,
     cache_only: Option<bool>,
+    refresh: Option<bool>,
 ) -> Result<Option<String>, String> {
     let preview_state = preview_state.inner().clone();
     let db = db.inner().clone();
@@ -44,42 +47,43 @@ pub async fn thumbnail_for(
             .unwrap_or("balanced");
         THUMBNAIL_POOL.install(|| {
             let _foreground_guard = ForegroundThumbnailGuard::enter();
-            if matches!(variant, ThumbnailVariant::Original) {
-                if let Some(source) = original_image_source(&root, &relative_path)? {
-                    return register_preview_source(&preview_state, source).map(Some);
-                }
-            }
-            let path = match build_thumbnail(
-                &root,
-                &relative_path,
-                variant,
-                profile,
-                cache_only.unwrap_or(false),
-                Some(&db),
-            ) {
-                Ok(Some(path)) => {
-                    db.clear_preview_failure(&root, &relative_path);
-                    path
-                }
-                Ok(None) => {
-                    if !cache_only.unwrap_or(false) {
-                        db.record_preview_failure(&root, &relative_path, "沒有可用的本機預覽來源");
+            let cache_only = cache_only.unwrap_or(false);
+            let result = (|| -> Result<Option<String>, String> {
+                if matches!(variant, ThumbnailVariant::Original) {
+                    if let Some(source) = original_image_source(&root, &relative_path)? {
+                        return register_preview_source(&preview_state, source).map(Some);
                     }
+                }
+                let Some(path) = build_thumbnail_with_refresh(
+                    &root,
+                    &relative_path,
+                    variant,
+                    profile,
+                    cache_only,
+                    Some(&db),
+                    refresh.unwrap_or(false),
+                )?
+                else {
                     return Ok(None);
+                };
+                register_preview_source(
+                    &preview_state,
+                    PreviewSource {
+                        path: PathBuf::from(path),
+                        mime: variant.cache_mime(),
+                    },
+                )
+                .map(Some)
+            })();
+            match &result {
+                Ok(Some(_)) => db.clear_preview_failure(&root, &relative_path),
+                Ok(None) if !cache_only => {
+                    db.record_preview_failure(&root, &relative_path, "沒有可用的本機預覽來源")
                 }
-                Err(error) => {
-                    db.record_preview_failure(&root, &relative_path, &error);
-                    return Err(error);
-                }
-            };
-            register_preview_source(
-                &preview_state,
-                PreviewSource {
-                    path: PathBuf::from(path),
-                    mime: variant.cache_mime(),
-                },
-            )
-            .map(Some)
+                Ok(None) => (),
+                Err(error) => db.record_preview_failure(&root, &relative_path, error),
+            }
+            result
         })
     })
     .await

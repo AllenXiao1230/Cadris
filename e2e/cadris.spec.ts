@@ -396,7 +396,8 @@ test("shows a recoverable message when preview generation fails", async ({ page 
   await page.goto("/");
   await page.getByRole("button", { name: "開啟照片資料夾" }).click();
   await expect(page.getByRole("img", { name: "one.JPG 的預覽無法載入" })).toBeVisible();
-  await expect(page.getByText("重新開啟照片即可重試").first()).toBeVisible();
+  await expect(page.getByRole("button", { name: "重試：one.JPG" })).toBeVisible();
+  await expect(page.getByText("RAW 解碼失敗")).toBeVisible();
 });
 
 test("pans a zoomed photo with arrow keys without changing the active photo", async ({ page }) => {
@@ -799,4 +800,98 @@ test("uses the existing full-size preview when opening a second display", async 
   const requests = await page.evaluate(() => (window as unknown as { __CADRIS_TEST__: { thumbnailVariants: string[] } })
     .__CADRIS_TEST__.thumbnailVariants.filter((v) => v === "original"));
   expect(requests).toHaveLength(1);
+});
+
+test("shows actual pair formats and separates decisions from burst labels on small cards", async ({ page }) => {
+  await page.setViewportSize({ width: 960, height: 640 });
+  await page.addInitScript(() => localStorage.setItem("cadris.grid-size", "120"));
+  await page.goto("/");
+  await page.evaluate(() => {
+    const api = (window as unknown as { __TAURI_INTERNALS__: { invoke: (cmd: string, args?: unknown) => Promise<unknown> } }).__TAURI_INTERNALS__;
+    const invoke = api.invoke;
+    api.invoke = async (cmd, args) => {
+      const result = await invoke(cmd, args);
+      if (cmd !== "scan_library") return result;
+      const [base] = result as Record<string, unknown>[];
+      return ["a.HEIC", "a.RAF", "b.JPG", "c.JPG", "d.JPG"].map((name, i) => ({
+        ...base, name, relativePath: name, extension: name.split(".")[1], path: `/library/${name}`,
+        capturedAt: `2026:12:15 11:24:0${Math.max(i - 1, 0)}`,
+        decision: i < 2 ? "keep" : i === 2 ? "reject" : "unreviewed", colorLabel: "red",
+      }));
+    };
+  });
+  await page.getByRole("button", { name: "開啟照片資料夾" }).click();
+  const card = page.locator(".card").first();
+  await expect(page.locator(".card")).toHaveCount(4);
+  await expect(card.getByRole("option")).toHaveAccessibleName(/HEIC \+ RAF 配對/);
+  await expect(card.locator(".photo-flag")).toBeVisible();
+  await expect(card.locator(".burst-badge")).toBeVisible();
+  const top = await card.locator(".photo-meta").boundingBox();
+  const bottom = await card.locator(".photo-insights").boundingBox();
+  expect(top!.y + top!.height).toBeLessThan(bottom!.y);
+  await card.getByRole("option").dblclick();
+  await expect(page.locator(".pair-summary")).toContainText("HEIC + RAF 配對");
+});
+
+test("isolates a failed preview and refreshes only that derivative", async ({ page }) => {
+  await page.goto("/");
+  await page.evaluate(() => {
+    const api = (window as unknown as { __TAURI_INTERNALS__: { invoke: (cmd: string, args?: { relativePath?: string; refresh?: boolean }) => Promise<unknown> } }).__TAURI_INTERNALS__;
+    const invoke = api.invoke;
+    api.invoke = async (cmd, args) => {
+      if (cmd === "thumbnail_for" && args?.relativePath === "two.RAF" && !args.refresh) {
+        throw new Error("找不到目前圖庫中的影像");
+      }
+      if (cmd === "thumbnail_for" && args?.refresh) localStorage.setItem("retried", args.relativePath!);
+      return invoke(cmd, args);
+    };
+  });
+  await page.getByRole("button", { name: "開啟照片資料夾" }).click();
+  await expect(page.getByText("無法讀取檔案")).toBeVisible();
+  await page.getByRole("button", { name: "重試：two.RAF" }).click();
+  await expect(page.locator(".card img[src]")).toHaveCount(3);
+  await expect(page.locator(".card.selected [role=option]")).toHaveAccessibleName(/one.JPG/);
+  expect(await page.evaluate(() => localStorage.getItem("retried"))).toBe("two.RAF");
+});
+
+test("allows a one-photo RAW cache exception without changing preferences", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("cadris.raw-cache-only", "true"));
+  await page.goto("/");
+  await page.evaluate(() => {
+    const api = (window as unknown as { __TAURI_INTERNALS__: { invoke: (cmd: string, args?: { cacheOnly?: boolean }) => Promise<unknown> } }).__TAURI_INTERNALS__;
+    const invoke = api.invoke;
+    api.invoke = (cmd, args) => cmd === "thumbnail_for" && args?.cacheOnly ? Promise.resolve(null) : invoke(cmd, args);
+  });
+  await page.getByRole("button", { name: "開啟照片資料夾" }).click();
+  await page.getByRole("option", { name: /two\.RAF/ }).dblclick();
+  await expect(page.getByText("尚無完整尺寸快取")).toBeVisible();
+  await page.getByRole("button", { name: "建立此張預覽：two.RAF" }).click();
+  await expect(page.locator("img.loupe-image[src]")).toBeVisible();
+  expect(await page.evaluate(() => localStorage.getItem("cadris.raw-cache-only"))).toBe("true");
+});
+
+test("combines active work without shrinking the gallery and drops completed jobs", async ({ page }) => {
+  await page.setViewportSize({ width: 960, height: 640 });
+  await page.goto("/");
+  await page.getByRole("button", { name: "開啟照片資料夾" }).click();
+  const viewport = page.locator(".grid-viewport");
+  const height = await viewport.evaluate((el) => el.clientHeight);
+  const emit = async (done: boolean) => page.evaluate((finished) => {
+    const host = (window as unknown as { __CADRIS_TEST__: { emit: (event: string, payload: unknown) => void } }).__CADRIS_TEST__;
+    const progress = { root: "/library", processed: finished ? 3 : 1, total: 3, done: finished };
+    host.emit("cadris://thumbnail-progress", { ...progress, newlyGenerated: 1 });
+    host.emit("cadris://ai-analysis-progress", { ...progress, engine: "onnx-directml" });
+    host.emit("cadris://semantic-index-progress", { ...progress, indexed: 1 });
+  }, done);
+  await emit(false);
+  const button = page.getByRole("button", { name: "背景工作，3 項" });
+  await button.click();
+  await expect(page.locator(".activity-row")).toHaveCount(3);
+  await expect(page.locator("#activity-list")).toBeInViewport({ ratio: 1 });
+  expect(await viewport.evaluate((el) => el.clientHeight)).toBe(height);
+  await page.keyboard.press("Escape");
+  await expect(button).toBeFocused();
+  await expect(page.locator("#activity-list")).toHaveCount(0);
+  await emit(true);
+  await expect(page.locator(".activity-menu")).toHaveCount(0);
 });

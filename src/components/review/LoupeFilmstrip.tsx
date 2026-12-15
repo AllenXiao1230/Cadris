@@ -61,18 +61,18 @@ export function LoupeFilmstrip({
           const assist = assistanceByPath.get(photo.relativePath);
           const statusClass = photo.decision !== "unreviewed" ? ` ${photo.decision}` : "";
           return (
-            <button
-              key={item.key}
-              type="button"
-              role="option"
-              tabIndex={isActive ? 0 : -1}
-              aria-selected={isActive}
-              data-filmstrip-index={index}
-              className={`filmstrip-item${isActive ? " active" : ""}${statusClass}`}
-              onClick={() => onSelect(index)}
-              aria-label={`${photo.name}，${labels[photo.decision]}${photo.rating ? `，${photo.rating} 星` : ""}`}
-              title={photo.name}
-            >
+            <div key={item.key} className={`filmstrip-item${isActive ? " active" : ""}${statusClass}`}>
+              <button
+                type="button"
+                role="option"
+                tabIndex={isActive ? 0 : -1}
+                aria-selected={isActive}
+                data-filmstrip-index={index}
+                className="photo-hit"
+                onClick={() => onSelect(index)}
+                aria-label={`${photo.name}，${labels[photo.decision]}${photo.rating ? `，${photo.rating} 星` : ""}`}
+                title={photo.name}
+              />
               <CachedPhotoImage
                 root={root}
                 photo={photo}
@@ -98,7 +98,7 @@ export function LoupeFilmstrip({
               {photo.colorLabel && photo.colorLabel !== "none" && (
                 <span className={`filmstrip-color-dot ${photo.colorLabel}`} aria-hidden="true" />
               )}
-            </button>
+            </div>
           );
         })}
         {start + windowed.length < items.length && (

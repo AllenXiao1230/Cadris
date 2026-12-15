@@ -42,6 +42,19 @@ describe("thumbnail request queue", () => {
     clearThumbnailRequests();
   });
 
+  it("shares a failed request with its cause and releases its queue slot for retry", async () => {
+    vi.useFakeTimers();
+    const failed = acquireThumbnail("item", "grid", async () => { throw new Error("無法讀取影像資料"); });
+    const joined = acquireThumbnail("item", "grid", async () => "not dispatched");
+    await vi.advanceTimersByTimeAsync(32);
+    await expect(failed.promise).resolves.toBe("");
+    expect(joined.failure).toBe("無法讀取影像資料");
+    const retry = acquireThumbnail("item", "grid", async () => "new url");
+    await vi.advanceTimersByTimeAsync(32);
+    await expect(retry.promise).resolves.toBe("new url");
+    expect(retry.failure).toBeUndefined();
+  });
+
   it("routes speculative preloads through the shared scheduler", async () => {
     vi.useFakeTimers();
     const load = vi.fn().mockResolvedValue("thumbnail");

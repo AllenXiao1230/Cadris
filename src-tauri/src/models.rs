@@ -440,6 +440,9 @@ pub struct SecondaryDisplayState {
     pub relative_path: Option<String>,
     pub name: Option<String>,
     pub preview_url: Option<String>,
+    pub preview_error: Option<String>,
+    #[serde(default)]
+    pub cache_only: bool,
     pub decision: String,
     pub rating: u8,
     pub color_label: String,

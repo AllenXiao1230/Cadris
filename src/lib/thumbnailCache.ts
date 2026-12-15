@@ -6,6 +6,7 @@ const thumbnailPriority: Record<ThumbnailVariant, number> = { original: 0, detai
 const MAX_CONCURRENT_THUMBNAILS = 6;
 const QUEUE_DELAY_MS = 8;
 type ThumbnailTask = {
+  failure?: string;
   consumers: number;
   started: boolean;
   priority: number;
@@ -52,7 +53,10 @@ function runThumbnailQueue() {
     if (!task || task.started || task.consumers <= 0) continue;
     task.started = true;
     activeThumbnailLoads += 1;
-    void task.load().catch(() => "").then((source) => {
+    void Promise.resolve().then(task.load).catch((error: unknown) => {
+      task.failure = error instanceof Error ? error.message : String(error);
+      return "";
+    }).then((source) => {
       activeThumbnailLoads -= 1;
       if (thumbnailRequests.get(requestKey) === task) {
         thumbnailRequests.delete(requestKey);
@@ -88,6 +92,7 @@ export function acquireThumbnail(requestKey: string, variant: ThumbnailVariant, 
   boundTask.consumers += 1;
   let released = false;
   return {
+    get failure() { return boundTask.failure; },
     generation: boundTask.generation,
     promise: boundTask.promise,
     release: () => {

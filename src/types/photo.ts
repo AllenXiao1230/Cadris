@@ -257,6 +257,8 @@ export type SecondaryDisplayState = {
   relativePath: string | null;
   name: string | null;
   previewUrl: string | null;
+  previewError?: string | null;
+  cacheOnly?: boolean;
   decision: Decision;
   rating: number;
   colorLabel: ColorLabel;

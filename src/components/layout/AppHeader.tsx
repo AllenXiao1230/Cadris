@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { isMacPlatform } from "../../lib/format";
 import { GLASS_CONTROL_GROUP_OPTICS } from "../../lib/glassOptics";
 import { Icon } from "../common/Icon";
@@ -6,6 +7,7 @@ import { GlassLayer } from "../liquid-glass/glass-layer";
 type AppHeaderProps = {
   root: string;
   scanning: boolean;
+  activity: ReactNode;
   externalChanges: number;
   secondaryOpen?: boolean;
   onChooseFolder: () => void;
@@ -18,6 +20,7 @@ type AppHeaderProps = {
 export function AppHeader({
   root,
   scanning,
+  activity,
   externalChanges,
   secondaryOpen = false,
   onChooseFolder,
@@ -62,6 +65,7 @@ export function AppHeader({
         </button>
       )}
       <div className="header-actions">
+        {activity}
         {root && onToggleSecondaryDisplay && (
           <button
             type="button"

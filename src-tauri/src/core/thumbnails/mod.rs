@@ -159,6 +159,20 @@ pub fn build_thumbnail(
     cache_only: bool,
     db: Option<&DbState>,
 ) -> Result<Option<String>, String> {
+    build_thumbnail_with_refresh(root, relative_path, variant, profile, cache_only, db, false)
+}
+
+/// Rebuild only the requested derivative. Keep the old file until the replacement succeeds.
+pub fn build_thumbnail_with_refresh(
+    root: &Path,
+    relative_path: &str,
+    variant: ThumbnailVariant,
+    profile: &str,
+    cache_only: bool,
+    db: Option<&DbState>,
+    refresh: bool,
+) -> Result<Option<String>, String> {
+    let refresh = refresh && !cache_only;
     let photo_path = library_photo_path(root, relative_path)?;
     let metadata =
         fs::metadata(&photo_path).map_err(|error| format!("無法讀取影像資料：{error}"))?;
@@ -170,7 +184,7 @@ pub fn build_thumbnail(
         variant,
         profile,
     );
-    if valid_thumbnail_cache(&cached_path) {
+    if !refresh && valid_thumbnail_cache(&cached_path) {
         touch_thumbnail_cache_if_stale(&cached_path);
         return Ok(Some(cached_path.to_string_lossy().into()));
     }
@@ -186,14 +200,10 @@ pub fn build_thumbnail(
         .mutex
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if valid_thumbnail_cache(&cached_path) {
+    if !refresh && valid_thumbnail_cache(&cached_path) {
         touch_thumbnail_cache_if_stale(&cached_path);
         return Ok(Some(cached_path.to_string_lossy().into()));
     }
-    if cached_path.exists() {
-        let _ = fs::remove_file(&cached_path);
-    }
-
     let parent = cached_path
         .parent()
         .ok_or_else(|| "無法建立縮圖快取位置".to_string())?;

@@ -154,6 +154,35 @@ fn library_photo_path_rejects_symlinks_outside_root() {
 }
 
 #[test]
+fn refresh_replaces_only_the_failed_derivative_and_preserves_source() {
+    use crate::core::thumbnails::build_thumbnail_with_refresh;
+    let dir = test_directory("refresh-preview");
+    fs::create_dir_all(&dir).unwrap();
+    let source = dir.join("shot.png");
+    image::RgbImage::new(120, 80).save(&source).unwrap();
+    let original = fs::read(&source).unwrap();
+    let build = |variant, refresh| {
+        build_thumbnail_with_refresh(&dir, "shot.png", variant, "balanced", false, None, refresh)
+            .unwrap()
+            .unwrap()
+    };
+    let grid = build(ThumbnailVariant::Grid, false);
+    let detail = build(ThumbnailVariant::Detail, false);
+    let detail_before = fs::read(&detail).unwrap();
+    // Valid magic bytes but an unreadable image, as a WebView may encounter.
+    let mut broken = vec![0_u8; 24];
+    broken[..3].copy_from_slice(&[0xff, 0xd8, 0xff]);
+    fs::write(&grid, &broken).unwrap();
+    assert_eq!(build(ThumbnailVariant::Grid, false), grid);
+    assert_eq!(fs::read(&grid).unwrap(), broken);
+    assert_eq!(build(ThumbnailVariant::Grid, true), grid);
+    assert_eq!(image::image_dimensions(grid).unwrap(), (120, 80));
+    assert_eq!(fs::read(detail).unwrap(), detail_before);
+    assert_eq!(fs::read(source).unwrap(), original);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn thumbnail_cache_uses_native_preview_urls_and_reuses_files() {
     let directory = test_directory("thumbnail-test");
     let _ = fs::remove_dir_all(&directory);
@@ -1399,7 +1428,7 @@ fn ai_download_agent_uses_native_tls_and_fetches_models_when_enabled() {
     }
     let response = agent
         .get("https://github.com/PINTO0309/OCEC/releases/download/onnx/ocec_m.onnx")
-        .header("User-Agent", "Cadris/0.5.0")
+        .header("User-Agent", concat!("Cadris/", env!("CARGO_PKG_VERSION")))
         .call()
         .expect("ureq with NativeTls should download ocec_m.onnx over HTTPS");
     let mut reader = response.into_body().into_reader();

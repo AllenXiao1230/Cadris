@@ -28,6 +28,7 @@ export function useSemanticSearch({ root, photos, search, notify }: UseSemanticS
   const [semanticMatches, setSemanticMatches] = useState<SemanticSearchMatch[] | null>(null);
   const [searchingSemantic, setSearchingSemantic] = useState(false);
   const searchRunIdRef = useRef(0);
+  const indexRunIdRef = useRef(0);
 
   const refreshSemanticModelStatus = useCallback(async () => {
     try {
@@ -38,32 +39,24 @@ export function useSemanticSearch({ root, photos, search, notify }: UseSemanticS
     }
   }, []);
 
-  const refreshSemanticIndexCount = useCallback(async (targetRoot: string) => {
-    if (!targetRoot) {
-      setSemanticIndexedCount(0);
-      return;
-    }
-    try {
-      const count = await tauriApi.semanticIndexCount(targetRoot);
-      setSemanticIndexedCount(count);
-    } catch {
-      setSemanticIndexedCount(0);
-    }
-  }, []);
-
   useEffect(() => {
     void refreshSemanticModelStatus();
   }, [refreshSemanticModelStatus]);
 
   useEffect(() => {
+    const id = ++indexRunIdRef.current;
+    setIndexingSemantic(false);
+    setSemanticIndexProgress(null);
+    setSemanticIndexedCount(0);
     setSemanticMatches(null);
     if (!root) {
-      setSemanticIndexedCount(0);
       setSemanticMode(false);
       return;
     }
-    void refreshSemanticIndexCount(root);
-  }, [root, refreshSemanticIndexCount]);
+    void tauriApi.semanticIndexCount(root).then((count) => {
+      if (indexRunIdRef.current === id) setSemanticIndexedCount(count);
+    }).catch(() => {});
+  }, [root]);
 
   useEffect(() => {
     let active = true;
@@ -72,11 +65,11 @@ export function useSemanticSearch({ root, photos, search, notify }: UseSemanticS
       if (!active) return;
       setSemanticDownloadProgress(event.payload.done ? null : event.payload);
     })
-      .then((fn) => cleanups.push(fn))
+      .then((fn) => { if (active) cleanups.push(fn); else fn(); })
       .catch(() => {});
 
     listen<SemanticIndexProgress>("cadris://semantic-index-progress", (event) => {
-      if (!active) return;
+      if (!active || event.payload.root !== root) return;
       if (event.payload.done) {
         setSemanticIndexProgress(null);
         setSemanticIndexedCount(event.payload.indexed);
@@ -84,14 +77,14 @@ export function useSemanticSearch({ root, photos, search, notify }: UseSemanticS
         setSemanticIndexProgress(event.payload);
       }
     })
-      .then((fn) => cleanups.push(fn))
+      .then((fn) => { if (active) cleanups.push(fn); else fn(); })
       .catch(() => {});
 
     return () => {
       active = false;
       cleanups.forEach((fn) => fn());
     };
-  }, []);
+  }, [root]);
 
   useEffect(() => {
     if (!semanticMode || !root || !search.trim()) {
@@ -156,6 +149,7 @@ export function useSemanticSearch({ root, photos, search, notify }: UseSemanticS
 
   const indexSemanticLibrary = useCallback(async () => {
     if (!root || !photos.length || indexingSemantic) return;
+    const id = ++indexRunIdRef.current;
     setIndexingSemantic(true);
     setSemanticError(null);
     try {
@@ -163,6 +157,7 @@ export function useSemanticSearch({ root, photos, search, notify }: UseSemanticS
         root,
         photos.map((photo) => photo.relativePath),
       );
+      if (indexRunIdRef.current !== id) return;
       setSemanticIndexedCount(result.indexedCount);
       notify(
         result.newlyComputed > 0
@@ -171,11 +166,14 @@ export function useSemanticSearch({ root, photos, search, notify }: UseSemanticS
       );
     } catch (error) {
       const message = String(error);
+      if (indexRunIdRef.current !== id) return;
       setSemanticError(message);
       notify(`建立語意索引失敗：${message}`);
     } finally {
-      setIndexingSemantic(false);
-      setSemanticIndexProgress(null);
+      if (indexRunIdRef.current === id) {
+        setIndexingSemantic(false);
+        setSemanticIndexProgress(null);
+      }
     }
   }, [root, photos, indexingSemantic, notify]);
 

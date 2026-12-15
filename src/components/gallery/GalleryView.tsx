@@ -1,6 +1,7 @@
 import { memo, useMemo, type MouseEvent, type RefObject, type UIEvent } from "react";
-import { GRID_GAP, GRID_PADDING, labels } from "../../lib/constants";
-import { optionId, ratingLabel } from "../../lib/format";
+import { GRID_GAP, GRID_PADDING, labels, colorLabels } from "../../lib/constants";
+import { Icon } from "../common/Icon";
+import { optionId, photoFormats, ratingLabel } from "../../lib/format";
 import type {
   AssistanceResult,
   BurstInfo,
@@ -86,22 +87,34 @@ const Card = memo(function Card({
 }: CardProps) {
   const photo = item.primary;
   const className = `${square ? "card square-card" : "photo-card"} ${photo.decision}${isActive ? " selected" : ""}${isSelected ? " multi-selected" : ""}${isCompared ? " compare-selected" : ""}${item.stackCount ? " burst-stacked" : ""}`;
-  const label = `${photo.name}，${labels[photo.decision]}，${ratingLabel(photo.rating)}${item.kind === "pair" ? "，RAW 與 JPEG 配對" : ""}${item.stackCount ? `，已折疊連拍共 ${item.stackCount} 張` : burst ? `，連拍 ${burst.position + 1} / ${burst.total}` : ""}${assistance?.recommendedBest ? `，AI 推薦最佳（${assistance.qualityScore} 分）` : ""}${assistance?.blurHint ? "，疑似模糊" : ""}${isSelected ? "，已選取" : ""}${isCompared ? "，已加入比較" : ""}${isActive ? "，目前照片" : ""}`;
+  const format = photoFormats(item.photos);
+  const stackId = item.stackGroupId;
+  const burstText = item.stackCount ? `連拍 ×${item.stackCount}` : burst ? `連拍 ${burst.position + 1}/${burst.total}` : "";
+  const best = isBurstBest ? "最佳" : assistance?.recommendedBest ? "AI 最佳" : "";
+  const warning = [assistance?.blurHint && "模糊", assistance?.blinkHint && "閉眼"].filter(Boolean).join("、");
+  const label = [
+    photo.name, labels[photo.decision], ratingLabel(photo.rating),
+    item.kind === "pair" ? `${format} 配對，${item.photos.length} 個檔案` : format,
+    burstText, best, assistance?.qualityScore != null && `AI 品質 ${assistance.qualityScore} 分`,
+    warning && `疑似${warning}`, photo.colorLabel && photo.colorLabel !== "none" && colorLabels[photo.colorLabel],
+    isSelected && "已選取", isCompared && "已加入比較", isActive && "目前照片",
+  ].filter(Boolean).join("，");
 
   return (
-    <button
-      type="button"
-      id={optionId(photo.relativePath)}
-      role="option"
-      tabIndex={isActive ? 0 : -1}
-      className={className}
-      style={width ? { flexBasis: width } : undefined}
-      aria-label={label}
-      aria-selected={isSelected}
-      onFocus={() => onFocusPhoto(index)}
-      onClick={(event) => onSelectPhoto(index, event)}
-      onDoubleClick={onOpenLoupe}
-    >
+    <div className={className} style={width ? { flexBasis: width } : undefined}>
+      <button
+        className="photo-hit"
+        type="button"
+        id={optionId(photo.relativePath)}
+        role="option"
+        tabIndex={isActive ? 0 : -1}
+        aria-label={label}
+        title={label}
+        aria-selected={isSelected}
+        onFocus={() => onFocusPhoto(index)}
+        onClick={(event) => onSelectPhoto(index, event)}
+        onDoubleClick={onOpenLoupe}
+      />
       <CachedPhotoImage
         root={root}
         photo={photo}
@@ -112,48 +125,31 @@ const Card = memo(function Card({
         loading="lazy"
         onLoad={(event) => onRememberRatio(photo.relativePath, event.currentTarget)}
       />
-      {item.kind === "pair" && <span className="group-badge">RAW + JPEG · {item.photos.length}</span>}
-      {item.stackGroupId && item.stackCount ? (
-        <span
-          className="stack-badge"
-          title="點此或按 Enter 展開此連拍組"
-          onClick={(event) => {
-            event.stopPropagation();
-            onExpandBurst?.(item.stackGroupId!);
-          }}
-        >
-          連拍 ×{item.stackCount}
+      <div className="photo-meta" aria-hidden="true">
+        {photo.decision !== "unreviewed" && (
+          <span className={`photo-flag ${photo.decision}`}>
+            <Icon name={photo.decision === "keep" ? "check" : "close"} />
+            <span>{labels[photo.decision]}</span>
+          </span>
+        )}
+        {photo.rating > 0 && <span className="photo-rating"><Icon name="star" />{photo.rating}</span>}
+        {photo.colorLabel && photo.colorLabel !== "none" && <span className={`color-label-dot ${photo.colorLabel}`} />}
+        <span className={item.kind === "pair" ? "photo-format paired" : "photo-format"}>
+          <span>{format}</span>
+          {item.kind === "pair" && <b>+{item.photos.length - 1}</b>}
         </span>
-      ) : (
-        burst && <span className="burst-badge">連拍 {burst.position + 1} / {burst.total}</span>
-      )}
-      {isBurstBest && <span className="best-badge">最佳</span>}
-      {!isBurstBest && assistance?.recommendedBest && (
-        <span className="ai-best-badge" title={assistance.summary ?? `AI 品質 ${assistance.qualityScore}`}>
-          AI 最佳 · {assistance.qualityScore}
-        </span>
-      )}
-      {assistance?.blurHint && (
-        <span className="ai-blur-badge" title={assistance.summary ?? "疑似失焦或手震"}>
-          模糊
-        </span>
-      )}
-      {!assistance?.blurHint && assistance?.blinkHint && (
-        <span className="ai-blur-badge" title={assistance.eyeHint ?? "疑似閉眼"}>
-          閉眼
-        </span>
-      )}
-      {photo.colorLabel && photo.colorLabel !== "none" && (
-        <span className={`color-label-dot ${photo.colorLabel}`} aria-hidden="true" />
-      )}
-      {square ? (
-        <div className="square-info">
-          <small>{item.kind === "pair" ? item.photos.map((member) => member.extension).join(" + ") : photo.extension}</small>
-        </div>
-      ) : (
-        photo.decision !== "unreviewed" && <span className="photo-status">{labels[photo.decision]}</span>
-      )}
-    </button>
+      </div>
+      <div className="photo-insights">
+        {stackId && item.stackCount ? (
+          <button type="button" className="stack-badge" onClick={() => onExpandBurst?.(stackId)}
+            aria-label={`展開 ${item.stackCount} 張連拍`} title="展開連拍組（Enter）">
+            {burstText}
+          </button>
+        ) : burstText && <span className="burst-badge">{burstText}</span>}
+        {best && <span className="best-badge">{best}</span>}
+        {warning && <span className="ai-blur-badge">{warning}</span>}
+      </div>
+    </div>
   );
 });
 

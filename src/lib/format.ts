@@ -19,6 +19,9 @@ export const formatStorageBytes = (value?: number) => {
   return `${value} B`;
 };
 
+export const photoFormats = (photos: { extension: string }[]) =>
+  [...new Set(photos.map((photo) => photo.extension.toUpperCase()))].join(" + ");
+
 export const ratingLabel = (value: number) => (value ? `${value} / 5 星` : "未評等");
 
 export const captureTime = (value?: string) =>

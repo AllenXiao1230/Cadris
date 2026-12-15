@@ -63,7 +63,11 @@ pub fn register_preview_source(
     state: &PreviewState,
     source: PreviewSource,
 ) -> Result<String, String> {
-    if !source.path.is_file() {
+    let metadata = fs::metadata(&source.path).map_err(|_| "預覽影像已不存在")?;
+    if metadata.len() > MAX_PREVIEW_BYTES {
+        return Err("影像過大，無法載入預覽".into());
+    }
+    if !metadata.is_file() {
         return Err("預覽影像已不存在".into());
     }
     let mut entries = state

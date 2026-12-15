@@ -119,7 +119,7 @@ export function CopyPicksDialog({
           <label className="modal-select-field">
             <span>檔案格式</span>
             <select value={format} disabled={copying} onChange={(event) => setFormat(event.target.value as CopyFormat)}>
-              <option value="pair">RAW + JPEG 成對完整複製</option>
+              <option value="pair">完整複製（含 RAW 與配對檔）</option>
               <option value="raw">僅複製 RAW 原始檔</option>
               <option value="rendered">僅複製 JPEG / HEIC / PNG 等已算圖格式</option>
             </select>

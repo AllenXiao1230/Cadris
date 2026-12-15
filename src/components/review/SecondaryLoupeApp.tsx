@@ -1,3 +1,4 @@
+import { CachedPhotoImage } from "../common/CachedPhotoImage";
 import { listen } from "@tauri-apps/api/event";
 import { useEffect, useState } from "react";
 import { colorLabels, labels } from "../../lib/constants";
@@ -42,7 +43,8 @@ export function SecondaryLoupeApp() {
       setZoomMode(event.payload.zoomMode);
     })
       .then((fn) => {
-        unlisten = fn;
+        if (active) unlisten = fn;
+        else fn();
       })
       .catch(() => {});
 
@@ -63,6 +65,7 @@ export function SecondaryLoupeApp() {
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.target instanceof HTMLElement && event.target.closest("button")) return;
       if (event.code === "Space") {
         event.preventDefault();
         setZoomMode((current) => (current === "fit" ? "1:1" : "fit"));
@@ -74,7 +77,7 @@ export function SecondaryLoupeApp() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
-  const hasPhoto = Boolean(state?.previewUrl && state?.name);
+  const hasPhoto = Boolean(state?.name && state.relativePath && state.root);
 
   return (
     <main className="secondary-loupe-shell" aria-label="雙螢幕審片預覽視窗">
@@ -82,9 +85,18 @@ export function SecondaryLoupeApp() {
         className={zoomMode === "1:1" ? "secondary-stage native" : "secondary-stage"}
         onDoubleClick={() => setZoomMode((current) => (current === "fit" ? "1:1" : "fit"))}
       >
-        {hasPhoto && state ? (
-          <img
-            src={state.previewUrl ?? undefined}
+        {state?.name && state.relativePath && state.root ? (
+          <CachedPhotoImage
+            key={JSON.stringify([state.root, state.relativePath, state.previewUrl])}
+            root={state.root}
+            photo={{
+              name: state.name, relativePath: state.relativePath,
+              extension: state.name.split(".").pop()?.toUpperCase() ?? "", size: 0, modifiedAt: 0,
+            }}
+            variant="original"
+            initialSource={state.previewUrl}
+            initialError={state.previewError}
+            rawCacheOnly={state.cacheOnly}
             alt={state.name ?? "預覽照片"}
             className="secondary-image"
             draggable={false}

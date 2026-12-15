@@ -1,4 +1,6 @@
 import { useEffect, useState, type ImgHTMLAttributes, type SyntheticEvent } from "react";
+import { Icon } from "./Icon";
+import { previewFailure, refreshedUrl } from "../../lib/previewFailure";
 import { thumbnailCacheKeys } from "../../lib/library";
 import { tauriApi } from "../../lib/tauriApi";
 import { acquireThumbnail, evictThumbnailSource, readThumbnailSource, rememberThumbnailSource } from "../../lib/thumbnailCache";
@@ -6,7 +8,9 @@ import type { Photo, PreviewProfile, ThumbnailVariant } from "../../types/photo"
 
 type CachedPhotoImageProps = Omit<ImgHTMLAttributes<HTMLImageElement>, "src"> & {
   root: string;
-  photo: Photo;
+  photo: Pick<Photo, "name" | "relativePath" | "size" | "modifiedAt" | "extension">;
+  initialSource?: string | null;
+  initialError?: string | null;
   variant?: ThumbnailVariant;
   previewProfile?: PreviewProfile;
   rawCacheOnly?: boolean;
@@ -15,6 +19,8 @@ type CachedPhotoImageProps = Omit<ImgHTMLAttributes<HTMLImageElement>, "src"> & 
 export function CachedPhotoImage({
   root,
   photo,
+  initialSource,
+  initialError,
   className,
   onError,
   variant: requestedVariant,
@@ -26,7 +32,9 @@ export function CachedPhotoImage({
   const { profile, cacheOnly, cacheKey, requestKey } = thumbnailCacheKeys(root, photo, variant, previewProfile, rawCacheOnly);
   const [source, setSource] = useState<string | null>(() => readThumbnailSource(variant, cacheKey) ?? null);
   const [isLoading, setIsLoading] = useState(() => !readThumbnailSource(variant, cacheKey));
-  const [isFailed, setIsFailed] = useState(false);
+  const [retry, setRetry] = useState<{ key: string; count: number } | null>(null);
+  const attempt = retry?.key === requestKey ? retry.count : 0;
+  const [failure, setFailure] = useState<ReturnType<typeof previewFailure> | null>(null);
 
   const progressiveFallback = variant === "original" && isLoading
     ? readThumbnailSource("detail", thumbnailCacheKeys(root, photo, "detail", previewProfile, rawCacheOnly).cacheKey)
@@ -36,43 +44,70 @@ export function CachedPhotoImage({
 
   useEffect(() => {
     let mounted = true;
-    const cached = readThumbnailSource(variant, cacheKey);
+    const refresh = attempt > 0;
+    if (!refresh && initialSource !== undefined) {
+      setIsLoading(false);
+      setSource(initialSource);
+      setFailure(initialSource ? null : previewFailure(photo.extension, initialError ?? undefined, cacheOnly));
+      return;
+    }
+    const cached = refresh ? undefined : readThumbnailSource(variant, cacheKey);
     if (cached) {
-      setIsFailed(false);
+      setFailure(null);
       setIsLoading(false);
       setSource(cached);
       return () => { mounted = false; };
     }
-    setIsFailed(false);
+    setFailure(null);
     setIsLoading(true);
     setSource(null);
-    const request = acquireThumbnail(requestKey, variant, () =>
-      tauriApi.thumbnailFor({ root, relativePath: photo.relativePath, variant, profile, cacheOnly }).then((thumbnailSource) => thumbnailSource ?? ""),
+    const request = acquireThumbnail(refresh ? `retry:${requestKey}` : requestKey, variant, () =>
+      tauriApi.thumbnailFor({ root, relativePath: photo.relativePath, variant, profile, cacheOnly: cacheOnly && !refresh, refresh }).then((thumbnailSource) => thumbnailSource ?? ""),
     );
-    void request.promise.then((nextSource) => {
+    void request.promise.then((result) => {
+      const nextSource = refresh ? refreshedUrl(result) : result;
       rememberThumbnailSource(variant, cacheKey, nextSource, request.generation);
       if (mounted) {
-        setIsFailed(!nextSource);
+        setFailure(nextSource ? null : previewFailure(photo.extension, request.failure, cacheOnly && !refresh));
         setIsLoading(false);
         setSource(nextSource || null);
       }
     });
     return () => { mounted = false; request.release(); };
-  }, [cacheKey, cacheOnly, photo.relativePath, profile, requestKey, root, variant]);
+  }, [attempt, initialSource, initialError, cacheKey, cacheOnly, photo.extension, photo.relativePath, profile, requestKey, root, variant]);
 
   function handleError(event: SyntheticEvent<HTMLImageElement, Event>) {
     evictThumbnailSource(variant, cacheKey);
-    setIsFailed(true);
+    setFailure(previewFailure(photo.extension, "display"));
     setIsLoading(false);
     setSource(null);
     onError?.(event);
   }
 
-  if (isFailed) {
+  if (failure) {
+    const action = cacheOnly && !attempt ? "建立此張預覽" : "重試";
     return (
-      <div className={`${className ?? ""} preview-failed`} role="img" aria-label={`${photo.name} 的預覽無法載入`}>
-        <span>預覽無法載入</span>
-        <small>重新開啟照片即可重試</small>
+      <div className={`${className ?? ""} preview-failed`}>
+        <span role="img" aria-label={`${photo.name} 的預覽無法載入`} title={failure.detail}>{failure.reason}</span>
+        <small>{failure.detail}</small>
+        <button
+          type="button"
+          className="preview-retry"
+          aria-label={`${action}：${photo.name}`}
+          aria-description={`${failure.reason}。${failure.detail}`}
+          title={`${failure.reason} · ${failure.detail}`}
+          onPointerDown={(event) => event.stopPropagation()}
+          onDoubleClick={(event) => event.stopPropagation()}
+          onClick={(event) => {
+            event.stopPropagation();
+            evictThumbnailSource(variant, cacheKey);
+            setIsLoading(true);
+            setFailure(null);
+            setRetry({ key: requestKey, count: attempt + 1 });
+          }}
+        >
+          <Icon name="refresh" /><span>{action}</span>
+        </button>
       </div>
     );
   }

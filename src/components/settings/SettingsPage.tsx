@@ -427,7 +427,7 @@ export function SettingsPage({
           </div>
         </div>
         <p className="settings-note">
-          目前版本：v{updateInfo?.currentVersion ?? "0.5.0"}。Cadris 預設完全離線，僅在點擊「檢查更新」時查詢 GitHub Releases。
+          目前版本：v{updateInfo?.currentVersion ?? "0.6.0"}。Cadris 預設完全離線，僅在點擊「檢查更新」時查詢 GitHub Releases。
         </p>
         {updateInfo && (
           <p className="settings-note" role="status">
