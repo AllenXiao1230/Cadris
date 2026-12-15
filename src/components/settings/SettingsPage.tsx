@@ -20,6 +20,8 @@ import type {
   Theme,
 } from "../../types/photo";
 import { Icon } from "../common/Icon";
+import { SettingsHelp } from "./SettingsHelp";
+import { SettingsLayout } from "./SettingsLayout";
 
 type SettingsPageProps = {
   root: string;
@@ -164,282 +166,590 @@ export function SettingsPage({
   onCheckUpdate,
   onOpenReleasePage,
 }: SettingsPageProps) {
-  return <section className="settings-page" aria-labelledby="settings-title"><div className="settings-card">
-    <div className="settings-header">
-      <h1 id="settings-title">設定</h1>
-      <select aria-label="跳至設定區段" value="" onChange={(event) => {
-        const section = document.getElementById(event.target.value);
-        section?.focus({ preventScroll: true });
-        section?.scrollIntoView({ block: "start" });
-      }}>
-        <option disabled value="">跳至區段…</option>
-        <option value="settings-appearance">外觀與操作</option>
-        <option value="settings-ai">AI 模型與分析</option>
-        {onDownloadSemanticModels && <option value="settings-semantic">語意搜尋</option>}
-        {root && <>
-          <option value="settings-session">工作階段</option>
-          <option value="settings-preview">連拍與預覽</option>
-          <option value="settings-sync">同步</option>
-          {migrationConflicts.length > 0 && <option value="settings-migration">路徑變更</option>}
-          <option value="settings-cache">縮圖快取</option>
-          <option value="settings-delivery">交付與匯出</option>
-          <option value="settings-import">匯入決定</option>
-        </>}
-        <option value="settings-editor">外部修圖軟體</option>
-        <option value="settings-shortcuts">快捷鍵</option>
-        {onCheckUpdate && <option value="settings-version">版本與更新</option>}
-      </select>
-      <button type="button" className="icon-button" onClick={onClose} aria-label="返回圖庫" title="返回圖庫"><Icon name="close" /></button></div>
-    <section id="settings-appearance" tabIndex={-1}><h2>外觀</h2><label>主題<select value={theme} onChange={(event) => setTheme(event.target.value as Theme)}>{(Object.keys(themeLabels) as Theme[]).map((value) => <option key={value} value={value}>{themeLabels[value]}</option>)}</select></label><label>縮圖 <output>{gridSize}px</output><input type="range" min="120" max="340" step="10" value={gridSize} onChange={(event) => setGridSize(Number(event.target.value))} /></label>
-      <label className="toggle"><input type="checkbox" checked={autoAdvance} onChange={(event) => setAutoAdvance(event.target.checked)} /><span />旗標後自動下一張</label></section>
-    <section id="settings-ai" tabIndex={-1}>
-      <div className="settings-section-heading">
-        <h2>本機 AI 模型與品質分析</h2>
-        <div>
-          {!aiModelStatus?.allInstalled ? (
-            <button type="button" disabled={downloadingAiModels || Boolean(aiDownloadProgress)} onClick={onDownloadAiModels}>
-              {downloadingAiModels || aiDownloadProgress
-                ? "下載模型中…"
-                : `下載${aiTier === "pro" ? "專業高階" : "標準"}模型${aiModelStatus ? `（${formatBytes(aiModelStatus.totalSizeBytes)}）` : ""}`}
-            </button>
-          ) : (
-            <button type="button" disabled={downloadingAiModels || Boolean(aiDownloadProgress) || analyzingAi} onClick={onDeleteAiModels}>
-              移除模型
-            </button>
-          )}
-          {root && (
-            <button type="button" disabled={analyzingAi} onClick={onRunAssistance}>
-              {analyzingAi ? "分析中…" : "AI 分析照片"}
-            </button>
-          )}
-        </div>
-      </div>
-      {onChangeAiTier && (
-        <div className="ai-tier-switch" role="radiogroup" onKeyDown={moveRadioFocus} aria-label="AI 模型等級">
-          {([
-            { value: "standard", title: "標準輕量", size: "約 15.8 MB", installed: aiModelStatus?.standardInstalled, note: "NIMA · UltraFace · OCEC-M" },
-            { value: "pro", title: "專業高階 Pro", size: "約 176 MB", installed: aiModelStatus?.proInstalled, note: "CLIP-IQA+ · SCRFD-10G 眼部定位 · OCEC-L" },
-          ] as const).map((tier) => (
+  return (
+    <SettingsLayout
+      library={Boolean(root)}
+      migration={migrationConflicts.length > 0}
+      semantic={Boolean(onDownloadSemanticModels)}
+      updates={Boolean(onCheckUpdate)}
+      onClose={onClose}
+    >
+      <section id="settings-appearance" tabIndex={-1}>
+        <h2>外觀與操作</h2>
+        <div className="theme-choices" role="radiogroup" aria-label="主題" onKeyDown={moveRadioFocus}>
+          {(Object.keys(themeLabels) as Theme[]).map((value) => (
             <button
-              key={tier.value}
               type="button"
+              key={value}
               role="radio"
-              aria-checked={aiTier === tier.value}
-              tabIndex={aiTier === tier.value ? 0 : -1}
-              className={aiTier === tier.value ? "active" : ""}
-              disabled={downloadingAiModels || Boolean(aiDownloadProgress) || analyzingAi}
-              onClick={() => onChangeAiTier(tier.value)}
+              aria-checked={theme === value}
+              tabIndex={theme === value ? 0 : -1}
+              onClick={() => setTheme(value)}
             >
-              <strong>{tier.title}</strong>
-              <span>{tier.size} · {tier.installed ? "已安裝" : "尚未下載"}</span>
-              <small>{tier.note}</small>
+              <span className="theme-sample" data-swatch={value} aria-hidden="true">
+                {theme === value && <Icon name="check" />}
+              </span>
+              {themeLabels[value]}
             </button>
           ))}
         </div>
-      )}
-      {aiTier === "pro" && (
-        <p className="settings-note">
-          Pro 以五點人臉特徵直接量測雙眼對焦，按 E 鍵會直接放大到最清晰的眼睛；若尚未下載 Pro 模型，分析會暫時使用已安裝的標準模型。切換等級會依各自模型重新計算快取。
-        </p>
-      )}
-      <p className="settings-note">
-        完全在本機離線推論（ONNX Runtime · {aiModelStatus?.accelerator ?? "CPU"}），無需 API 金鑰或上傳照片；僅提供清晰度、美學評分與最佳照片推薦，不會自動更改旗標。
-      </p>
-      {aiDownloadError && (
-        <p className="settings-error" role="alert">
-          下載失敗：{aiDownloadError}
-        </p>
-      )}
-      {aiDownloadProgress && !aiDownloadProgress.done && (
-        <div className="ai-download-progress" role="status" aria-live="polite">
-          <span>正在下載 {aiDownloadProgress.modelName}…</span>
-          <progress
-            max={aiDownloadProgress.totalBytes || undefined}
-            value={aiDownloadProgress.totalBytes ? aiDownloadProgress.downloadedBytes : undefined}
+        <label>
+          縮圖大小 <output>{gridSize}px</output>
+          <input
+            type="range"
+            min="120"
+            max="340"
+            step="10"
+            value={gridSize}
+            onChange={(event) => setGridSize(Number(event.target.value))}
           />
-          <output>
-            {formatBytes(aiDownloadProgress.downloadedBytes)}
-            {aiDownloadProgress.totalBytes ? ` / ${formatBytes(aiDownloadProgress.totalBytes)}` : ""}
-          </output>
-        </div>
-      )}
-      {aiModelStatus && (
-        <div className="ai-model-list">
-          {aiModelStatus.models.map((model) => (
-            <p className="issue" key={model.id}>
-              <strong>{model.name}</strong>（{formatBytes(model.sizeBytes)}）· {model.installed ? "已安裝" : "尚未下載"} — {model.description}
-            </p>
-          ))}
-        </div>
-      )}
-    </section>
-    {onDownloadSemanticModels && (
-      <section id="settings-semantic" tabIndex={-1}>
+        </label>
+        <label className="toggle">
+          <input
+            type="checkbox"
+            checked={autoAdvance}
+            onChange={(event) => setAutoAdvance(event.target.checked)}
+          />
+          <span />
+          旗標後自動下一張
+        </label>
+      </section>
+      <section id="settings-ai" tabIndex={-1}>
         <div className="settings-section-heading">
-          <h2>離線語意搜尋（選配 · CLIP）</h2>
+          <SettingsHelp title="AI 模型與分析">
+            {aiTier === "pro" && (
+              <p className="settings-note">
+                Pro 會比對雙眼的清晰度，按 E
+                可放大到較清晰的眼睛。下載前會暫用已安裝的標準模型。切換等級會重新計算快取。
+              </p>
+            )}
+            <p className="settings-note">
+              Cadris 在本機分析清晰度與構圖，推薦最佳照片。照片不會上傳，旗標也不會自動變更。
+            </p>
+            <p>
+              推論引擎為 ONNX Runtime · {aiModelStatus?.accelerator ?? "CPU"}。標準版使用 NIMA、UltraFace 和
+              OCEC-M，Pro 版使用 CLIP-IQA+、SCRFD-10G 和 OCEC-L。
+            </p>
+            {aiModelStatus && (
+              <div className="ai-model-list">
+                {aiModelStatus.models.map((model) => (
+                  <p className="issue" key={model.id}>
+                    <strong>{model.name}</strong>（{formatBytes(model.sizeBytes)}）·{" "}
+                    {model.installed ? "已安裝" : "尚未下載"} — {model.description}
+                  </p>
+                ))}
+              </div>
+            )}
+          </SettingsHelp>
           <div>
-            {!semanticModelStatus?.allInstalled ? (
+            {!aiModelStatus?.allInstalled ? (
               <button
                 type="button"
-                disabled={downloadingSemantic || Boolean(semanticDownloadProgress)}
-                onClick={onDownloadSemanticModels}
+                disabled={downloadingAiModels || Boolean(aiDownloadProgress)}
+                onClick={onDownloadAiModels}
               >
-                {downloadingSemantic || semanticDownloadProgress
-                  ? "下載語意模型中…"
-                  : `下載語意模型（${formatBytes(semanticModelStatus?.totalSizeBytes ?? 154_943_787)}）`}
+                {downloadingAiModels || aiDownloadProgress
+                  ? "下載模型中…"
+                  : `下載${aiTier === "pro" ? "專業高階" : "標準"}模型${aiModelStatus ? `（${formatBytes(aiModelStatus.totalSizeBytes)}）` : ""}`}
               </button>
             ) : (
-              <>
-                {root && onIndexSemanticLibrary && (
-                  <button
-                    type="button"
-                    disabled={indexingSemantic || totalPhotosCount === 0}
-                    onClick={onIndexSemanticLibrary}
-                  >
-                    {indexingSemantic ? "建立索引中…" : "建立圖庫語意索引"}
-                  </button>
-                )}
-                {onDeleteSemanticModels && (
-                  <button
-                    type="button"
-                    disabled={downloadingSemantic || indexingSemantic}
-                    onClick={onDeleteSemanticModels}
-                  >
-                    移除語意模型
-                  </button>
-                )}
-              </>
+              <button
+                type="button"
+                disabled={downloadingAiModels || Boolean(aiDownloadProgress) || analyzingAi}
+                onClick={onDeleteAiModels}
+              >
+                移除模型
+              </button>
+            )}
+            {root && (
+              <button type="button" disabled={analyzingAi} onClick={onRunAssistance}>
+                {analyzingAi ? "分析中…" : "AI 分析照片"}
+              </button>
             )}
           </div>
         </div>
-        <p className="settings-note">
-          獨立選配下載（不影響核心 ~15.8 MB AI 套件）。安裝並建立向量快取後，可在工具列切換「語意」模式以中英文自然語言搜尋畫面內容（如「夕陽」、「海邊微笑」、「sunset」）。
-        </p>
-        {root && semanticModelStatus?.allInstalled && (
-          <p className="settings-note">
-            目前圖庫語意向量快取：{semanticIndexedCount} / {totalPhotosCount} 張
-          </p>
-        )}
-        {semanticError && (
-          <p className="settings-error" role="alert">
-            {semanticError}
-          </p>
-        )}
-        {semanticDownloadProgress && !semanticDownloadProgress.done && (
-          <div className="ai-download-progress" role="status" aria-live="polite">
-            <span>正在下載 {semanticDownloadProgress.modelName}…</span>
-            <progress
-              max={semanticDownloadProgress.totalBytes || undefined}
-              value={semanticDownloadProgress.totalBytes ? semanticDownloadProgress.downloadedBytes : undefined}
-            />
-            <output>
-              {formatBytes(semanticDownloadProgress.downloadedBytes)}
-              {semanticDownloadProgress.totalBytes ? ` / ${formatBytes(semanticDownloadProgress.totalBytes)}` : ""}
-            </output>
-          </div>
-        )}
-        {semanticIndexProgress && !semanticIndexProgress.done && (
-          <div className="ai-download-progress" role="status" aria-live="polite">
-            <span>正在建立本機語意向量…</span>
-            <progress max={semanticIndexProgress.total || undefined} value={semanticIndexProgress.processed} />
-            <output>{semanticIndexProgress.processed} / {semanticIndexProgress.total}</output>
-          </div>
-        )}
-        {semanticModelStatus && (
-          <div className="ai-model-list">
-            {semanticModelStatus.models.map((model) => (
-              <p className="issue" key={model.id}>
-                <strong>{model.name}</strong>（{formatBytes(model.sizeBytes)}）· {model.installed ? "已安裝" : "尚未下載"} — {model.description}
-              </p>
+        {onChangeAiTier && (
+          <div className="ai-tier-switch" role="radiogroup" onKeyDown={moveRadioFocus} aria-label="AI 模型等級">
+            {(
+              [
+                {
+                  value: "standard",
+                  title: "標準輕量",
+                  size: "約 15.8 MB",
+                  installed: aiModelStatus?.standardInstalled,
+                },
+                { value: "pro", title: "專業高階 Pro", size: "約 176 MB", installed: aiModelStatus?.proInstalled },
+              ] as const
+            ).map((tier) => (
+              <button
+                key={tier.value}
+                type="button"
+                role="radio"
+                aria-checked={aiTier === tier.value}
+                tabIndex={aiTier === tier.value ? 0 : -1}
+                className={aiTier === tier.value ? "active" : ""}
+                disabled={downloadingAiModels || Boolean(aiDownloadProgress) || analyzingAi}
+                onClick={() => onChangeAiTier(tier.value)}
+              >
+                <strong>{tier.title}</strong>
+                <span>
+                  {tier.size} · {tier.installed ? "已安裝" : "尚未下載"}
+                </span>
+              </button>
             ))}
           </div>
         )}
-      </section>
-    )}
-    {root && <>
-      <section id="settings-session" tabIndex={-1}><div className="settings-section-heading"><h2>工作階段</h2><div><button type="button" onClick={() => onUpdateSession("save")}>儲存進度</button><button type="button" onClick={() => onUpdateSession(reviewSession?.pausedAt ? "resume" : "pause")}>{reviewSession?.pausedAt ? "繼續" : "暫停"}</button></div></div><p className="settings-note">{reviewSession ? `${reviewSession.reviewedCount} / ${reviewSession.totalCount} 已審${reviewSession.pausedAt ? " · 已暫停" : ""}` : "尚未建立工作階段"}</p><button type="button" onClick={onSnapshot}>建立目前決定快照</button><p className="settings-note">合併快照只補回較舊的決定，不會覆寫後來的變更。</p>{reviewSnapshots.slice(0, 3).map((snapshot) => <p className="issue" key={snapshot.id}>{snapshot.label} · {new Date(snapshot.createdAt * 1000).toLocaleString()} <button type="button" onClick={() => onMergeSnapshot(snapshot.id)}>合併快照</button></p>)}</section>
-      <section id="settings-preview" tabIndex={-1}><h2>連拍與預覽</h2><label>連拍間隔 <output>{(burstGapMs / 1000).toFixed(1)} 秒</output><input type="range" min="500" max="5000" step="250" value={burstGapMs} onChange={(event) => setBurstGapMs(Number(event.target.value))} /></label><label>預覽模式<select value={previewProfile} onChange={(event) => setPreviewProfile(event.target.value as "speed" | "balanced" | "quality")}><option value="speed">速度優先</option><option value="balanced">平衡</option><option value="quality">品質優先</option></select></label><label>預先載入照片數<select value={preloadCount} onChange={(event) => setPreloadCount(Number(event.target.value))}>{[0, 6, 12, 24, 48].map((value) => <option key={value} value={value}>{value} 張</option>)}</select></label><label className="toggle"><input type="checkbox" checked={rawCacheOnly} onChange={(event) => setRawCacheOnly(event.target.checked)} /><span />RAW 僅使用已建立的預覽</label></section>
-      <section id="settings-sync" tabIndex={-1}><div className="settings-section-heading"><h2>同步</h2><div>{syncStatus?.available ? <><button type="button" onClick={() => onRetrySync(false)}>重試等待中的同步</button><button type="button" onClick={() => onRetrySync(true)}>重新同步所有照片</button></> : <span className="settings-note">此平台未啟用原生標籤</span>}</div></div><p className="settings-note">{syncStatus?.available ? syncStatus.pending ? `${syncStatus.pending} 項等待 Finder 同步` : "沒有等待中的 Finder 同步" : "Windows 原生中繼資料保持停用，直到完成驗證。"}</p>{syncStatus?.issues.slice(0, 3).map((issue) => <p className="issue" key={issue.relativePath}>{issue.relativePath} · {issue.lastError ?? `已重試 ${issue.attempts} 次`}</p>)}</section>
-      {migrationConflicts.length > 0 && <section id="settings-migration" tabIndex={-1}><h2>路徑變更</h2><p className="settings-note">這些已決定的照片在外部重新命名或移動後，出現多個相同候選。Cadris 不會自動覆寫，請選擇處理方式。</p>{migrationConflicts.map((conflict) => <div className="migration-conflict" key={conflict.oldPath}><div className="migration-conflict-paths"><span>原始：{conflict.oldPath}</span><span>既有決定：{conflict.decision === "keep" ? "保留" : conflict.decision === "reject" ? "淘汰" : "未審"}{conflict.rating ? ` · ${conflict.rating} 星` : ""}</span></div><div className="migration-conflict-actions">{conflict.candidatePaths.map((path) => <button type="button" key={path} onClick={() => onResolveMigration(conflict.oldPath, "apply", path)}>套用至 {path}</button>)}</div><div className="migration-conflict-actions"><button type="button" onClick={() => onResolveMigration(conflict.oldPath, "keep")}>保留舊記錄</button><button type="button" onClick={() => onResolveMigration(conflict.oldPath, "ignore")}>捨棄舊決定</button></div></div>)}</section>}
-      <section id="settings-cache" tabIndex={-1}><div className="settings-section-heading"><h2>縮圖快取</h2><button type="button" disabled={!cacheStatus || cacheStatus.bytes === 0} onClick={onClearDerivedCache}>清除縮圖快取</button></div>{cacheStatus ? <><dl className="cache-metrics"><div><dt>縮圖快取佔用</dt><dd>{formatBytes(cacheStatus.bytes)}</dd><small>{cacheStatus.files} 個預覽</small></div><div><dt>可用空間</dt><dd>{formatBytes(cacheStatus.availableBytes)}</dd><small>目前圖庫所在磁碟</small></div></dl><p className="settings-note">清除只會移除可重新建立的縮圖快取，不會變更原始照片。</p></> : <p className="settings-note">讀取快取狀態中…</p>}<label>縮圖快取上限<select value={cacheStatus?.limitMb ?? 2048} onChange={(event) => onUpdateCacheLimit(Number(event.target.value))}>{[512, 1024, 2048, 4096, 8192].map((value) => <option key={value} value={value}>{value >= 1024 ? `${value / 1024} GB` : `${value} MB`}</option>)}</select></label>{cacheStatus?.failures.slice(0, 3).map((failure) => <p className="issue" key={failure.relativePath}>{failure.relativePath} · {failure.error}</p>)}</section>
-      <section id="settings-delivery" tabIndex={-1}>
-        <div className="settings-section-heading">
-          <h2>交付、原地 XMP 與匯出</h2>
-          <div>
-            <button type="button" onClick={onOpenCopyPicks}>複製精選檔…</button>
-            <button type="button" onClick={onSyncInplaceXmp}>寫入同目錄 .xmp</button>
-            <button type="button" onClick={() => onExport("csv")}>CSV</button>
-            <button type="button" onClick={() => onExport("json")}>JSON</button>
-            <button type="button" onClick={() => onExport("xmp")}>另存 XMP</button>
+        {aiDownloadError && (
+          <p className="settings-error" role="alert">
+            下載失敗：{aiDownloadError}
+          </p>
+        )}
+        {aiDownloadProgress && !aiDownloadProgress.done && (
+          <div className="ai-download-progress" role="status" aria-live="polite">
+            <span>正在下載 {aiDownloadProgress.modelName}…</span>
+            <progress
+              max={aiDownloadProgress.totalBytes || undefined}
+              value={aiDownloadProgress.totalBytes ? aiDownloadProgress.downloadedBytes : undefined}
+            />
+            <output>
+              {formatBytes(aiDownloadProgress.downloadedBytes)}
+              {aiDownloadProgress.totalBytes ? ` / ${formatBytes(aiDownloadProgress.totalBytes)}` : ""}
+            </output>
           </div>
-        </div>
-        <p className="settings-note">
-          「寫入同目錄 .xmp」會安全合併既有 Lightroom／Capture One 調色參數與關鍵字，絕不修改原始照片。
-        </p>
-        <label className="toggle">
-          <input type="checkbox" checked={autoSyncXmp} onChange={(event) => setAutoSyncXmp(event.target.checked)} />
-          <span />
-          每次決定時自動同步同目錄 .xmp（預設關閉）
-        </label>
+        )}
       </section>
-      <section id="settings-import" tabIndex={-1}>
-        <div className="settings-section-heading">
-          <h2>匯入既有決定</h2>
-          <div>
-            <button type="button" onClick={() => onImportDecisions("xmp")}>從同目錄 .xmp 匯入</button>
-            <button type="button" onClick={() => onImportDecisions("finder")}>從 Finder 標籤匯入</button>
-            <button type="button" onClick={() => onImportDecisions("json")}>從 JSON 匯入</button>
+      {onDownloadSemanticModels && (
+        <section id="settings-semantic" tabIndex={-1}>
+          <div className="settings-section-heading">
+            <SettingsHelp title="離線語意搜尋">
+              <p className="settings-note">
+                語意搜尋使用獨立下載的 CLIP
+                模型。安裝並建立圖庫索引後，點選工具列的「語意」，就能用「海邊微笑」或「sunset」等中英文描述搜尋照片。
+              </p>
+              {semanticModelStatus && (
+                <div className="ai-model-list">
+                  {semanticModelStatus.models.map((model) => (
+                    <p className="issue" key={model.id}>
+                      <strong>{model.name}</strong>（{formatBytes(model.sizeBytes)}）·{" "}
+                      {model.installed ? "已安裝" : "尚未下載"} — {model.description}
+                    </p>
+                  ))}
+                </div>
+              )}
+            </SettingsHelp>
+            <div>
+              {!semanticModelStatus?.allInstalled ? (
+                <button
+                  type="button"
+                  disabled={downloadingSemantic || Boolean(semanticDownloadProgress)}
+                  onClick={onDownloadSemanticModels}
+                >
+                  {downloadingSemantic || semanticDownloadProgress
+                    ? "下載語意模型中…"
+                    : `下載語意模型（${formatBytes(semanticModelStatus?.totalSizeBytes ?? 154_943_787)}）`}
+                </button>
+              ) : (
+                <>
+                  {root && onIndexSemanticLibrary && (
+                    <button
+                      type="button"
+                      disabled={indexingSemantic || totalPhotosCount === 0}
+                      onClick={onIndexSemanticLibrary}
+                    >
+                      {indexingSemantic ? "建立索引中…" : "建立圖庫語意索引"}
+                    </button>
+                  )}
+                  {onDeleteSemanticModels && (
+                    <button
+                      type="button"
+                      disabled={downloadingSemantic || indexingSemantic}
+                      onClick={onDeleteSemanticModels}
+                    >
+                      移除語意模型
+                    </button>
+                  )}
+                </>
+              )}
+            </div>
           </div>
-        </div>
-        <p className="settings-note">預設僅補齊目前「未審」的照片，不會覆蓋你在 Cadris 裡已做的決定。</p>
-      </section>
-    </>}
-    <section id="settings-editor" tabIndex={-1}>
-      <div className="settings-section-heading">
-        <h2>外部修圖軟體</h2>
-        <div>
-          <button type="button" onClick={onChooseExternalEditor}>選擇應用程式</button>
-          {externalEditorPath && <button type="button" onClick={onClearExternalEditor}>恢復系統預設</button>}
-        </div>
-      </div>
-      <p className="settings-note">
-        目前設定：{externalEditorPath || "系統預設應用程式"}（在圖庫或單張檢視按 ⌘E / Ctrl+E 開啟目前照片）
-      </p>
-    </section>
-    <section id="settings-shortcuts" tabIndex={-1} className="shortcut-settings"><div className="settings-section-heading"><h2>快捷鍵</h2><button type="button" onClick={onRestoreShortcuts}>還原預設快捷鍵</button></div>{shortcutGroups.map((group) => <div className="shortcut-group" key={group.title}><h3>{group.title}</h3><div className="shortcut-list">{group.actions.map((item) => <div className="shortcut-row" key={item.action}><span>{item.label}</span><button type="button" className={editingShortcut === item.action ? "shortcut-capture active" : "shortcut-capture"} aria-pressed={editingShortcut === item.action} onClick={() => onStartShortcutEdit(item.action)}>{editingShortcut === item.action ? "按鍵…" : <kbd>{shortcutLabel(shortcuts[item.action])}</kbd>}</button></div>)}</div></div>)}{shortcutStatus && <p className="shortcut-status" role="status" aria-live="polite">{shortcutStatus}</p>}</section>
-    {onCheckUpdate && (
-      <section id="settings-version" tabIndex={-1}>
-        <div className="settings-section-heading">
-          <h2>版本與更新</h2>
-          <div>
-            <button type="button" disabled={checkingUpdate} onClick={onCheckUpdate}>
-              {checkingUpdate ? "檢查中…" : "檢查更新"}
+          {root && semanticModelStatus?.allInstalled && (
+            <p className="settings-note">
+              目前圖庫語意向量快取：{semanticIndexedCount} / {totalPhotosCount} 張
+            </p>
+          )}
+          {semanticError && (
+            <p className="settings-error" role="alert">
+              {semanticError}
+            </p>
+          )}
+          {semanticDownloadProgress && !semanticDownloadProgress.done && (
+            <div className="ai-download-progress" role="status" aria-live="polite">
+              <span>正在下載 {semanticDownloadProgress.modelName}…</span>
+              <progress
+                max={semanticDownloadProgress.totalBytes || undefined}
+                value={semanticDownloadProgress.totalBytes ? semanticDownloadProgress.downloadedBytes : undefined}
+              />
+              <output>
+                {formatBytes(semanticDownloadProgress.downloadedBytes)}
+                {semanticDownloadProgress.totalBytes
+                  ? ` / ${formatBytes(semanticDownloadProgress.totalBytes)}`
+                  : ""}
+              </output>
+            </div>
+          )}
+          {semanticIndexProgress && !semanticIndexProgress.done && (
+            <div className="ai-download-progress" role="status" aria-live="polite">
+              <span>正在建立本機語意向量…</span>
+              <progress max={semanticIndexProgress.total || undefined} value={semanticIndexProgress.processed} />
+              <output>
+                {semanticIndexProgress.processed} / {semanticIndexProgress.total}
+              </output>
+            </div>
+          )}
+        </section>
+      )}
+      {root && (
+        <>
+          <section id="settings-session" tabIndex={-1}>
+            <div className="settings-section-heading">
+              <SettingsHelp title="工作階段">
+                <p>合併快照只補回較舊的決定，不會覆寫後來的變更。</p>
+              </SettingsHelp>
+              <div>
+                <button type="button" onClick={() => onUpdateSession("save")}>
+                  儲存進度
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onUpdateSession(reviewSession?.pausedAt ? "resume" : "pause")}
+                >
+                  {reviewSession?.pausedAt ? "繼續" : "暫停"}
+                </button>
+              </div>
+            </div>
+            <p className="settings-note">
+              {reviewSession
+                ? `${reviewSession.reviewedCount} / ${reviewSession.totalCount} 已審${reviewSession.pausedAt ? " · 已暫停" : ""}`
+                : "尚未建立工作階段"}
+            </p>
+            <button type="button" onClick={onSnapshot}>
+              建立目前決定快照
             </button>
-            {updateInfo?.hasUpdate && onOpenReleasePage && (
+            {reviewSnapshots.slice(0, 3).map((snapshot) => (
+              <p className="issue" key={snapshot.id}>
+                {snapshot.label} · {new Date(snapshot.createdAt * 1000).toLocaleString()}{" "}
+                <button type="button" onClick={() => onMergeSnapshot(snapshot.id)}>
+                  合併快照
+                </button>
+              </p>
+            ))}
+          </section>
+          <section id="settings-preview" tabIndex={-1}>
+            <h2>連拍與預覽</h2>
+            <label>
+              連拍間隔 <output>{(burstGapMs / 1000).toFixed(1)} 秒</output>
+              <input
+                type="range"
+                min="500"
+                max="5000"
+                step="250"
+                value={burstGapMs}
+                onChange={(event) => setBurstGapMs(Number(event.target.value))}
+              />
+            </label>
+            <label>
+              預覽模式
+              <select
+                value={previewProfile}
+                onChange={(event) => setPreviewProfile(event.target.value as "speed" | "balanced" | "quality")}
+              >
+                <option value="speed">速度優先</option>
+                <option value="balanced">平衡</option>
+                <option value="quality">品質優先</option>
+              </select>
+            </label>
+            <label>
+              預先載入照片數
+              <select value={preloadCount} onChange={(event) => setPreloadCount(Number(event.target.value))}>
+                {[0, 6, 12, 24, 48].map((value) => (
+                  <option key={value} value={value}>
+                    {value} 張
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="toggle">
+              <input
+                type="checkbox"
+                checked={rawCacheOnly}
+                onChange={(event) => setRawCacheOnly(event.target.checked)}
+              />
+              <span />
+              RAW 僅使用已建立的預覽
+            </label>
+          </section>
+          <section id="settings-sync" tabIndex={-1}>
+            <div className="settings-section-heading">
+              <SettingsHelp title="同步">
+                <p>原生標籤同步適用於 macOS Finder。Windows 目前停用原生中繼資料寫入。</p>
+              </SettingsHelp>
+              <div>
+                {syncStatus?.available ? (
+                  <>
+                    <button type="button" onClick={() => onRetrySync(false)}>
+                      重試等待中的同步
+                    </button>
+                    <button type="button" onClick={() => onRetrySync(true)}>
+                      重新同步所有照片
+                    </button>
+                  </>
+                ) : (
+                  <span className="settings-note">此平台未啟用原生標籤</span>
+                )}
+              </div>
+            </div>
+            {syncStatus?.available && (
+              <p className="settings-note">
+                {syncStatus.pending ? `${syncStatus.pending} 項等待 Finder 同步` : "沒有等待中的 Finder 同步"}
+              </p>
+            )}
+            {syncStatus?.issues.slice(0, 3).map((issue) => (
+              <p className="issue" key={issue.relativePath}>
+                {issue.relativePath} · {issue.lastError ?? `已重試 ${issue.attempts} 次`}
+              </p>
+            ))}
+          </section>
+          {migrationConflicts.length > 0 && (
+            <section id="settings-migration" tabIndex={-1}>
+              <h2>路徑變更</h2>
+              <p className="settings-note">
+                這些已決定的照片在外部重新命名或移動後，出現多個相同候選。Cadris 不會自動覆寫，請選擇處理方式。
+              </p>
+              {migrationConflicts.map((conflict) => (
+                <div className="migration-conflict" key={conflict.oldPath}>
+                  <div className="migration-conflict-paths">
+                    <span>原始：{conflict.oldPath}</span>
+                    <span>
+                      既有決定：
+                      {conflict.decision === "keep" ? "保留" : conflict.decision === "reject" ? "淘汰" : "未審"}
+                      {conflict.rating ? ` · ${conflict.rating} 星` : ""}
+                    </span>
+                  </div>
+                  <div className="migration-conflict-actions">
+                    {conflict.candidatePaths.map((path) => (
+                      <button
+                        type="button"
+                        key={path}
+                        onClick={() => onResolveMigration(conflict.oldPath, "apply", path)}
+                      >
+                        套用至 {path}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="migration-conflict-actions">
+                    <button type="button" onClick={() => onResolveMigration(conflict.oldPath, "keep")}>
+                      保留舊記錄
+                    </button>
+                    <button type="button" onClick={() => onResolveMigration(conflict.oldPath, "ignore")}>
+                      捨棄舊決定
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </section>
+          )}
+          <section id="settings-cache" tabIndex={-1}>
+            <div className="settings-section-heading">
+              <SettingsHelp title="縮圖快取">
+                <p>清除只會移除可重新建立的縮圖快取，不會變更原始照片。</p>
+              </SettingsHelp>
               <button
                 type="button"
-                className="primary"
-                onClick={() => onOpenReleasePage(updateInfo.releaseUrl)}
+                disabled={!cacheStatus || cacheStatus.bytes === 0}
+                onClick={onClearDerivedCache}
               >
-                前往下載 v{updateInfo.latestVersion}
+                清除縮圖快取
+              </button>
+            </div>
+            {cacheStatus ? (
+              <>
+                <dl className="cache-metrics">
+                  <div>
+                    <dt>縮圖快取佔用</dt>
+                    <dd>{formatBytes(cacheStatus.bytes)}</dd>
+                    <small>{cacheStatus.files} 個預覽</small>
+                  </div>
+                  <div>
+                    <dt>可用空間</dt>
+                    <dd>{formatBytes(cacheStatus.availableBytes)}</dd>
+                    <small>目前圖庫所在磁碟</small>
+                  </div>
+                </dl>
+              </>
+            ) : (
+              <p className="settings-note">讀取快取狀態中…</p>
+            )}
+            <label>
+              縮圖快取上限
+              <select
+                value={cacheStatus?.limitMb ?? 2048}
+                onChange={(event) => onUpdateCacheLimit(Number(event.target.value))}
+              >
+                {[512, 1024, 2048, 4096, 8192].map((value) => (
+                  <option key={value} value={value}>
+                    {value >= 1024 ? `${value / 1024} GB` : `${value} MB`}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {cacheStatus?.failures.slice(0, 3).map((failure) => (
+              <p className="issue" key={failure.relativePath}>
+                {failure.relativePath} · {failure.error}
+              </p>
+            ))}
+          </section>
+          <section id="settings-delivery" tabIndex={-1}>
+            <div className="settings-section-heading">
+              <SettingsHelp title="交付與匯出">
+                <p>
+                  「寫入同目錄 .xmp」會安全合併既有 Lightroom／Capture One
+                  調色參數與關鍵字，絕不修改原始照片。自動同步預設關閉。
+                </p>
+              </SettingsHelp>
+              <div>
+                <button type="button" onClick={onOpenCopyPicks}>
+                  複製精選檔…
+                </button>
+                <button type="button" onClick={onSyncInplaceXmp}>
+                  寫入同目錄 .xmp
+                </button>
+                <button type="button" onClick={() => onExport("csv")}>
+                  CSV
+                </button>
+                <button type="button" onClick={() => onExport("json")}>
+                  JSON
+                </button>
+                <button type="button" onClick={() => onExport("xmp")}>
+                  另存 XMP
+                </button>
+              </div>
+            </div>
+
+            <label className="toggle">
+              <input
+                type="checkbox"
+                checked={autoSyncXmp}
+                onChange={(event) => setAutoSyncXmp(event.target.checked)}
+              />
+              <span />
+              每次決定時自動同步同目錄 .xmp
+            </label>
+          </section>
+          <section id="settings-import" tabIndex={-1}>
+            <div className="settings-section-heading">
+              <SettingsHelp title="匯入既有決定">
+                <p>預設僅補齊目前「未審」的照片，不會覆蓋你在 Cadris 裡已做的決定。</p>
+              </SettingsHelp>
+              <div>
+                <button type="button" onClick={() => onImportDecisions("xmp")}>
+                  從同目錄 .xmp 匯入
+                </button>
+                <button type="button" onClick={() => onImportDecisions("finder")}>
+                  從 Finder 標籤匯入
+                </button>
+                <button type="button" onClick={() => onImportDecisions("json")}>
+                  從 JSON 匯入
+                </button>
+              </div>
+            </div>
+          </section>
+        </>
+      )}
+      <section id="settings-editor" tabIndex={-1}>
+        <div className="settings-section-heading">
+          <SettingsHelp title="外部修圖軟體">
+            <p>在圖庫或單張檢視按 ⌘E 或 Ctrl+E，即可用選定的修圖軟體開啟目前照片。</p>
+          </SettingsHelp>
+          <div>
+            <button type="button" onClick={onChooseExternalEditor}>
+              選擇應用程式
+            </button>
+            {externalEditorPath && (
+              <button type="button" onClick={onClearExternalEditor}>
+                恢復系統預設
               </button>
             )}
           </div>
         </div>
-        <p className="settings-note">
-          目前版本：v{updateInfo?.currentVersion ?? "0.6.0"}。Cadris 預設完全離線，僅在點擊「檢查更新」時查詢 GitHub Releases。
-        </p>
-        {updateInfo && (
-          <p className="settings-note" role="status">
-            {updateInfo.message}
-          </p>
-        )}
-        {updateError && (
-          <p className="settings-error" role="alert">
-            {updateError}
+        <p className="settings-note">{externalEditorPath || "系統預設應用程式"}</p>
+      </section>
+      <section id="settings-shortcuts" tabIndex={-1} className="shortcut-settings">
+        <div className="settings-section-heading">
+          <h2>快捷鍵</h2>
+          <button type="button" onClick={onRestoreShortcuts}>
+            還原預設快捷鍵
+          </button>
+        </div>
+        {shortcutGroups.map((group) => (
+          <div className="shortcut-group" key={group.title}>
+            <h3>{group.title}</h3>
+            <div className="shortcut-list">
+              {group.actions.map((item) => (
+                <div className="shortcut-row" key={item.action}>
+                  <span>{item.label}</span>
+                  <button
+                    type="button"
+                    className={editingShortcut === item.action ? "shortcut-capture active" : "shortcut-capture"}
+                    aria-pressed={editingShortcut === item.action}
+                    onClick={() => onStartShortcutEdit(item.action)}
+                  >
+                    {editingShortcut === item.action ? (
+                      "按鍵…"
+                    ) : (
+                      <kbd>{shortcutLabel(shortcuts[item.action])}</kbd>
+                    )}
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        ))}
+        {shortcutStatus && (
+          <p className="shortcut-status" role="status" aria-live="polite">
+            {shortcutStatus}
           </p>
         )}
       </section>
-    )}
-  </div></section>;
+      {onCheckUpdate && (
+        <section id="settings-version" tabIndex={-1}>
+          <div className="settings-section-heading">
+            <SettingsHelp title="版本與更新">
+              <p>只有按下「檢查更新」時，Cadris 才會連線至 GitHub Releases 查詢版本。</p>
+            </SettingsHelp>
+            <div>
+              <button type="button" disabled={checkingUpdate} onClick={onCheckUpdate}>
+                {checkingUpdate ? "檢查中…" : "檢查更新"}
+              </button>
+              {updateInfo?.hasUpdate && onOpenReleasePage && (
+                <button type="button" className="primary" onClick={() => onOpenReleasePage(updateInfo.releaseUrl)}>
+                  前往下載 v{updateInfo.latestVersion}
+                </button>
+              )}
+            </div>
+          </div>
+          <p className="settings-note">目前版本：v{updateInfo?.currentVersion ?? "0.7.0"}</p>
+          {updateInfo && (
+            <p className="settings-note" role="status">
+              {updateInfo.message}
+            </p>
+          )}
+          {updateError && (
+            <p className="settings-error" role="alert">
+              {updateError}
+            </p>
+          )}
+        </section>
+      )}
+    </SettingsLayout>
+  );
 }

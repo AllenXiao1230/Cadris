@@ -12,7 +12,7 @@ Cadris/
 │   ├── main.tsx                       # React 掛載入口
 │   ├── App.tsx                        # 應用程式主殼、圖庫狀態與工作流編排
 │   ├── styles/
-│   │   └── App.css                    # 介面版面與七套主題 CSS tokens
+│   │   └── App.css                    # 介面版面與八套主題 CSS tokens
 │   ├── types/
 │   │   └── photo.ts                   # 領域模型、篩選與 IPC 型別定義
 │   ├── lib/
@@ -37,17 +37,17 @@ Cadris/
 │   │   ├── useSemanticSearch.ts       # 選配離線 CLIP 語意模型下載、向量索引與語意搜尋管理
 │   │   ├── useReviewActions.ts        # 旗標、星等、色彩標籤、備註、復原與批次套用邏輯
 │   │   ├── useDeliveryTools.ts        # 複製精選、XMP 合併、匯入決定與外部編輯器整合
-│   │   ├── useCommandPaletteItems.ts  # 命令面板動態指令與快捷鍵清單
+│   │   ├── useCommandPaletteItems.ts  # 分類選單和命令面板共用的指令、可用狀態與快捷鍵
 │   │   ├── usePreferences.ts          # 偏好設定狀態與持久化同步
 │   │   ├── useViewportPanZoom.ts      # 單張／比較檢視縮放與平移控制
 │   │   └── usePhotoKeyboard.ts        # 全域鍵盤操作與快捷鍵錄製
 │   └── components/
 │       ├── liquid-glass/              # WebGL2 液態玻璃引擎（源自 bilalgursen/liquid-glass：engine、dom-snapshot、GlassLayer、GlassLens）
 │       ├── common/                    # 共用元件（CachedPhotoImage、ErrorBoundary、Icon）
-│       ├── layout/                    # 殼層版面元件（Header、Toolbar、BottomDock、Empty、Progress、Banner、CommandPalette、ResumeSessionBanner、CopyPicksDialog、AnalyticsReportDialog）
+│       ├── layout/                    # 殼層版面元件（Header、Toolbar、BottomDock、Empty、Progress、Banner、CommandMenus、CommandPalette、ResumeSessionBanner、CopyPicksDialog、AnalyticsReportDialog）
 │       ├── gallery/                   # 虛擬化圖庫、進階篩選與 AI 批次預覽（GalleryView、AdvancedFilters、AiBatchApplyDialog）
 │       ├── review/                    # 單張、直方圖、底片帶、比較與雙螢幕視窗（LoupeView、LoupeHistogram、LoupeFilmstrip、CompareView、SecondaryLoupeApp）
-│       └── settings/                  # 設定頁面（SettingsPage）
+│       └── settings/                  # 設定頁面、分區導覽與說明框（SettingsPage、SettingsLayout、SettingsHelp）
 ├── src-tauri/                         # Rust + Tauri 2 桌面核心
 │   ├── capabilities/default.json      # 主視窗權限設定
 │   ├── icons/                         # macOS / Windows 桌面打包圖示
@@ -188,7 +188,7 @@ Cadris 採「前端管理檢視與互動狀態、Rust 負責檔案系統與持�
 
 | 層級 | 指令 | 驗證範圍 |
 |---|---|---|
-| 主題與樣式檢查 | `pnpm test:contrast` | 驗證七套主題文字／強調色對比度 ≥ 4.5:1、無未定義 CSS 變數與主題外硬編碼色碼 |
+| 主題與樣式檢查 | `pnpm test:contrast` | 驗證八套主題文字／強調色對比度 ≥ 4.5:1、無未定義 CSS 變數與主題外硬編碼色碼 |
 | 前端型別與打包 | `pnpm build` | TypeScript strict 檢查與 Vite 正式建置 |
 | 前端單元測試 | `pnpm test` | Vitest（Node 與 jsdom 環境）驗證 RAW 配對、連拍分組、多選、快取鍵、影像診斷、縮圖排程器與關鍵元件 |
 | 瀏覽器流程測試 | `pnpm test:e2e` | Playwright 模擬 Tauri IPC 驗證鍵盤工作流、單張 1:1 縮放、曝光／峰值疊層、AI 批次預覽、交付對話框與響應式版面 |

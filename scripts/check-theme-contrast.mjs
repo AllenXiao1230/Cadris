@@ -9,6 +9,7 @@ const themes = [
   ["plum", /(?::root\[data-theme="plum"\],\s*)?\.app\[data-theme="plum"\]\s*\{([^}]*)\}/],
   ["amber", /(?::root\[data-theme="amber"\],\s*)?\.app\[data-theme="amber"\]\s*\{([^}]*)\}/],
   ["slate", /(?::root\[data-theme="slate"\],\s*)?\.app\[data-theme="slate"\]\s*\{([^}]*)\}/],
+  ["black", /\[data-swatch="black"\],\s*(?::root\[data-theme="black"\],\s*)?\.app\[data-theme="black"\]\s*\{([^}]*)\}/],
 ];
 
 function readTokens(block) {

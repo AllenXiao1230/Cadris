@@ -120,14 +120,15 @@ export function useCommandPaletteItems({
     const actions: CommandItem[] = [
       {
         id: "action:open-folder",
-        group: "操作",
+        group: "圖庫",
         label: root ? "更換照片資料夾" : "開啟照片資料夾",
+        disabled: scanning,
         keywords: "open folder library 資料夾 圖庫",
         onSelect: () => { setSettings(false); void choose(); },
       },
       {
         id: "action:refresh",
-        group: "操作",
+        group: "圖庫",
         label: "重新整理目前圖庫",
         keywords: "refresh reload rescan 重新整理",
         disabled: !root || scanning,
@@ -135,7 +136,7 @@ export function useCommandPaletteItems({
       },
       {
         id: "action:view-grid",
-        group: "操作",
+        group: "檢視",
         label: "切換至圖庫格狀檢視",
         shortcut: shortcutLabel(shortcuts.grid),
         keywords: "grid gallery 格狀 圖庫",
@@ -144,7 +145,7 @@ export function useCommandPaletteItems({
       },
       {
         id: "action:view-loupe",
-        group: "操作",
+        group: "檢視",
         label: "切換至單張細節檢視",
         shortcut: shortcutLabel(shortcuts["toggle-view"]),
         keywords: "loupe single detail 單張",
@@ -153,7 +154,7 @@ export function useCommandPaletteItems({
       },
       {
         id: "action:view-compare",
-        group: "操作",
+        group: "檢視",
         label: `開啟並排比較（${comparisonCount} 張）`,
         keywords: "compare side by side 並排 比較",
         disabled: comparisonCount < 2,
@@ -161,7 +162,7 @@ export function useCommandPaletteItems({
       },
       {
         id: "action:toggle-burst-collapse",
-        group: "操作",
+        group: "檢視",
         label: collapseBursts ? "展開所有連拍堆疊" : `收合連拍堆疊（${burstGroupCount} 組）`,
         keywords: "burst stack collapse expand 連拍 堆疊",
         disabled: !burstGroupCount,
@@ -169,16 +170,16 @@ export function useCommandPaletteItems({
       },
       {
         id: "action:toggle-filmstrip",
-        group: "操作",
+        group: "檢視",
         label: filmstripOpen ? "隱藏單張底部底片帶" : "顯示單張底部底片帶",
         shortcut: shortcutLabel(shortcuts["toggle-filmstrip"]),
         keywords: "filmstrip strip loupe 底片帶",
         disabled: !hasPhotos,
-        onSelect: () => { setSettings(false); toggleFilmstrip(); },
+        onSelect: () => { setSettings(false); setView("loupe"); toggleFilmstrip(); },
       },
       {
         id: "action:run-ai",
-        group: "操作",
+        group: "AI 工具",
         label: "執行本機 AI 評分分析",
         keywords: "ai analyze quality score 評分",
         disabled: !root || !hasPhotos || analyzingAi,
@@ -186,7 +187,7 @@ export function useCommandPaletteItems({
       },
       {
         id: "action:ai-batch-apply",
-        group: "操作",
+        group: "AI 工具",
         label: "依 AI 建議套用旗標（預覽）",
         keywords: "ai batch apply keep reject 批次 套用",
         disabled: !root || aiAnalyzedCount === 0,
@@ -194,7 +195,7 @@ export function useCommandPaletteItems({
       },
       {
         id: "action:toggle-clipping",
-        group: "操作",
+        group: "檢視",
         label: showClipping ? "關閉過曝／死黑警示" : "開啟過曝／死黑警示",
         shortcut: shortcutLabel(shortcuts["toggle-clipping"]),
         keywords: "clipping highlight shadow exposure 過曝 死黑 溢位",
@@ -203,7 +204,7 @@ export function useCommandPaletteItems({
       },
       {
         id: "action:toggle-focus-peaking",
-        group: "操作",
+        group: "檢視",
         label: showFocusPeaking ? "關閉對焦峰值" : "開啟對焦峰值",
         shortcut: shortcutLabel(shortcuts["toggle-focus-peaking"]),
         keywords: "focus peaking sharpness 對焦 峰值",
@@ -212,7 +213,7 @@ export function useCommandPaletteItems({
       },
       {
         id: "action:snapshot",
-        group: "操作",
+        group: "圖庫",
         label: "建立可攜決定快照",
         keywords: "snapshot backup 快照",
         disabled: !root || !hasPhotos,
@@ -220,7 +221,7 @@ export function useCommandPaletteItems({
       },
       {
         id: "action:copy-picks",
-        group: "操作",
+        group: "交付",
         label: "複製精選照片至資料夾…",
         keywords: "copy picks export deliver 複製 精選 交片",
         disabled: !root || !hasPhotos,
@@ -228,7 +229,7 @@ export function useCommandPaletteItems({
       },
       {
         id: "action:sync-xmp-inplace",
-        group: "操作",
+        group: "交付",
         label: "寫入同目錄 .xmp Sidecar（安全合併）",
         keywords: "xmp sidecar lightroom capture one 同步 合併",
         disabled: !root || !hasPhotos,
@@ -236,7 +237,7 @@ export function useCommandPaletteItems({
       },
       {
         id: "action:reveal-current",
-        group: "操作",
+        group: "圖庫",
         label: isMacPlatform() ? "在 Finder 中顯示目前照片" : "在檔案總管中顯示目前照片",
         shortcut: isMacPlatform() ? "⌘R" : "Ctrl+R",
         keywords: "reveal finder explorer show file 顯示 檔案",
@@ -245,7 +246,7 @@ export function useCommandPaletteItems({
       },
       {
         id: "action:open-external-editor",
-        group: "操作",
+        group: "圖庫",
         label: "以外部修圖軟體開啟目前照片",
         shortcut: isMacPlatform() ? "⌘E" : "Ctrl+E",
         keywords: "edit external lightroom photoshop capture one 編輯器",
@@ -254,7 +255,7 @@ export function useCommandPaletteItems({
       },
       {
         id: "action:export-csv",
-        group: "操作",
+        group: "交付",
         label: "匯出決定清單（CSV）",
         keywords: "export csv 匯出",
         disabled: !root || !hasPhotos,
@@ -262,7 +263,7 @@ export function useCommandPaletteItems({
       },
       {
         id: "action:export-json",
-        group: "操作",
+        group: "交付",
         label: "匯出決定清單（JSON）",
         keywords: "export json 匯出",
         disabled: !root || !hasPhotos,
@@ -270,7 +271,7 @@ export function useCommandPaletteItems({
       },
       {
         id: "action:export-xmp",
-        group: "操作",
+        group: "交付",
         label: "匯出 Lightroom XMP Sidecar",
         keywords: "export xmp lightroom sidecar 匯出",
         disabled: !root || !hasPhotos,
@@ -279,7 +280,7 @@ export function useCommandPaletteItems({
       ...(openAnalyticsReport
         ? [{
             id: "action:analytics-report",
-            group: "操作",
+            group: "交付",
             label: "開啟審片統計與交片報告",
             keywords: "analytics stats report summary 統計 報告 交片",
             disabled: !root || !hasPhotos,
@@ -289,7 +290,7 @@ export function useCommandPaletteItems({
       ...(toggleSecondaryDisplay
         ? [{
             id: "action:toggle-secondary-display",
-            group: "操作",
+            group: "檢視",
             label: secondaryOpen ? "關閉雙螢幕審片預覽視窗" : "開啟雙螢幕審片預覽視窗",
             keywords: "dual monitor secondary display window 雙螢幕 第二視窗",
             disabled: !root,
@@ -299,7 +300,7 @@ export function useCommandPaletteItems({
       ...(toggleSemanticMode
         ? [{
             id: "action:toggle-semantic-search",
-            group: "操作",
+            group: "AI 工具",
             label: semanticMode ? "切換回檔名／EXIF 搜尋" : "切換至離線語意搜尋（CLIP）",
             keywords: "semantic clip ai search 語意 搜尋",
             disabled: !root || !hasPhotos,
@@ -309,7 +310,7 @@ export function useCommandPaletteItems({
       ...(indexSemanticLibrary
         ? [{
             id: "action:index-semantic-library",
-            group: "操作",
+            group: "AI 工具",
             label: "建立圖庫離線語意索引（CLIP）",
             keywords: "semantic clip index embedding 語意 索引",
             disabled: !root || !hasPhotos || !semanticReady,
@@ -319,7 +320,7 @@ export function useCommandPaletteItems({
       ...(checkForUpdates
         ? [{
             id: "action:check-updates",
-            group: "操作",
+            group: "外觀",
             label: "檢查 Cadris 版本更新",
             keywords: "update release version check 更新 版本",
             onSelect: () => { void checkForUpdates(); },
@@ -327,7 +328,7 @@ export function useCommandPaletteItems({
         : []),
       {
         id: "action:settings",
-        group: "操作",
+        group: "外觀",
         label: settings ? "關閉設定" : "開啟設定與快捷鍵",
         keywords: "settings preferences shortcuts theme 設定 快捷鍵",
         onSelect: () => { if (settings) closeSettings(); else openSettings(); },
@@ -340,7 +341,7 @@ export function useCommandPaletteItems({
       { id: "filter:keep", group: "篩選", label: `僅顯示保留（${stats.keep}）`, keywords: "keep picks 保留", disabled: !hasPhotos, onSelect: () => { setSettings(false); applySmartCollection("keep"); } },
       { id: "filter:reject", group: "篩選", label: `僅顯示淘汰（${stats.reject}）`, keywords: "reject 淘汰", disabled: !hasPhotos, onSelect: () => { setSettings(false); applySmartCollection("reject"); } },
       { id: "smart:burst", group: "智慧集合", label: "智慧集合：僅顯示連拍照片", keywords: "burst smart 連拍", disabled: !hasPhotos, onSelect: () => { setSettings(false); applySmartCollection("burst"); } },
-      { id: "smart:pair", group: "智慧集合", label: "智慧集合：僅顯示 RAW + JPEG 配對", keywords: "raw jpeg pair 配對", disabled: !hasPhotos, onSelect: () => { setSettings(false); applySmartCollection("pair"); } },
+      { id: "smart:pair", group: "智慧集合", label: "智慧集合：僅顯示 RAW 配對照片", keywords: "raw jpeg pair 配對", disabled: !hasPhotos, onSelect: () => { setSettings(false); applySmartCollection("pair"); } },
       { id: "smart:rated", group: "智慧集合", label: "智慧集合：已評等照片（1–5 星）", keywords: "rated stars 星等", disabled: !hasPhotos, onSelect: () => { setSettings(false); applySmartCollection("rated"); } },
       { id: "smart:ai-best", group: "智慧集合", label: "智慧集合：AI 推薦最佳照片", keywords: "ai best recommended 推薦", disabled: !hasPhotos, onSelect: () => { setSettings(false); applySmartCollection("ai-best"); } },
     ];
@@ -349,6 +350,7 @@ export function useCommandPaletteItems({
       id: `theme:${nextTheme}`,
       group: "主題",
       label: `切換主題：${label}`,
+      checked: theme === nextTheme,
       subtitle: theme === nextTheme ? "目前使用" : undefined,
       keywords: `theme appearance ${nextTheme} ${label} 主題 外觀`,
       onSelect: () => { setTheme(nextTheme); notify(`已切換至「${label}」主題`); },
@@ -358,6 +360,7 @@ export function useCommandPaletteItems({
       id: `recent:${entry.path}`,
       group: "最近開啟的圖庫",
       label: entry.name,
+      disabled: scanning,
       subtitle: `${entry.reviewedCount} / ${entry.totalCount} · ${entry.path}`,
       keywords: `recent library folder ${entry.name} ${entry.path} 最近`,
       onSelect: () => { setSettings(false); void scan(entry.path); },

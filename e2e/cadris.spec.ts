@@ -352,11 +352,17 @@ test("offers an explicit refresh after an external library change", async ({ pag
 test("applies each additional theme through settings", async ({ page }) => {
   await page.goto("/");
   await page.getByRole("button", { name: "設定" }).click();
-  const theme = page.getByLabel("主題");
-  for (const value of ["ocean", "plum", "amber", "slate"]) {
-    await theme.selectOption(value);
+  const themes = page.getByRole("radiogroup", { name: "主題" });
+  for (const [label, value] of [["深海", "ocean"], ["梅影", "plum"], ["琥珀", "amber"], ["銀墨", "slate"], ["純黑", "black"]]) {
+    await themes.getByRole("radio", { name: label }).click();
     await expect(page.locator("main.app")).toHaveAttribute("data-theme", value);
   }
+  await page.reload();
+  await expect(page.locator("main.app")).toHaveCSS("background-color", "rgb(0, 0, 0)");
+  await page.getByRole("button", { name: "外觀", exact: true }).click();
+  await expect(page.getByRole("menuitemradio", { name: "純黑" })).toHaveAttribute("aria-checked", "true");
+  await page.getByRole("menuitemradio", { name: "午夜藍" }).click();
+  await expect(page.locator("main.app")).toHaveAttribute("data-theme", "midnight");
 });
 
 test("shows cache occupancy and available storage in settings", async ({ page }) => {
@@ -559,11 +565,17 @@ test("switches AI model tier between Standard and Pro in settings and persists i
   const standard = page.getByRole("radio", { name: /標準輕量/ });
   const pro = page.getByRole("radio", { name: /專業高階 Pro/ });
   await expect(standard).toHaveAttribute("aria-checked", "true");
+  const help = page.getByRole("button", { name: "AI 模型與分析說明" });
+  await help.click();
   await expect(page.getByText("NIMA 美學品質模型", { exact: false }).first()).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(help).toBeFocused();
   await pro.click();
   await expect(pro).toHaveAttribute("aria-checked", "true");
+  await help.press("Enter");
   await expect(page.getByText("CLIP-IQA+ 專業畫質模型").first()).toBeVisible();
   await expect(page.getByText("SCRFD-10G 人臉與眼部定位模型").first()).toBeVisible();
+  await page.getByRole("button", { name: "關閉說明" }).click();
   await expect(page.getByRole("button", { name: /下載專業高階模型/ })).toBeVisible();
   expect(await page.evaluate(() => window.localStorage.getItem("cadris.ai-tier"))).toBe("pro");
   await standard.click();
@@ -630,7 +642,8 @@ test("displays wide-gamut color space in loupe and opens analytics report dialog
   await page.getByRole("option", { name: /one\.JPG/ }).dblclick();
   await expect(page.locator(".color-space-badge")).toHaveText("Display P3");
   await page.keyboard.press("g");
-  await page.getByRole("button", { name: "統計報告" }).click();
+  await page.getByRole("button", { name: "交付", exact: true }).click();
+  await page.getByRole("menuitem", { name: /統計與交片報告/ }).click();
   const dialog = page.getByRole("dialog", { name: "審片統計與交片報告" });
   await expect(dialog).toBeVisible();
   await expect(dialog).toContainText("FUJIFILM X-T5");
@@ -721,8 +734,9 @@ test("keeps the desktop grid and all toolbar groups usable at minimum size", asy
 test("keeps keyboard focus inside analytics and restores the trigger after Escape", async ({ page }) => {
   await page.goto("/");
   await page.getByRole("button", { name: "開啟照片資料夾" }).click();
-  const trigger = page.getByRole("button", { name: "統計報告" });
+  const trigger = page.getByRole("button", { name: "交付", exact: true });
   await trigger.click();
+  await page.getByRole("menuitem", { name: /統計與交片報告/ }).click();
   const close = page.getByRole("button", { name: "關閉統計報告" });
   await expect(close).toBeFocused();
   await page.keyboard.press("Shift+Tab");
@@ -739,7 +753,7 @@ test("jumps to settings and respects zero original preloads", async ({ page }) =
   await page.goto("/");
   await page.getByRole("button", { name: "開啟照片資料夾" }).click();
   await page.getByRole("button", { name: "設定" }).click();
-  await page.getByLabel("跳至設定區段").selectOption("settings-preview");
+  await page.getByRole("button", { name: "連拍與預覽", exact: true }).click();
   await expect(page.locator("#settings-preview")).toBeFocused();
   await page.getByLabel("預先載入照片數").selectOption("0");
   await page.keyboard.press("Escape");
@@ -795,8 +809,11 @@ test("uses the existing full-size preview when opening a second display", async 
   await page.getByRole("button", { name: "開啟照片資料夾" }).click();
   await page.getByRole("button", { name: "單張", exact: true }).click();
   await expect(page.locator('img[data-preview-variant="original"]')).toBeVisible();
-  await page.getByRole("button", { name: "雙螢幕", exact: true }).click();
-  await expect(page.getByRole("button", { name: "雙螢幕開啟中" })).toBeVisible();
+  const view = page.getByRole("button", { name: "檢視", exact: true });
+  await view.click();
+  await page.getByRole("menuitem", { name: /開啟雙螢幕/ }).click();
+  await view.click();
+  await expect(page.getByRole("menuitem", { name: /關閉雙螢幕/ })).toBeVisible();
   const requests = await page.evaluate(() => (window as unknown as { __CADRIS_TEST__: { thumbnailVariants: string[] } })
     .__CADRIS_TEST__.thumbnailVariants.filter((v) => v === "original"));
   expect(requests).toHaveLength(1);
@@ -894,4 +911,48 @@ test("combines active work without shrinking the gallery and drops completed job
   await expect(page.locator("#activity-list")).toHaveCount(0);
   await emit(true);
   await expect(page.locator(".activity-menu")).toHaveCount(0);
+});
+
+test("navigates command categories without triggering photo shortcuts", async ({ page }) => {
+  await page.goto("/");
+  const bar = page.getByRole("group", { name: "指令分類" });
+  await expect(bar.getByRole("button")).toHaveText(["圖庫", "檢視", "篩選", "AI 工具", "交付", "外觀"]);
+  await bar.getByRole("button", { name: "圖庫" }).press("ArrowDown");
+  await expect(page.getByRole("menuitem", { name: "開啟照片資料夾" })).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  const refresh = page.getByRole("menuitem", { name: /重新整理/ });
+  await expect(refresh).toBeDisabled();
+  await page.keyboard.press("Enter");
+  await expect(refresh).toBeFocused();
+  await page.keyboard.press("ArrowRight");
+  await expect(page.getByRole("menu", { name: "檢視" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(bar.getByRole("button", { name: "檢視" })).toBeFocused();
+  await bar.getByRole("button", { name: "圖庫" }).click();
+  await page.getByRole("menuitem", { name: "開啟照片資料夾" }).click();
+  await page.locator(".card").first().waitFor();
+  await bar.getByRole("button", { name: "篩選" }).click();
+  await expect(page.getByRole("menuitem", { name: /RAW 配對/ })).toBeEnabled();
+  await page.keyboard.press("Control+k");
+  await expect(page.getByRole("menu")).toHaveCount(0);
+  await expect(page.getByRole("dialog", { name: "命令面板" })).toBeVisible();
+});
+
+test("keeps settings navigation and contextual help usable in compact windows", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 700 });
+  await page.goto("/");
+  await page.getByRole("button", { name: "設定" }).click();
+  const jump = page.getByLabel("跳至設定區段");
+  await jump.selectOption("settings-version");
+  await expect(page.locator("#settings-version")).toBeFocused();
+  await page.getByRole("button", { name: "版本與更新說明" }).click();
+  const help = page.getByRole("dialog", { name: "版本與更新說明" });
+  await expect(help).toContainText("GitHub Releases");
+  await page.keyboard.press("Escape");
+  await expect(help).toBeHidden();
+  await expect(jump).toBeVisible();
+  await expect(page.getByRole("button", { name: "檢查更新" })).toBeInViewport();
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "外觀", exact: true }).click();
+  await expect(page.getByRole("menu", { name: "外觀" })).toBeInViewport({ ratio: 1 });
 });

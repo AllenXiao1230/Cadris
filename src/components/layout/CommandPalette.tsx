@@ -11,6 +11,7 @@ export type CommandItem = {
   shortcut?: string;
   keywords?: string;
   disabled?: boolean;
+  checked?: boolean;
   onSelect: () => void;
 };
 

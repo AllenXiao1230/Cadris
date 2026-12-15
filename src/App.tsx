@@ -1598,12 +1598,11 @@ export default function App() {
           />
         }
         externalChanges={externalChanges}
-        secondaryOpen={secondaryOpen}
+        commands={commandPaletteItems}
         onChooseFolder={() => void choose()}
         onRefreshLibrary={() => void scan(root)}
-        onToggleSecondaryDisplay={() => void toggleSecondaryDisplay()}
         onOpenCommandPalette={() => setCommandPaletteOpen(true)}
-        onOpenSettings={openSettings}
+        onOpenSettings={settings ? closeSettings : openSettings}
       />
 
       {!settings && photos.length > 0 && (
@@ -1626,7 +1625,6 @@ export default function App() {
             onToggleCollapseBursts={toggleCollapseBursts}
             onSearchChange={setSearch}
             onToggleSemanticMode={toggleSemanticMode}
-            onOpenAnalytics={() => setAnalyticsOpen(true)}
             onSortChange={setSortBy}
           />
 

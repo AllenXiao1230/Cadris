@@ -24,7 +24,6 @@ type LibraryToolbarProps = {
   onToggleCollapseBursts: () => void;
   onSearchChange: (search: string) => void;
   onToggleSemanticMode?: () => void;
-  onOpenAnalytics?: () => void;
   onSortChange: (sortBy: SortOption) => void;
 };
 
@@ -46,7 +45,6 @@ export function LibraryToolbar({
   onToggleCollapseBursts,
   onSearchChange,
   onToggleSemanticMode,
-  onOpenAnalytics,
   onSortChange,
 }: LibraryToolbarProps) {
   return (
@@ -119,18 +117,6 @@ export function LibraryToolbar({
         </output>
       )}
       <div className="library-tools-end">
-        {onOpenAnalytics && (
-          <button
-            type="button"
-            data-glass-host=""
-            className="toolbar-action-button"
-            onClick={onOpenAnalytics}
-            title="檢視審片統計與交片報告"
-          >
-            <GlassLayer material="clear" blur={2} tint={0.5} pull optics={GLASS_CONTROL_GROUP_OPTICS} />
-            <span>統計報告</span>
-          </button>
-        )}
         {onToggleSemanticMode && (
           <button
             type="button"

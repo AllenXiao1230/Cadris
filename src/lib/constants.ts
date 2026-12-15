@@ -100,6 +100,7 @@ export const themeLabels: Record<Theme, string> = {
   plum: "梅影",
   amber: "琥珀",
   slate: "銀墨",
+  black: "純黑",
 };
 
 export const emptyAdvancedFilter: AdvancedFilter = {
