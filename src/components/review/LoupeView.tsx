@@ -1,7 +1,6 @@
 import { useLayoutEffect, useEffect, useRef, useState, type PointerEvent, type RefObject } from "react";
-import { colorLabels, defaultShortcuts, labels, LOUPE_MAX_SCALE, LOUPE_MIN_SCALE } from "../../lib/constants";
+import { colorLabels, defaultShortcuts, labels, LOUPE_MIN_SCALE } from "../../lib/constants";
 import { bytes, isMacPlatform, photoFormats, ratingLabel, shortcutLabel } from "../../lib/format";
-import { GLASS_LIVE_OVERLAY_OPTICS } from "../../lib/glassOptics";
 import { loupeFrame, measureLoupe } from "../../lib/loupe";
 import { runImageDiagnostics } from "../../lib/diagnosticsRunner";
 import type { HistogramData } from "../../lib/imageDiagnostics";
@@ -17,7 +16,6 @@ import type {
   ShortcutMap,
 } from "../../types/photo";
 import { CachedPhotoImage } from "../common/CachedPhotoImage";
-import { GlassLayer } from "../liquid-glass/glass-layer";
 import { LoupeHistogram } from "./LoupeHistogram";
 
 function FaceCropTile({
@@ -84,8 +82,6 @@ type LoupeViewProps = {
   shortcuts?: ShortcutMap;
   scale: number;
   pan: { x: number; y: number };
-  interacting?: boolean;
-  filmstripOpen?: boolean;
   showClipping?: boolean;
   showFocusPeaking?: boolean;
   activeFaceIndex?: number;
@@ -97,9 +93,7 @@ type LoupeViewProps = {
   onScale: (scale: number) => void;
   onSetNativeScale: (scale: number) => void;
   onReset: () => void;
-  onToggleFilmstrip?: () => void;
-  onToggleClipping?: () => void;
-  onToggleFocusPeaking?: () => void;
+  onMetricsChange?: (metrics: { fit: number; nativeScale: number } | null) => void;
   onFocusFace?: (index: number, face: FaceFocusMetric) => void;
   onRememberRatio: (relativePath: string, image: HTMLImageElement) => void;
   onAddBurstToComparison: () => void;
@@ -124,8 +118,6 @@ export function LoupeView({
   shortcuts = defaultShortcuts,
   scale,
   pan,
-  interacting = false,
-  filmstripOpen = false,
   showClipping = false,
   showFocusPeaking = false,
   activeFaceIndex = -1,
@@ -137,9 +129,7 @@ export function LoupeView({
   onScale,
   onSetNativeScale,
   onReset,
-  onToggleFilmstrip,
-  onToggleClipping,
-  onToggleFocusPeaking,
+  onMetricsChange,
   onFocusFace,
   onRememberRatio,
   onAddBurstToComparison,
@@ -169,11 +159,14 @@ export function LoupeView({
   scaleRef.current = scale;
   const onScaleRef = useRef(onScale);
   onScaleRef.current = onScale;
+  const onMetricsChangeRef = useRef(onMetricsChange);
+  onMetricsChangeRef.current = onMetricsChange;
 
   useLayoutEffect(() => {
     setSize(null);
     setLoaded(null);
     setHistogram(null);
+    onMetricsChangeRef.current?.(null);
     sampleCacheRef.current = null;
     histogramKeyRef.current = null;
     if (noteTimerRef.current !== null) {
@@ -216,6 +209,7 @@ export function LoupeView({
       }
       previous = next;
       setSize(next);
+      onMetricsChangeRef.current?.({ fit: next.fit, nativeScale: next.nativeScale });
     };
     // Moving a window between Retina and external displays need not change its CSS size.
     let resolution: MediaQueryList | undefined;
@@ -393,71 +387,6 @@ export function LoupeView({
             style={frame}
           />
         )}
-        <div data-glass-host="" className="loupe-controls" role="group" aria-label="照片縮放控制" onPointerDown={(event) => event.stopPropagation()}>
-          <GlassLayer
-            material="clear"
-            blur={2}
-            tint={0.52}
-            live={interacting}
-            backdrop=".stage"
-            swell={false}
-            pull={false}
-            optics={GLASS_LIVE_OVERLAY_OPTICS}
-          />
-          <button type="button" onClick={() => onScale(scale - 0.2)}>縮小</button>
-          <label>
-            縮放{" "}
-            <input
-              aria-label="單張照片縮放比例"
-              type="range"
-              min={LOUPE_MIN_SCALE}
-              max={LOUPE_MAX_SCALE}
-              step="0.1"
-              value={scale}
-              onChange={(event) => onScale(Number(event.target.value))}
-            />
-          </label>
-          <output aria-live="polite">{Math.round(actualScale * 100)}%</output>
-          {isZoomed && !isAtNativeScale && (
-            <button type="button" onClick={onReset} title="縮放至整張照片適合視窗">
-              適合
-            </button>
-          )}
-          <button type="button" onClick={() => (isAtNativeScale ? onReset() : onSetNativeScale(nativeScale))}>
-            {isAtNativeScale ? "適合" : "1:1"}
-          </button>
-          <button type="button" onClick={() => onScale(scale + 0.2)}>放大</button>
-          {onToggleClipping && (
-            <button
-              type="button"
-              aria-pressed={showClipping}
-              onClick={onToggleClipping}
-              title={`過曝／死黑警示 (${shortcutLabel(shortcuts["toggle-clipping"])})`}
-            >
-              溢位
-            </button>
-          )}
-          {onToggleFocusPeaking && (
-            <button
-              type="button"
-              aria-pressed={showFocusPeaking}
-              onClick={onToggleFocusPeaking}
-              title={`對焦峰值 (${shortcutLabel(shortcuts["toggle-focus-peaking"])})`}
-            >
-              峰值
-            </button>
-          )}
-          {onToggleFilmstrip && (
-            <button
-              type="button"
-              aria-pressed={filmstripOpen}
-              onClick={onToggleFilmstrip}
-              title={`切換底片帶 (${shortcutLabel(shortcuts["toggle-filmstrip"])})`}
-            >
-              底片帶
-            </button>
-          )}
-        </div>
       </div>
       <aside>
         <span className={`loupe-decision-pill ${current.decision}`}>{labels[current.decision]}</span>

@@ -13,7 +13,8 @@ export type IconName =
   | "check"
   | "close"
   | "search"
-  | "info";
+  | "info"
+  | "layers";
 
 export function Icon({ name }: { name: IconName }) {
   const common = {
@@ -91,6 +92,13 @@ export function Icon({ name }: { name: IconName }) {
       {name === "circle" && <circle cx="12" cy="12" r="7.5" />}
       {name === "check" && <path d="m5 12.5 4.25 4.25L19 7" strokeWidth="2.4" />}
       {name === "close" && <path d="m7 7 10 10M17 7 7 17" strokeWidth="2.4" />}
+      {name === "layers" && (
+        <>
+          <path d="m12 4 8 4.5-8 4.5-8-4.5Z" />
+          <path d="m4 12.5 8 4.5 8-4.5" />
+          <path d="m4 16.5 8 4.5 8-4.5" />
+        </>
+      )}
     </svg>
   );
 }

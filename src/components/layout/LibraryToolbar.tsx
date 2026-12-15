@@ -1,3 +1,4 @@
+import { useEffect, useRef, type ReactNode } from "react";
 import { moveRadioFocus } from "../../lib/radioKeys";
 import { labels } from "../../lib/constants";
 import { GLASS_CONTROL_GROUP_OPTICS } from "../../lib/glassOptics";
@@ -10,8 +11,8 @@ type LibraryToolbarProps = {
   filterCount: number;
   filter: "all" | Decision;
   stats: Record<"all" | Decision, number>;
-  reviewed: number;
   showAdvancedFilters: boolean;
+  advancedFilters?: ReactNode;
   burstGroupCount: number;
   collapseBursts: boolean;
   search: string;
@@ -21,6 +22,7 @@ type LibraryToolbarProps = {
   sortBy: SortOption;
   onFilterChange: (filter: "all" | Decision) => void;
   onToggleAdvancedFilters: () => void;
+  onCloseAdvancedFilters: () => void;
   onToggleCollapseBursts: () => void;
   onSearchChange: (search: string) => void;
   onToggleSemanticMode?: () => void;
@@ -31,8 +33,8 @@ export function LibraryToolbar({
   filter,
   filterCount,
   stats,
-  reviewed,
   showAdvancedFilters,
+  advancedFilters,
   burstGroupCount,
   collapseBursts,
   search,
@@ -42,13 +44,40 @@ export function LibraryToolbar({
   sortBy,
   onFilterChange,
   onToggleAdvancedFilters,
+  onCloseAdvancedFilters,
   onToggleCollapseBursts,
   onSearchChange,
   onToggleSemanticMode,
   onSortChange,
 }: LibraryToolbarProps) {
+  const filterAnchorRef = useRef<HTMLDivElement>(null);
+  const filterTriggerRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (!showAdvancedFilters) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (event.target instanceof Node && !filterAnchorRef.current?.contains(event.target)) {
+        onCloseAdvancedFilters();
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        onCloseAdvancedFilters();
+        filterTriggerRef.current?.focus();
+      }
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [showAdvancedFilters, onCloseAdvancedFilters]);
+
   return (
-    <nav aria-label="圖庫工具列">
+    <nav id="library-toolbar" aria-label="圖庫工具列">
       <div className="library-tools-start">
         <div className="filter-group" role="radiogroup" onKeyDown={moveRadioFocus} aria-label="篩選照片" data-glass-host="">
           <GlassLens value={filter} />
@@ -72,28 +101,32 @@ export function LibraryToolbar({
             );
           })}
         </div>
-        <button
-          type="button"
-          data-glass-host=""
-          className={showAdvancedFilters ? "active icon-button filter-toggle-button" : "icon-button filter-toggle-button"}
-          aria-expanded={showAdvancedFilters}
-          aria-controls={showAdvancedFilters ? "advanced-filters" : undefined}
-          aria-pressed={showAdvancedFilters}
-          onClick={onToggleAdvancedFilters}
-          aria-label="進階篩選"
-          title={filterCount ? `已套用 ${filterCount} 項進階條件` : "進階篩選"}
-          aria-description={filterCount ? `已套用 ${filterCount} 項進階條件` : undefined}
-        >
-          <GlassLayer
-            material="clear"
-            blur={2}
-            tint={0.5}
-            pull
-            optics={GLASS_CONTROL_GROUP_OPTICS}
-          />
-          <Icon name="filter" />
-          {filterCount > 0 && <span className="filter-count" aria-hidden="true">{filterCount}</span>}
-        </button>
+        <div className="advanced-filter-anchor" ref={filterAnchorRef}>
+          <button
+            ref={filterTriggerRef}
+            type="button"
+            data-glass-host=""
+            className={showAdvancedFilters ? "active icon-button filter-toggle-button" : "icon-button filter-toggle-button"}
+            aria-expanded={showAdvancedFilters}
+            aria-controls={showAdvancedFilters ? "advanced-filters" : undefined}
+            aria-pressed={showAdvancedFilters}
+            onClick={onToggleAdvancedFilters}
+            aria-label="進階篩選"
+            title={filterCount ? `已套用 ${filterCount} 項進階條件` : "進階篩選"}
+            aria-description={filterCount ? `已套用 ${filterCount} 項進階條件` : undefined}
+          >
+            <GlassLayer
+              material="clear"
+              blur={2}
+              tint={0.5}
+              pull
+              optics={GLASS_CONTROL_GROUP_OPTICS}
+            />
+            <Icon name="filter" />
+            {filterCount > 0 && <span className="filter-count" aria-hidden="true">{filterCount}</span>}
+          </button>
+          {showAdvancedFilters && advancedFilters}
+        </div>
         {burstGroupCount > 0 && (
           <button
             type="button"
@@ -108,14 +141,6 @@ export function LibraryToolbar({
           </button>
         )}
       </div>
-      {reviewed === stats.all ? (
-        <span className="review-progress review-complete-label" role="status">第一輪完成</span>
-      ) : (
-        <output className="review-progress" aria-label={`審查進度 ${reviewed} / ${stats.all}`}>
-          <span>已審 {reviewed} / {stats.all}</span>
-          <progress aria-hidden="true" value={reviewed} max={stats.all} />
-        </output>
-      )}
       <div className="library-tools-end">
         {onToggleSemanticMode && (
           <button

@@ -200,7 +200,7 @@ test.describe("Retina loupe", () => {
     const image = stage.locator("img.loupe-image");
     const native = page.getByRole("button", { name: "1:1", exact: true });
     await native.click();
-    await expect(stage.locator("output")).toHaveText("100%");
+    await expect(page.locator(".loupe-controls output")).toHaveText("100%");
     await expect.poll(() => image.evaluate((img: HTMLImageElement) => [
       img.getBoundingClientRect().width * devicePixelRatio,
       img.getBoundingClientRect().height * devicePixelRatio,
@@ -235,7 +235,7 @@ test.describe("Retina loupe", () => {
     await expect(stage).not.toHaveClass(/zoomed/);
     await expect(native).toBeVisible();
     await stage.dblclick();
-    await expect(stage.locator("output")).toHaveText("100%");
+    await expect(page.locator(".loupe-controls output")).toHaveText("100%");
     await page.keyboard.press("ArrowRight");
     await expect.poll(() => image.evaluate((img) => img.getBoundingClientRect().width)).toBe(1800);
     await page.keyboard.press("Space");
@@ -272,10 +272,16 @@ test("reports loading progress without a modal dialog", async ({ page }) => {
   await expect(page.getByRole("status", { name: /解析新增與變動照片/ })).toHaveCount(0);
 });
 
-test("places review progress in the toolbar and keeps decision controls ordered", async ({ page }) => {
+test("places review progress in the header, collapses filter bar behind a toggle, and keeps decision controls ordered", async ({ page }) => {
   await page.goto("/");
   await page.getByRole("button", { name: "開啟照片資料夾" }).click();
-  await expect(page.getByLabel("審查進度 0 / 3")).toBeVisible();
+  await expect(page.locator("header").getByLabel("審查進度 0 / 3")).toBeVisible();
+  await expect(page.getByRole("navigation", { name: "圖庫工具列" })).toHaveCount(0);
+  const filterBarToggle = page.getByRole("button", { name: "篩選列" });
+  await filterBarToggle.click();
+  await expect(page.getByRole("navigation", { name: "圖庫工具列" })).toBeVisible();
+  await filterBarToggle.click();
+  await expect(page.getByRole("navigation", { name: "圖庫工具列" })).toHaveCount(0);
   await expect(page.locator("footer")).toHaveCount(0);
   await expect(page.getByRole("group", { name: "檢視方式" })).toBeVisible();
   await expect(page.getByRole("group", { name: "目前選取照片的旗標與星等" })).toBeVisible();
@@ -305,7 +311,8 @@ test("keeps the mobile decision dock in flow so it never covers grid photos", as
   expect(initialLayout.dock.bottom - initialLayout.dock.top).toBeLessThanOrEqual(200);
   expect(initialLayout.gridOverflow).toBe("auto");
   const app = page.locator("main.app");
-  const filter = page.getByRole("button", { name: "進階篩選" });
+  await page.getByRole("button", { name: "篩選列" }).click();
+  const filter = page.getByRole("button", { name: "進階篩選", exact: true });
   await filter.click();
   await expect(app).toHaveAttribute("data-advanced-filters-open", "true");
   await expect(page.locator(".bottom-dock")).toHaveCSS("position", "static");
@@ -347,6 +354,7 @@ test("limits a batch decision to photos that remain visible after filtering", as
   const photos = page.getByRole("listbox", { name: "照片選取清單" }).getByRole("option");
   await photos.nth(0).click();
   await photos.nth(1).click({ modifiers: ["Meta"] });
+  await page.getByRole("button", { name: "篩選列" }).click();
   await page.getByLabel("搜尋").fill("one");
   await expect(photos).toHaveCount(1);
   await page.getByTitle("保留 (Z)").click();
@@ -368,6 +376,7 @@ test("applies a selected star value without clearing a multi-selection", async (
 test("uses current ratings after sorting, batch edits and undo", async ({ page }) => {
   await page.goto("/");
   await page.getByRole("button", { name: "開啟照片資料夾" }).click();
+  await page.getByRole("button", { name: "篩選列" }).click();
   const sort = page.getByRole("combobox", { name: "排序" });
   const items = page.getByRole("listbox", { name: "照片選取清單" }).getByRole("option");
   await sort.selectOption("name-desc");
@@ -483,6 +492,7 @@ test("keeps Space on a focused rating button local to that control", async ({ pa
 test("keeps Space on an advanced-filter disclosure local to that control", async ({ page }) => {
   await page.goto("/");
   await page.getByRole("button", { name: "開啟照片資料夾" }).click();
+  await page.getByRole("button", { name: "篩選列" }).click();
   await page.getByRole("button", { name: "進階篩選" }).click();
   const disclosure = page.locator(".advanced-filter-disclosure").first();
   await disclosure.locator("summary").focus();
@@ -645,8 +655,19 @@ test("toggles exposure clipping and focus peaking overlays in loupe view", async
   await page.getByRole("option", { name: /one\.JPG/ }).dblclick();
   await expect(page.locator("img.loupe-image")).toHaveAttribute("crossorigin", "anonymous");
   await expect(page.locator(".histogram-summary")).toBeVisible();
-  const clipButton = page.getByRole("button", { name: "溢位" });
-  const peakButton = page.getByRole("button", { name: "峰值" });
+  await expect(page.locator(".stage .loupe-controls")).toHaveCount(0);
+  await expect(page.locator(".review-controls .loupe-controls")).toBeVisible();
+  const toolsTrigger = page.getByRole("button", { name: "檢視輔助" });
+  await expect(toolsTrigger).toBeVisible();
+  await toolsTrigger.click();
+  const clipButton = page.getByRole("button", { name: /溢位/ });
+  const peakButton = page.getByRole("button", { name: /峰值/ });
+  const filmstripButton = page.getByRole("button", { name: /底片帶/ });
+  await expect(clipButton).toHaveAttribute("aria-pressed", "false");
+  await expect(peakButton).toHaveAttribute("aria-pressed", "false");
+  await expect(filmstripButton).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(toolsTrigger).toBeFocused();
   const overlay = page.locator(".loupe-diagnostic-overlay");
   const sampleOverlay = () => overlay.evaluate((el: HTMLCanvasElement) => {
     const data = el.getContext("2d")!.getImageData(0, 0, el.width, el.height).data;
@@ -661,10 +682,8 @@ test("toggles exposure clipping and focus peaking overlays in loupe view", async
     }
     return { red, blue, cyan };
   });
-  await expect(clipButton).toHaveAttribute("aria-pressed", "false");
   await page.locator(".stage").focus();
   await page.keyboard.press("j");
-  await expect(clipButton).toHaveAttribute("aria-pressed", "true");
   await expect(overlay).toBeVisible();
   await expect.poll(async () => {
     const counts = await sampleOverlay();
@@ -672,22 +691,25 @@ test("toggles exposure clipping and focus peaking overlays in loupe view", async
   }).toBe(true);
   await page.keyboard.press("j");
   await page.keyboard.press("p");
-  await expect(peakButton).toHaveAttribute("aria-pressed", "true");
   await expect.poll(async () => (await sampleOverlay()).cyan).toBeGreaterThan(50);
-  await page.keyboard.press("p");
+  await toolsTrigger.click();
+  await expect(peakButton).toHaveAttribute("aria-pressed", "true");
+  await peakButton.click();
   await expect(overlay).toHaveCount(0);
 });
 
 test("previews and applies AI batch suggestions with single-step undo", async ({ page }) => {
   await page.goto("/");
   await page.getByRole("button", { name: "開啟照片資料夾" }).click();
-  await page.getByRole("button", { name: "進階篩選" }).click();
-  await page.getByRole("button", { name: "AI 分析照片" }).click();
-  await page.getByRole("button", { name: "依 AI 建議套用…" }).click();
+  await page.getByRole("button", { name: "AI 工具", exact: true }).click();
+  await page.getByRole("menuitem", { name: "執行本機 AI 評分分析" }).click();
+  await page.getByRole("button", { name: "AI 工具", exact: true }).click();
+  await page.getByRole("menuitem", { name: "依 AI 建議套用旗標（預覽）" }).click();
   const dialog = page.getByRole("dialog", { name: /依 AI 建議套用旗標/ });
   await expect(dialog).toBeVisible();
   await dialog.getByRole("button", { name: "套用至 2 張照片" }).click();
   await expect(dialog).toHaveCount(0);
+  await page.getByRole("button", { name: "篩選列" }).click();
   await expect(page.getByRole("radio", { name: "保留 1" })).toBeVisible();
   await expect(page.getByRole("radio", { name: "淘汰 1" })).toBeVisible();
   await page.getByRole("button", { name: /復原/ }).click();
@@ -793,6 +815,7 @@ test("displays wide-gamut color space in loupe and opens analytics report dialog
 test("runs offline semantic search ranking and manual update check in settings", async ({ page }) => {
   await page.goto("/");
   await page.getByRole("button", { name: "開啟照片資料夾" }).click();
+  await page.getByRole("button", { name: "篩選列" }).click();
   const semanticToggle = page.getByRole("button", { name: "語意" });
   await semanticToggle.click();
   await expect(semanticToggle).toHaveAttribute("aria-pressed", "true");
@@ -853,18 +876,18 @@ test("keeps the desktop grid and all toolbar groups usable at minimum size", asy
       return {
         grid: rect(".grid-viewport").height,
         overlap: groups.some((item, i) => i > 0 && groups[i - 1].right > item.left),
-        progressVisible: rect(".review-progress").right <= rect(".toolbar-action-button").left,
+        progressVisible: rect(".review-progress").right <= rect(".header-actions").left,
       };
     });
     expect(layout.grid).toBeGreaterThan(300);
     expect(layout.overlap).toBe(false);
     expect(layout.progressVisible).toBe(true);
   }
+  await page.getByRole("button", { name: "篩選列" }).click();
   await page.getByRole("button", { name: "進階篩選" }).click();
-  await page.getByText("拍攝資訊", { exact: true }).click();
-  await page.getByText("技術檢查", { exact: true }).click();
+  await page.getByText("拍攝資訊與檔案", { exact: true }).click();
   await expect(page.locator(".bottom-dock")).toBeInViewport({ ratio: 1 });
-  expect(await page.locator(".grid-viewport").evaluate((el) => el.clientHeight)).toBeGreaterThan(140);
+  expect(await page.locator(".grid-viewport").evaluate((el) => el.clientHeight)).toBeGreaterThan(260);
 });
 
 test("keeps keyboard focus inside analytics and restores the trigger after Escape", async ({ page }) => {
@@ -904,6 +927,7 @@ test("jumps to settings and respects zero original preloads", async ({ page }) =
 test("navigates decision filters with arrows and recovers from no matches", async ({ page }) => {
   await page.goto("/");
   await page.getByRole("button", { name: "開啟照片資料夾" }).click();
+  await page.getByRole("button", { name: "篩選列" }).click();
   await page.getByRole("radio", { name: "全部 3" }).focus();
   await page.keyboard.press("ArrowLeft");
   await expect(page.getByRole("radio", { name: "淘汰 0" })).toHaveAttribute("aria-checked", "true");

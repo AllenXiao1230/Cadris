@@ -146,7 +146,6 @@ export default function App() {
   const {
     loupeScale,
     loupePan,
-    loupeInteracting,
     loupeStageRef,
     updateLoupeScale,
     setLoupeNativeScale,
@@ -178,7 +177,9 @@ export default function App() {
   const [shortcutStatus, setShortcutStatus] = useState("");
   const [filter, setFilter] = useState<"all" | Decision>("all");
   const [advancedFilter, setAdvancedFilter] = useState<AdvancedFilter>(emptyAdvancedFilter);
+  const [filterBarOpen, setFilterBarOpen] = useState(false);
   const [showAdvancedFilters, setShowAdvancedFilters] = useState(false);
+  const [loupeMetrics, setLoupeMetrics] = useState<{ fit: number; nativeScale: number } | null>(null);
   const [search, setSearch] = useState("");
   const [searchResults, setSearchResults] = useState<string[] | null>(null);
   const [externalChanges, setExternalChanges] = useState(0);
@@ -431,12 +432,14 @@ export default function App() {
   );
   const currentBurst = current ? burstByPhoto.get(current.relativePath) : undefined;
   const aiBestPhotos = useMemo(
-    () => showAdvancedFilters && assistanceByPath.size
+    () => assistanceByPath.size
       ? photos.filter((photo) => assistanceByPath.get(photo.relativePath)?.recommendedBest)
       : [],
-    [photos, assistanceByPath, showAdvancedFilters],
+    [photos, assistanceByPath],
   );
   const reviewed = stats.all - stats.unreviewed;
+  const advancedFilterCount = activeFilterChips(advancedFilter).length;
+  const filterBarActiveCount = (filter !== "all" ? 1 : 0) + (search.trim() ? 1 : 0) + advancedFilterCount;
 
   const columnCount = Math.max(1, Math.floor((Math.max(gridBounds.width - GRID_PADDING * 2, gridSize) + GRID_GAP) / (gridSize + GRID_GAP)));
   const cardWidth = Math.max(gridSize, (Math.max(gridBounds.width - GRID_PADDING * 2, gridSize) - (columnCount - 1) * GRID_GAP) / columnCount);
@@ -1351,6 +1354,7 @@ export default function App() {
     if (!semanticMode && semanticIndexedCount === 0 && photos.length > 0) {
       notify("尚未建立圖庫語意索引，請先點擊設定頁「建立圖庫語意索引」");
     }
+    if (!semanticMode) setFilterBarOpen(true);
     setSemanticMode((on) => !on);
   }, [semanticModelStatus?.allInstalled, semanticMode, semanticIndexedCount, photos.length, openSettings, notify, setSemanticMode]);
 
@@ -1502,6 +1506,7 @@ export default function App() {
     filmstripOpen,
     analyzingAi,
     aiAnalyzedCount: assistanceByPath.size,
+    aiBestCount: aiBestPhotos.length,
     showClipping,
     showFocusPeaking,
     settings,
@@ -1525,6 +1530,7 @@ export default function App() {
     toggleCollapseBursts,
     toggleFilmstrip,
     runAssistance,
+    addAiBestToComparison,
     saveSnapshot,
     openCopyPicks,
     syncInplaceXmp,
@@ -1609,6 +1615,17 @@ export default function App() {
         }
         externalChanges={externalChanges}
         commands={commandPaletteItems}
+        progress={!settings && photos.length > 0 ? { reviewed, total: stats.all } : undefined}
+        filterBar={!settings && photos.length > 0 ? {
+          open: filterBarOpen,
+          activeCount: filterBarActiveCount,
+          onToggle: () => {
+            setFilterBarOpen((openState) => {
+              if (openState) setShowAdvancedFilters(false);
+              return !openState;
+            });
+          },
+        } : undefined}
         onChooseFolder={() => void choose()}
         onRefreshLibrary={() => void scan(root)}
         onOpenCommandPalette={() => setCommandPaletteOpen(true)}
@@ -1617,40 +1634,36 @@ export default function App() {
 
       {!settings && photos.length > 0 && (
         <>
-          <LibraryToolbar
-            filterCount={activeFilterChips(advancedFilter).length}
-            filter={filter}
-            stats={stats}
-            reviewed={reviewed}
-            showAdvancedFilters={showAdvancedFilters}
-            burstGroupCount={burstGroups.length}
-            collapseBursts={collapseBursts}
-            search={search}
-            semanticMode={semanticMode}
-            semanticReady={Boolean(semanticModelStatus?.allInstalled)}
-            searchingSemantic={searchingSemantic}
-            sortBy={sortBy}
-            onFilterChange={setFilter}
-            onToggleAdvancedFilters={() => setShowAdvancedFilters((shown) => !shown)}
-            onToggleCollapseBursts={toggleCollapseBursts}
-            onSearchChange={setSearch}
-            onToggleSemanticMode={toggleSemanticMode}
-            onSortChange={setSortBy}
-          />
-
-          {showAdvancedFilters && (
-            <AdvancedFilters
-              value={advancedFilter}
-              photos={photos}
-              analyzingAi={analyzingAi}
-              aiAnalyzedCount={assistanceByPath.size}
-              aiBestCount={aiBestPhotos.length}
-              onChange={setAdvancedFilter}
-              onReset={() => setAdvancedFilter(emptyAdvancedFilter)}
-              onSmartCollection={applySmartCollection}
-              onRunAiAnalysis={() => void runAssistance()}
-              onOpenAiBatchApply={() => setAiBatchDialogOpen(true)}
-              onAddAiBestToComparison={addAiBestToComparison}
+          {filterBarOpen && (
+            <LibraryToolbar
+              filterCount={advancedFilterCount}
+              filter={filter}
+              stats={stats}
+              showAdvancedFilters={showAdvancedFilters}
+              advancedFilters={
+                <AdvancedFilters
+                  value={advancedFilter}
+                  photos={photos}
+                  onChange={setAdvancedFilter}
+                  onReset={() => setAdvancedFilter(emptyAdvancedFilter)}
+                  onClose={() => setShowAdvancedFilters(false)}
+                  onSmartCollection={applySmartCollection}
+                />
+              }
+              burstGroupCount={burstGroups.length}
+              collapseBursts={collapseBursts}
+              search={search}
+              semanticMode={semanticMode}
+              semanticReady={Boolean(semanticModelStatus?.allInstalled)}
+              searchingSemantic={searchingSemantic}
+              sortBy={sortBy}
+              onFilterChange={setFilter}
+              onToggleAdvancedFilters={() => setShowAdvancedFilters((shown) => !shown)}
+              onCloseAdvancedFilters={() => setShowAdvancedFilters(false)}
+              onToggleCollapseBursts={toggleCollapseBursts}
+              onSearchChange={setSearch}
+              onToggleSemanticMode={toggleSemanticMode}
+              onSortChange={setSortBy}
             />
           )}
 
@@ -1819,8 +1832,6 @@ export default function App() {
                 shortcuts={shortcuts}
                 scale={loupeScale}
                 pan={loupePan}
-                interacting={loupeInteracting}
-                filmstripOpen={filmstripOpen}
                 showClipping={showClipping}
                 showFocusPeaking={showFocusPeaking}
                 activeFaceIndex={activeFaceIndex}
@@ -1832,9 +1843,7 @@ export default function App() {
                 onScale={updateLoupeScale}
                 onSetNativeScale={setLoupeNativeScale}
                 onReset={() => { resetLoupe(); setActiveFaceIndex(-1); }}
-                onToggleFilmstrip={toggleFilmstrip}
-                onToggleClipping={() => setShowClipping((on) => !on)}
-                onToggleFocusPeaking={() => setShowFocusPeaking((on) => !on)}
+                onMetricsChange={setLoupeMetrics}
                 onFocusFace={focusFace}
                 onRememberRatio={rememberRatio}
                 onAddBurstToComparison={addBurstToComparison}
@@ -1916,6 +1925,20 @@ export default function App() {
             comparison={comparison}
             saving={saving}
             shortcuts={shortcuts}
+            loupe={view === "loupe" && current ? {
+              scale: loupeScale,
+              fitScale: loupeMetrics?.fit ?? 1,
+              nativeScale: loupeMetrics?.nativeScale ?? 1,
+              filmstripOpen,
+              showClipping,
+              showFocusPeaking,
+              onScale: updateLoupeScale,
+              onSetNativeScale: setLoupeNativeScale,
+              onReset: () => { resetLoupe(); setActiveFaceIndex(-1); },
+              onToggleClipping: () => setShowClipping((on) => !on),
+              onToggleFocusPeaking: () => setShowFocusPeaking((on) => !on),
+              onToggleFilmstrip: toggleFilmstrip,
+            } : undefined}
             onSetView={setView}
             onSetGridMode={setGridMode}
             onSetGridSize={setGridSize}

@@ -23,6 +23,7 @@ type UseCommandPaletteItemsOptions = {
   filmstripOpen: boolean;
   analyzingAi: boolean;
   aiAnalyzedCount: number;
+  aiBestCount?: number;
   showClipping: boolean;
   showFocusPeaking: boolean;
   settings: boolean;
@@ -46,6 +47,7 @@ type UseCommandPaletteItemsOptions = {
   toggleCollapseBursts: () => void;
   toggleFilmstrip: () => void;
   runAssistance: () => Promise<void>;
+  addAiBestToComparison?: () => void;
   saveSnapshot: () => Promise<void>;
   openCopyPicks: () => void;
   syncInplaceXmp: () => Promise<void>;
@@ -75,6 +77,7 @@ export function useCommandPaletteItems({
   filmstripOpen,
   analyzingAi,
   aiAnalyzedCount,
+  aiBestCount = 0,
   showClipping,
   showFocusPeaking,
   settings,
@@ -98,6 +101,7 @@ export function useCommandPaletteItems({
   toggleCollapseBursts,
   toggleFilmstrip,
   runAssistance,
+  addAiBestToComparison,
   saveSnapshot,
   openCopyPicks,
   syncInplaceXmp,
@@ -193,6 +197,16 @@ export function useCommandPaletteItems({
         disabled: !root || aiAnalyzedCount === 0,
         onSelect: () => { setSettings(false); setAiBatchDialogOpen(true); },
       },
+      ...(addAiBestToComparison
+        ? [{
+            id: "action:ai-best-compare",
+            group: "AI 工具",
+            label: aiBestCount > 0 ? `AI 最佳加入比較（${aiBestCount}）` : "AI 最佳加入比較",
+            keywords: "ai best compare 推薦 比較",
+            disabled: !root || aiBestCount === 0,
+            onSelect: () => { setSettings(false); addAiBestToComparison(); },
+          }]
+        : []),
       {
         id: "action:toggle-clipping",
         group: "檢視",
@@ -369,6 +383,8 @@ export function useCommandPaletteItems({
     return [...actions, ...filters, ...themeCommands, ...recentCommands];
   }, [
     aiAnalyzedCount,
+    aiBestCount,
+    addAiBestToComparison,
     analyzingAi,
     applySmartCollection,
     burstGroupCount,

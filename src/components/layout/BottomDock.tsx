@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { defaultShortcuts } from "../../lib/constants";
+import { defaultShortcuts, LOUPE_MAX_SCALE, LOUPE_MIN_SCALE } from "../../lib/constants";
 import { shortcutLabel } from "../../lib/format";
 import {
   GLASS_CONTROL_GROUP_OPTICS,
@@ -10,6 +10,21 @@ import type { Decision, GridMode, Photo, ShortcutMap, View } from "../../types/p
 import { Icon } from "../common/Icon";
 import { GlassLayer } from "../liquid-glass/glass-layer";
 
+export type LoupeDockControls = {
+  scale: number;
+  fitScale: number;
+  nativeScale: number;
+  filmstripOpen: boolean;
+  showClipping: boolean;
+  showFocusPeaking: boolean;
+  onScale: (scale: number) => void;
+  onSetNativeScale: (scale: number) => void;
+  onReset: () => void;
+  onToggleClipping: () => void;
+  onToggleFocusPeaking: () => void;
+  onToggleFilmstrip: () => void;
+};
+
 type BottomDockProps = {
   view: View;
   gridMode: GridMode;
@@ -19,6 +34,7 @@ type BottomDockProps = {
   comparison: string[];
   saving: boolean;
   shortcuts?: ShortcutMap;
+  loupe?: LoupeDockControls;
   onSetView: (view: View) => void;
   onSetGridMode: (mode: GridMode) => void;
   onSetGridSize: (size: number) => void;
@@ -38,6 +54,7 @@ export function BottomDock({
   comparison,
   saving,
   shortcuts = defaultShortcuts,
+  loupe,
   onSetView,
   onSetGridMode,
   onSetGridSize,
@@ -52,6 +69,16 @@ export function BottomDock({
   const ratingMenuRef = useRef<HTMLDivElement>(null);
   const ratingTriggerRef = useRef<HTMLButtonElement>(null);
   const restoreRatingFocusRef = useRef(false);
+
+  const [loupeToolsOpen, setLoupeToolsOpen] = useState(false);
+  const loupeToolsRef = useRef<HTMLDivElement>(null);
+  const loupeToolsMenuRef = useRef<HTMLDivElement>(null);
+  const loupeToolsTriggerRef = useRef<HTMLButtonElement>(null);
+  const restoreToolsFocusRef = useRef(false);
+
+  useEffect(() => {
+    if (view !== "loupe") setLoupeToolsOpen(false);
+  }, [view]);
 
   useEffect(() => {
     if (!ratingPickerOpen) return;
@@ -71,9 +98,32 @@ export function BottomDock({
     ratingTriggerRef.current?.focus();
   }, [ratingPickerOpen, saving]);
 
+  useEffect(() => {
+    if (!loupeToolsOpen) return;
+    loupeToolsMenuRef.current?.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus();
+    const closeOnOutsidePointer = (event: PointerEvent) => {
+      if (event.target instanceof Node && !loupeToolsRef.current?.contains(event.target)) {
+        setLoupeToolsOpen(false);
+      }
+    };
+    document.addEventListener("pointerdown", closeOnOutsidePointer);
+    return () => document.removeEventListener("pointerdown", closeOnOutsidePointer);
+  }, [loupeToolsOpen]);
+
+  useEffect(() => {
+    if (loupeToolsOpen || !restoreToolsFocusRef.current) return;
+    restoreToolsFocusRef.current = false;
+    loupeToolsTriggerRef.current?.focus();
+  }, [loupeToolsOpen]);
+
   function closeRatingPicker(returnFocus = false) {
     restoreRatingFocusRef.current = returnFocus;
     setRatingPickerOpen(false);
+  }
+
+  function closeLoupeTools(returnFocus = false) {
+    restoreToolsFocusRef.current = returnFocus;
+    setLoupeToolsOpen(false);
   }
 
   const isCurrentInComparison = Boolean(current && comparison.includes(current.relativePath));
@@ -82,6 +132,16 @@ export function BottomDock({
   const clearKey = shortcutLabel(shortcuts.unreviewed);
   const rejectKey = shortcutLabel(shortcuts.reject);
   const compareKey = shortcutLabel(shortcuts["compare-toggle"]);
+  const clipKey = shortcutLabel(shortcuts["toggle-clipping"]);
+  const peakKey = shortcutLabel(shortcuts["toggle-focus-peaking"]);
+  const filmstripKey = shortcutLabel(shortcuts["toggle-filmstrip"]);
+
+  const actualLoupeScale = loupe ? loupe.fitScale * loupe.scale : 1;
+  const isAtNativeScale = loupe ? Math.abs(actualLoupeScale - 1) < 0.0001 : false;
+  const isLoupeZoomed = loupe ? loupe.scale > LOUPE_MIN_SCALE + 0.001 : false;
+  const activeLoupeToolCount = loupe
+    ? Number(loupe.showClipping) + Number(loupe.showFocusPeaking) + Number(loupe.filmstripOpen)
+    : 0;
 
   return (
     <section className="bottom-dock" aria-label="檢視與編輯控制">
@@ -244,6 +304,37 @@ export function BottomDock({
             </div>
           )}
         </div>
+
+        {view === "loupe" && loupe && (
+          <div className="loupe-controls" role="group" aria-label="照片縮放控制">
+            <button type="button" className="loupe-zoom-step" onClick={() => loupe.onScale(loupe.scale - 0.2)} aria-label="縮小" title="縮小">−</button>
+            <label className="loupe-zoom-slider">
+              <span className="sr-only">縮放</span>
+              <input
+                aria-label="單張照片縮放比例"
+                type="range"
+                min={LOUPE_MIN_SCALE}
+                max={LOUPE_MAX_SCALE}
+                step="0.1"
+                value={loupe.scale}
+                onChange={(event) => loupe.onScale(Number(event.target.value))}
+              />
+            </label>
+            <output aria-live="polite">{Math.round(actualLoupeScale * 100)}%</output>
+            {isLoupeZoomed && !isAtNativeScale && (
+              <button type="button" onClick={loupe.onReset} title="縮放至整張照片適合視窗">
+                適合
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => (isAtNativeScale ? loupe.onReset() : loupe.onSetNativeScale(loupe.nativeScale))}
+            >
+              {isAtNativeScale ? "適合" : "1:1"}
+            </button>
+            <button type="button" className="loupe-zoom-step" onClick={() => loupe.onScale(loupe.scale + 0.2)} aria-label="放大" title="放大">＋</button>
+          </div>
+        )}
       </div>
 
       <div className="compare-controls" role="group" aria-label="比較清單" data-glass-host="">
@@ -294,6 +385,75 @@ export function BottomDock({
             onChange={(event) => onSetGridSize(Number(event.target.value))}
           />
         </label>
+      )}
+
+      {view === "loupe" && loupe && (
+        <div className="loupe-tools-picker" ref={loupeToolsRef} data-glass-host="">
+          <GlassLayer material="clear" blur={3} tint={0.54} swell={false} pull={false} optics={GLASS_CONTROL_GROUP_OPTICS} />
+          <button
+            ref={loupeToolsTriggerRef}
+            type="button"
+            className={loupeToolsOpen || activeLoupeToolCount > 0 ? "loupe-tools-trigger active" : "loupe-tools-trigger"}
+            aria-expanded={loupeToolsOpen}
+            aria-controls="loupe-tools-menu"
+            aria-label="檢視輔助"
+            title="溢位、峰值與底片帶"
+            onClick={() => setLoupeToolsOpen((openState) => !openState)}
+          >
+            <Icon name="layers" />
+            <span>輔助</span>
+            {activeLoupeToolCount > 0 && <span className="loupe-tools-count" aria-hidden="true">{activeLoupeToolCount}</span>}
+          </button>
+          {loupeToolsOpen && (
+            <div
+              ref={loupeToolsMenuRef}
+              data-glass-host=""
+              className="loupe-tools-menu"
+              id="loupe-tools-menu"
+              role="group"
+              aria-label="單張檢視輔助"
+              onKeyDown={(event) => {
+                if (event.key === "Escape") {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  closeLoupeTools(true);
+                }
+              }}
+            >
+              <GlassLayer material="clear" blur={4} tint={0.68} swell={false} optics={GLASS_POPOVER_OPTICS} />
+              <button
+                type="button"
+                aria-pressed={loupe.showClipping}
+                className={loupe.showClipping ? "active" : ""}
+                onClick={loupe.onToggleClipping}
+                title={`過曝／死黑警示 (${clipKey})`}
+              >
+                <span>溢位</span>
+                <kbd>{clipKey}</kbd>
+              </button>
+              <button
+                type="button"
+                aria-pressed={loupe.showFocusPeaking}
+                className={loupe.showFocusPeaking ? "active" : ""}
+                onClick={loupe.onToggleFocusPeaking}
+                title={`對焦峰值 (${peakKey})`}
+              >
+                <span>峰值</span>
+                <kbd>{peakKey}</kbd>
+              </button>
+              <button
+                type="button"
+                aria-pressed={loupe.filmstripOpen}
+                className={loupe.filmstripOpen ? "active" : ""}
+                onClick={loupe.onToggleFilmstrip}
+                title={`切換底片帶 (${filmstripKey})`}
+              >
+                <span>底片帶</span>
+                <kbd>{filmstripKey}</kbd>
+              </button>
+            </div>
+          )}
+        </div>
       )}
     </section>
   );

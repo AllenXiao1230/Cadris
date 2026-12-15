@@ -12,6 +12,8 @@ type AppHeaderProps = {
   activity: ReactNode;
   externalChanges: number;
   commands: CommandItem[];
+  progress?: { reviewed: number; total: number };
+  filterBar?: { open: boolean; activeCount: number; onToggle: () => void };
   onChooseFolder: () => void;
   onRefreshLibrary: () => void;
   onOpenCommandPalette: () => void;
@@ -24,6 +26,8 @@ export function AppHeader({
   activity,
   externalChanges,
   commands,
+  progress,
+  filterBar,
   onChooseFolder,
   onRefreshLibrary,
   onOpenCommandPalette,
@@ -63,8 +67,33 @@ export function AppHeader({
           <span>{externalChanges}</span>
         </button>
       )}
+      {progress && (
+        progress.reviewed === progress.total ? (
+          <span className="review-progress review-complete-label" role="status">第一輪完成</span>
+        ) : (
+          <output className="review-progress" aria-label={`審查進度 ${progress.reviewed} / ${progress.total}`}>
+            <span>已審 {progress.reviewed} / {progress.total}</span>
+            <progress aria-hidden="true" value={progress.reviewed} max={progress.total} />
+          </output>
+        )
+      )}
       <div className="header-actions">
         {activity}
+        {filterBar && (
+          <button
+            type="button"
+            className={filterBar.open ? "active icon-button filter-bar-toggle" : "icon-button filter-bar-toggle"}
+            aria-expanded={filterBar.open}
+            aria-controls={filterBar.open ? "library-toolbar" : undefined}
+            onClick={filterBar.onToggle}
+            aria-label="篩選列"
+            title={filterBar.activeCount ? `篩選列（已套用 ${filterBar.activeCount} 項條件）` : "展開或收合篩選列"}
+            aria-description={filterBar.activeCount ? `已套用 ${filterBar.activeCount} 項條件` : undefined}
+          >
+            <Icon name="filter" />
+            {filterBar.activeCount > 0 && <span className="filter-count" aria-hidden="true">{filterBar.activeCount}</span>}
+          </button>
+        )}
         <button
           type="button"
           className="icon-button"
