@@ -4,3 +4,5 @@ test-results/
 playwright-report/
 src-tauri/target/
 .DS_Store
+.venv/
+graphify-out/
