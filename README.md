@@ -229,7 +229,7 @@ pnpm audit:dependencies
 
 > 選配實機測試環境變數：設定 `CADRIS_TEST_ONNX_MODELS_DIR=<模型目錄>` 可加測本機 CoreML／DirectML 3 模型端對端推論；設定 `CADRIS_TEST_LIVE_DOWNLOAD=1` 可加測真實 HTTPS 模型下載與 BLAKE3 驗證。
 
-[Quality 工作流程](.github/workflows/quality.yml) 設定於 push 與 pull request 執行前端、Rust、相依套件稽核，以及 macOS／Windows 的 `--no-bundle` 原生建置；[Release 工作流程](.github/workflows/release.yml) 則於推送語意化版本標籤 `v*.*.*`（或手動觸發）時先通過全套品質與版本一致性關卡，再產出 macOS（`.dmg`、`.app.tar.gz`）與 Windows（`.msi`、NSIS `.exe`）安裝包、`SHA256SUMS.txt` 與草稿 GitHub Release（支援選配 Apple／Tauri 簽署與公證 secrets，未設定時產出未簽署測試產物）。最新執行結果可查看 [GitHub Actions](https://github.com/AllenXiao1230/Cadris/actions)。
+[Quality 工作流程](.github/workflows/quality.yml) 設定於 push 與 pull request 執行前端、Rust、相依套件稽核，以及 Windows 原生建置與 macOS 臨時簽署的 DMG 驗證；[Release 工作流程](.github/workflows/release.yml) 則於推送語意化版本標籤 `v*.*.*`（或手動觸發）時先通過全套品質與版本一致性關卡，再產出 macOS（`.dmg`、`.app.tar.gz`）與 Windows（`.msi`、NSIS `.exe`）安裝包、`SHA256SUMS.txt` 與草稿 GitHub Release（支援選配 Apple／Tauri 簽署與公證 secrets，未設定 Apple 憑證時，macOS 僅產出臨時簽署的測試包）。最新執行結果可查看 [GitHub Actions](https://github.com/AllenXiao1230/Cadris/actions)。
 
 Playwright 流程使用模擬的 Tauri 回應，不能取代真實桌面環境的照片預覽、Finder 標籤與格式相容性測試。原生驗證應使用測試用照片副本，確認開啟、預覽、批次決定、重新開啟後保留資料，以及平台標籤同步。每個候選版依照[發行前實機驗收清單](docs/release-smoke-test.md)記錄 JPEG、HEIC、RAW 與封裝程式的結果。
 
@@ -255,7 +255,7 @@ pnpm tauri build --no-bundle
 
 輸出：`src-tauri/target/release/cadris.exe`。執行電腦需要 WebView2 Runtime；此指令不產生安裝程式。
 
-目前 repository 沒有設定正式發行簽署與 macOS 公證流程。上述指令產生本機建置產物，不代表已完成跨電腦安裝與原生功能驗證。
+macOS 工作流程在封裝後及掛載 DMG 後各驗證一次 App 簽章。臨時簽章（ad hoc）只供測試，無法取代 Developer ID 與 Apple 公證。正式發行前請依[發行驗收清單](docs/release-smoke-test.md)設定憑證，並以瀏覽器下載的檔案實測首次開啟。
 
 ## 專案結構
 

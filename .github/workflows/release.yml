@@ -113,13 +113,23 @@ jobs:
           set -euo pipefail
           if [[ -n "${SECRET_APPLE_CERTIFICATE:-}" ]]; then export APPLE_CERTIFICATE="$SECRET_APPLE_CERTIFICATE"; fi
           if [[ -n "${SECRET_APPLE_CERTIFICATE_PASSWORD:-}" ]]; then export APPLE_CERTIFICATE_PASSWORD="$SECRET_APPLE_CERTIFICATE_PASSWORD"; fi
-          if [[ -n "${SECRET_APPLE_SIGNING_IDENTITY:-}" ]]; then export APPLE_SIGNING_IDENTITY="$SECRET_APPLE_SIGNING_IDENTITY"; fi
+          # Apple Silicon's linker signature alone does not seal the app's resources.
+          if [[ -n "$SECRET_APPLE_SIGNING_IDENTITY" ]]; then
+            export APPLE_SIGNING_IDENTITY="$SECRET_APPLE_SIGNING_IDENTITY"
+          elif [[ -n "${SECRET_APPLE_CERTIFICATE}${SECRET_APPLE_CERTIFICATE_PASSWORD}${SECRET_APPLE_ID}${SECRET_APPLE_PASSWORD}${SECRET_APPLE_TEAM_ID}" ]]; then
+            echo "::error::Apple signing is partially configured. Set APPLE_SIGNING_IDENTITY."
+            exit 1
+          else
+            export APPLE_SIGNING_IDENTITY="-"
+            echo "::warning::Ad-hoc test build only. No Developer ID or Apple notarization."
+          fi
           if [[ -n "${SECRET_APPLE_ID:-}" ]]; then export APPLE_ID="$SECRET_APPLE_ID"; fi
           if [[ -n "${SECRET_APPLE_PASSWORD:-}" ]]; then export APPLE_PASSWORD="$SECRET_APPLE_PASSWORD"; fi
           if [[ -n "${SECRET_APPLE_TEAM_ID:-}" ]]; then export APPLE_TEAM_ID="$SECRET_APPLE_TEAM_ID"; fi
           if [[ -n "${SECRET_TAURI_SIGNING_PRIVATE_KEY:-}" ]]; then export TAURI_SIGNING_PRIVATE_KEY="$SECRET_TAURI_SIGNING_PRIVATE_KEY"; fi
           if [[ -n "${SECRET_TAURI_SIGNING_PRIVATE_KEY_PASSWORD:-}" ]]; then export TAURI_SIGNING_PRIVATE_KEY_PASSWORD="$SECRET_TAURI_SIGNING_PRIVATE_KEY_PASSWORD"; fi
           pnpm tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}
+          bash scripts/verify-macos-bundle.sh "src-tauri/target/${{ matrix.target }}/release/bundle"
       - name: Build Tauri release bundles (Windows)
         if: matrix.os == 'windows-latest'
         shell: pwsh

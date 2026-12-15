@@ -8,6 +8,17 @@
 - 建立一個可刪除的測試資料夾，至少各放一張 JPEG、HEIC 與相機原始檔（RAW）。檔案名稱需涵蓋非 ASCII 字元與空白。
 - 使用實際要發行的平台封裝程式。macOS 同時檢查首次啟動與簽名／Gatekeeper；Windows 同時檢查首次啟動與檔案系統權限。
 
+## macOS 簽署與安裝
+
+- 沒有 Apple 憑證時，CI 使用 ad hoc 簽章封裝完整 App。這能驗證套件的資源完整性，但無法驗證發行者身分。macOS 仍可能阻擋下載的檔案。
+- 對外發行請依 [Tauri macOS 簽署文件](https://v2.tauri.app/distribute/sign/macos/) 在 GitHub Actions Secrets 設定 `APPLE_CERTIFICATE`、`APPLE_CERTIFICATE_PASSWORD`、`APPLE_SIGNING_IDENTITY`（Developer ID Application）、`APPLE_ID`、`APPLE_PASSWORD`（App 專用密碼）和 `APPLE_TEAM_ID`。正式簽署時還會驗證 Apple 公證票證及 Gatekeeper 評估結果。
+- 在乾淨的 Apple Silicon Mac 上以瀏覽器下載 DMG，核對 SHA-256，拖入「應用程式」後退出磁碟映像，再從 Finder 開啟。保留系統安全性設定。若提示已損毀，停止安裝並記錄 macOS 版本、下載來源及下列結果。
+
+```sh
+codesign --verify --deep --strict --verbose=2 /Applications/Cadris.app
+spctl --assess --type execute --verbose=2 /Applications/Cadris.app
+```
+
 ## 每個平台都要驗證
 
 1. 開啟測試資料夾，確認掃描進度完成，JPEG、HEIC、RAW 都出現在圖庫中。在 960 × 640 視窗將縮圖設為 120 px，檢查 RAW 與 HEIC 配對、連拍及標記無重疊。同步執行縮圖預熱與 AI 分析，確認標頭能展開各項工作、Esc 收起，圖庫高度不變。
