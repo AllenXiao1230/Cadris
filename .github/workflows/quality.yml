@@ -2,7 +2,13 @@ name: Quality
 
 on:
   push:
+    branches:
+      - master
   pull_request:
+
+concurrency:
+  group: quality-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
