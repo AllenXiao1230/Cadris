@@ -87,6 +87,13 @@ jobs:
       - run: cargo test --manifest-path src-tauri/Cargo.toml
       - if: runner.os == 'Windows'
         run: pnpm tauri build --no-bundle
+      - name: Verify Retina loupe pixels in WebKit
+        if: runner.os == 'macOS'
+        env:
+          CADRIS_WEBKIT: '1'
+        run: |
+          pnpm exec playwright install webkit
+          pnpm exec playwright test --grep 'Retina loupe|fits a full-size|fits tall|pans a zoomed photo' --workers=1
       - name: Build and verify macOS test installer
         if: runner.os == 'macOS'
         env:

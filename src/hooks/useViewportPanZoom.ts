@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { LOUPE_MAX_SCALE, LOUPE_MIN_SCALE } from "../lib/constants";
+import { measureLoupe } from "../lib/loupe";
 
 type PointerOrigin = { pointerId: number; x: number; y: number; originX: number; originY: number };
 
@@ -63,30 +64,33 @@ export function useViewportPanZoom() {
   }, [pulseLoupeInteraction]);
 
   const toggleLoupeDetail = useCallback(() => {
-    const image = loupeStageRef.current?.querySelector<HTMLImageElement>("img.loupe-image");
-    if (!image?.naturalWidth || !image.naturalHeight || !image.clientWidth || !image.clientHeight) {
+    const stage = loupeStageRef.current;
+    const image = stage?.querySelector<HTMLImageElement>("img.loupe-image");
+    const size = stage && image && measureLoupe(stage, image);
+    if (!size) {
       updateLoupeScale(2);
       return;
     }
-    const fitScale = Math.min(image.clientWidth / image.naturalWidth, image.clientHeight / image.naturalHeight, 1);
-    const nativeScale = Math.max(LOUPE_MIN_SCALE, Math.min(LOUPE_MAX_SCALE, 1 / fitScale));
-    if (Math.abs(loupeScale - nativeScale) < 0.001) resetLoupe();
+    const { nativeScale } = size;
+    const atNative = Math.abs(loupeScale - nativeScale) < 0.001
+      || (loupeScale > LOUPE_MIN_SCALE && Math.abs(image.getBoundingClientRect().width - size.nativeWidth) < 1);
+    if (atNative) resetLoupe();
     else setLoupeNativeScale(nativeScale);
   }, [loupeScale, resetLoupe, setLoupeNativeScale, updateLoupeScale]);
 
   const focusLoupePoint = useCallback((normX: number, normY: number) => {
     const stage = loupeStageRef.current;
     const image = stage?.querySelector<HTMLImageElement>("img.loupe-image");
-    if (!stage || !image?.naturalWidth || !image.naturalHeight || !image.clientWidth || !image.clientHeight) {
+    const size = stage && image && measureLoupe(stage, image);
+    if (!size) {
       updateLoupeScale(2.5);
       return;
     }
-    const fitScale = Math.min(image.clientWidth / image.naturalWidth, image.clientHeight / image.naturalHeight, 1);
-    const nativeScale = Math.max(2.2, Math.min(LOUPE_MAX_SCALE, 1 / fitScale));
+    const { nativeScale } = size;
     const clampedX = Math.max(0, Math.min(1, normX));
     const clampedY = Math.max(0, Math.min(1, normY));
-    const offsetX = (0.5 - clampedX) * image.clientWidth * nativeScale;
-    const offsetY = (0.5 - clampedY) * image.clientHeight * nativeScale;
+    const offsetX = (0.5 - clampedX) * size.nativeWidth * size.fit * nativeScale;
+    const offsetY = (0.5 - clampedY) * size.nativeHeight * size.fit * nativeScale;
     setLoupeScale(nativeScale);
     setLoupePan(clampLoupePan({ x: offsetX, y: offsetY }, nativeScale));
     pulseLoupeInteraction();

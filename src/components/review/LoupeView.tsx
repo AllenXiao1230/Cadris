@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useRef, useState, type PointerEvent, type RefObject } from "react";
+import { useLayoutEffect, useEffect, useRef, useState, type PointerEvent, type RefObject } from "react";
 import { colorLabels, defaultShortcuts, labels, LOUPE_MAX_SCALE, LOUPE_MIN_SCALE } from "../../lib/constants";
 import { bytes, isMacPlatform, photoFormats, ratingLabel, shortcutLabel } from "../../lib/format";
 import { GLASS_LIVE_OVERLAY_OPTICS } from "../../lib/glassOptics";
+import { loupeFrame, measureLoupe } from "../../lib/loupe";
 import { runImageDiagnostics } from "../../lib/diagnosticsRunner";
 import type { HistogramData } from "../../lib/imageDiagnostics";
 import type {
@@ -149,7 +150,7 @@ export function LoupeView({
   onRevealInFileManager,
   onOpenExternalEditor,
 }: LoupeViewProps) {
-  const [fitScale, setFitScale] = useState(1);
+  const [size, setSize] = useState<ReturnType<typeof measureLoupe>>(null);
   const [loadedImage, setLoadedImage] = useState<HTMLImageElement | null>(null);
   const [histogram, setHistogram] = useState<HistogramData | null>(null);
   const [noteDraft, setNoteDraft] = useState(current.note ?? "");
@@ -168,19 +169,8 @@ export function LoupeView({
   const onScaleRef = useRef(onScale);
   onScaleRef.current = onScale;
 
-  const updateFitScale = useCallback((image?: HTMLImageElement) => {
-    const target = image ?? stageRef.current?.querySelector<HTMLImageElement>("img.loupe-image");
-    if (!target?.naturalWidth || !target?.naturalHeight || !target.clientWidth || !target.clientHeight) return null;
-    const nextScale = Math.min(target.clientWidth / target.naturalWidth, target.clientHeight / target.naturalHeight, 1);
-    if (Number.isFinite(nextScale) && nextScale > 0) {
-      setFitScale(nextScale);
-      return nextScale;
-    }
-    return null;
-  }, [stageRef]);
-
-  useEffect(() => {
-    setFitScale(1);
+  useLayoutEffect(() => {
+    setSize(null);
     setLoadedImage(null);
     setHistogram(null);
     sampleCacheRef.current = null;
@@ -200,12 +190,6 @@ export function LoupeView({
   }, []);
 
   useEffect(() => {
-    const update = () => updateFitScale();
-    window.addEventListener("resize", update);
-    return () => window.removeEventListener("resize", update);
-  }, [updateFitScale]);
-
-  useEffect(() => {
     const stage = stageRef.current;
     if (!stage) return;
     const handleWheel = (event: WheelEvent) => {
@@ -217,26 +201,38 @@ export function LoupeView({
     return () => stage.removeEventListener("wheel", handleWheel);
   }, [stageRef]);
 
-  useEffect(() => {
-    if (!loadedImage) return;
-    let frame: number | null = null;
-    const synchronizeFitScale = () => {
-      if (frame !== null) window.cancelAnimationFrame(frame);
-      frame = window.requestAnimationFrame(() => {
-        frame = null;
-        updateFitScale(loadedImage);
-      });
+  useLayoutEffect(() => {
+    const stage = stageRef.current;
+    if (!stage || !loadedImage) return;
+    let previous: ReturnType<typeof measureLoupe> = null;
+    const measure = () => {
+      const next = measureLoupe(stage, loadedImage);
+      if (!next) return;
+      if (previous && previous.fit !== next.fit && scaleRef.current > 1
+        && Math.abs(scaleRef.current * previous.fit - 1) < 0.0001) {
+        scaleRef.current = next.nativeScale;
+        onSetNativeScale(next.nativeScale);
+      }
+      previous = next;
+      setSize(next);
     };
-    synchronizeFitScale();
-    if (typeof ResizeObserver === "undefined") return () => { if (frame !== null) window.cancelAnimationFrame(frame); };
-    const observer = new ResizeObserver(synchronizeFitScale);
-    observer.observe(loadedImage);
-    if (stageRef.current) observer.observe(stageRef.current);
+    // Moving a window between Retina and external displays need not change its CSS size.
+    let resolution: MediaQueryList | undefined;
+    const watchDensity = () => {
+      resolution = window.matchMedia?.(`(resolution: ${window.devicePixelRatio}dppx)`);
+      resolution?.addEventListener("change", watchDensity, { once: true });
+      measure();
+    };
+    watchDensity();
+    const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(measure) : null;
+    observer?.observe(stage);
+    window.addEventListener("resize", measure);
     return () => {
-      if (frame !== null) window.cancelAnimationFrame(frame);
-      observer.disconnect();
+      resolution?.removeEventListener("change", watchDensity);
+      observer?.disconnect();
+      window.removeEventListener("resize", measure);
     };
-  }, [loadedImage, stageRef, updateFitScale]);
+  }, [loadedImage, stageRef, onSetNativeScale]);
 
   const nudgeForKey = (key: string) => {
     if (key === "ArrowLeft") return { x: 48, y: 0 };
@@ -338,9 +334,11 @@ export function LoupeView({
     };
   }, [loadedImage, current.relativePath, showClipping, showFocusPeaking]);
 
+  const frame = size ? loupeFrame(size, scale, pan) : undefined;
+  const fitScale = size?.fit ?? 1;
   const actualScale = fitScale * scale;
-  const nativeScale = Math.min(LOUPE_MAX_SCALE, Math.max(LOUPE_MIN_SCALE, 1 / fitScale));
-  const isAtNativeScale = Math.abs(actualScale - 1) < 0.02;
+  const nativeScale = size?.nativeScale ?? 1;
+  const isAtNativeScale = Math.abs(actualScale - 1) < 0.0001;
   const isZoomed = scale > LOUPE_MIN_SCALE + 0.001;
 
   function handleImageLoad(image: HTMLImageElement) {
@@ -384,18 +382,14 @@ export function LoupeView({
           alt={current.name}
           draggable={false}
           onLoad={(event) => handleImageLoad(event.currentTarget)}
-          style={{ transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${scale})` }}
+          style={frame}
         />
         {(showClipping || showFocusPeaking) && (
           <canvas
             ref={overlayCanvasRef}
             className="loupe-diagnostic-overlay"
             aria-hidden="true"
-            style={{
-              width: loadedImage?.clientWidth || undefined,
-              height: loadedImage?.clientHeight || undefined,
-              transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${scale})`,
-            }}
+            style={frame}
           />
         )}
         <div data-glass-host="" className="loupe-controls" role="group" aria-label="照片縮放控制" onPointerDown={(event) => event.stopPropagation()}>

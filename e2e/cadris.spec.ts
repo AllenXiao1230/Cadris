@@ -161,12 +161,86 @@ test("fits a full-size photo first, then switches to exact 1:1 pixels", async ({
   await expect(page.locator(".stage")).toHaveClass(/zoomed/);
   await expect(page.locator(".loupe-controls output")).toHaveText("100%");
   await expect.poll(() => page.locator(".loupe-image").evaluate((image) => {
-    const transform = getComputedStyle(image).transform;
-    const scale = Number(transform.match(/^matrix\(([^,]+)/)?.[1] ?? 1);
-    return scale * image.clientWidth / image.naturalWidth;
+    const density = navigator.platform.includes("Mac") ? devicePixelRatio : 1;
+    return image.getBoundingClientRect().width * density / image.naturalWidth;
   })).toBeCloseTo(1, 2);
   await page.keyboard.press("Space");
   await expect(page.locator(".stage")).not.toHaveClass(/zoomed/);
+});
+
+test.describe("Retina loupe", () => {
+  test.use({ deviceScaleFactor: 2, viewport: { width: 1100, height: 760 } });
+
+  test("draws one source pixel per display pixel and preserves fine lines at 1:1", async ({ page }) => {
+    await page.addInitScript(() => {
+      if (!navigator.platform.includes("Mac")) Object.defineProperty(navigator, "platform", { value: "MacIntel" });
+      localStorage.setItem("cadris.preload-count", "0");
+    });
+    await page.goto("/");
+    await page.evaluate(() => {
+      const api = (window as unknown as {
+        __TAURI_INTERNALS__: { invoke: (command: string, args?: { variant?: string }) => Promise<unknown> };
+      }).__TAURI_INTERNALS__;
+      const invoke = api.invoke;
+      const source = document.createElement("canvas");
+      source.width = 3600;
+      source.height = 2400;
+      const ctx = source.getContext("2d")!;
+      ctx.fillStyle = "white";
+      ctx.fillRect(0, 0, source.width, source.height);
+      ctx.fillStyle = "black";
+      for (let x = 0; x < source.width; x += 2) ctx.fillRect(x, 0, 1, source.height);
+      const png = source.toDataURL();
+      api.invoke = (cmd, args) => cmd === "thumbnail_for" && args?.variant === "original"
+        ? Promise.resolve(png) : invoke(cmd, args);
+    });
+    await page.getByRole("button", { name: "開啟照片資料夾" }).click();
+    await page.getByRole("option", { name: /one\.JPG/ }).dblclick();
+    const stage = page.locator(".stage");
+    const image = stage.locator("img.loupe-image");
+    const native = page.getByRole("button", { name: "1:1", exact: true });
+    await native.click();
+    await expect(stage.locator("output")).toHaveText("100%");
+    await expect.poll(() => image.evaluate((img: HTMLImageElement) => [
+      img.getBoundingClientRect().width * devicePixelRatio,
+      img.getBoundingClientRect().height * devicePixelRatio,
+    ])).toEqual([3600, 2400]);
+
+    // Sample rendered pixels rather than drawing the original into a test canvas.
+    const box = (await stage.boundingBox())!;
+    const clip = { x: Math.floor(box.x + box.width / 2), y: Math.floor(box.y + box.height / 2), width: 24, height: 8 };
+    const screenshot = await page.screenshot({ clip, scale: "device" });
+    const contrast = await page.evaluate(async (data) => {
+      const sample = new Image();
+      sample.src = data;
+      await sample.decode();
+      const ctx = document.createElement("canvas").getContext("2d")!;
+      ctx.drawImage(sample, 0, 0);
+      const row = ctx.getImageData(0, 1, sample.naturalWidth, 1).data;
+      let sum = 0;
+      for (let i = 4; i < row.length; i += 4) sum += Math.abs(row[i] - row[i - 4]);
+      return sum / (sample.naturalWidth - 1);
+    }, "data:image/png;base64," + screenshot.toString("base64"));
+    expect(contrast).toBeGreaterThan(200);
+    await page.setViewportSize({ width: 1260, height: 810 });
+    await expect.poll(() => image.evaluate((img, previousWidth) => {
+      const stageRect = img.parentElement!.getBoundingClientRect();
+      const imageRect = img.getBoundingClientRect();
+      return stageRect.width > previousWidth
+        && imageRect.width === 1800
+        && Math.abs((imageRect.left + imageRect.width / 2) - (stageRect.left + stageRect.width / 2)) <= 1;
+    }, box.width)).toBe(true);
+    await stage.focus();
+    await page.keyboard.press("Space");
+    await expect(stage).not.toHaveClass(/zoomed/);
+    await expect(native).toBeVisible();
+    await stage.dblclick();
+    await expect(stage.locator("output")).toHaveText("100%");
+    await page.keyboard.press("ArrowRight");
+    await expect.poll(() => image.evaluate((img) => img.getBoundingClientRect().width)).toBe(1800);
+    await page.keyboard.press("Space");
+    await expect(stage).not.toHaveClass(/zoomed/);
+  });
 });
 
 test("keeps mobile single-photo controls between the photo and its metadata", async ({ page }) => {
@@ -433,8 +507,10 @@ test("pans a zoomed photo with arrow keys without changing the active photo", as
   await page.getByRole("button", { name: "放大" }).click();
   const stage = page.locator(".stage");
   await stage.focus();
+  const image = stage.locator("img.loupe-image");
+  const left = await image.evaluate((el) => el.getBoundingClientRect().left);
   await page.keyboard.press("ArrowRight");
-  await expect(page.locator(".loupe-image")).toHaveAttribute("style", /translate3d\(-48px, 0px, 0px\) scale\(1\.2\)/);
+  await expect.poll(() => image.evaluate((el) => el.getBoundingClientRect().left)).toBeCloseTo(left - 48, 1);
   await expect(page.getByRole("heading", { name: "one.JPG" })).toBeVisible();
 });
 

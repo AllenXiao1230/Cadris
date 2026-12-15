@@ -8,7 +8,9 @@ export default defineConfig({
     baseURL: "http://127.0.0.1:1420",
     trace: "retain-on-failure",
   },
-  projects: [
+  projects: process.env.CADRIS_WEBKIT ? [
+    { name: "webkit", use: { ...devices["Desktop Safari"] } },
+  ] : [
     {
       name: "chromium",
       use: {
