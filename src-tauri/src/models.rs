@@ -60,6 +60,29 @@ impl ThumbnailVariant {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AfFocusPoint {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub active: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PhotoIptc {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub creator: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copyright: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub city: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub country: Option<String>,
+}
+
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Photo {
@@ -81,10 +104,22 @@ pub struct Photo {
     pub shooting: Option<String>,
     pub orientation: Option<String>,
     pub color_space: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub af_points: Vec<AfFocusPoint>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focus_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shutter_count: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub film_simulation: Option<String>,
     pub decision: String,
     pub rating: u8,
     pub color_label: String,
     pub note: String,
+    #[serde(default)]
+    pub keywords: Vec<String>,
+    #[serde(default)]
+    pub iptc: PhotoIptc,
 }
 
 #[derive(Clone, Serialize)]
@@ -211,6 +246,12 @@ pub struct FaceFocusMetric {
     pub eye_x: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub eye_y: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub person_id: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub person_name: Option<String>,
+    #[serde(default)]
+    pub is_vip: bool,
 }
 
 #[derive(Clone, Serialize)]
@@ -385,6 +426,10 @@ pub struct IndexedPhoto {
     pub shooting: Option<String>,
     pub orientation: Option<String>,
     pub color_space: Option<String>,
+    pub af_points: Vec<AfFocusPoint>,
+    pub focus_mode: Option<String>,
+    pub shutter_count: Option<u32>,
+    pub film_simulation: Option<String>,
     pub fingerprint: Option<String>,
 }
 
@@ -410,6 +455,10 @@ pub struct PhotoExif {
     pub shooting: Option<String>,
     pub orientation: Option<String>,
     pub color_space: Option<String>,
+    pub af_points: Vec<AfFocusPoint>,
+    pub focus_mode: Option<String>,
+    pub shutter_count: Option<u32>,
+    pub film_simulation: Option<String>,
 }
 
 #[derive(Clone, Serialize)]
@@ -487,4 +536,59 @@ pub struct SemanticSearchMatch {
 pub struct VisualSimilarityCluster {
     pub id: String,
     pub paths: Vec<String>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FaceIdModelStatus {
+    pub models_dir: String,
+    pub installed: bool,
+    pub total_size_bytes: u64,
+    pub model: AiModelInfo,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PersonClusterSummary {
+    pub id: i64,
+    pub name: String,
+    pub is_vip: bool,
+    pub face_count: usize,
+    pub photo_count: usize,
+    pub cover_path: Option<String>,
+    pub cover_face_box: Option<[f32; 4]>,
+    pub photo_paths: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FaceClusterResult {
+    pub people: Vec<PersonClusterSummary>,
+    pub total_faces: usize,
+    pub newly_clustered: usize,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SemanticTagSuggestion {
+    pub relative_path: String,
+    pub tags: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MidiPortInfo {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MidiInputEvent {
+    pub port_name: String,
+    pub kind: String,
+    pub channel: u8,
+    pub control: u8,
+    pub value: u8,
+    pub key: String,
 }

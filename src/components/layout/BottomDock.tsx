@@ -17,11 +17,14 @@ export type LoupeDockControls = {
   filmstripOpen: boolean;
   showClipping: boolean;
   showFocusPeaking: boolean;
+  showAfOverlay: boolean;
+  hasAfPoints?: boolean;
   onScale: (scale: number) => void;
   onSetNativeScale: (scale: number) => void;
   onReset: () => void;
   onToggleClipping: () => void;
   onToggleFocusPeaking: () => void;
+  onToggleAfOverlay: () => void;
   onToggleFilmstrip: () => void;
 };
 
@@ -134,13 +137,14 @@ export function BottomDock({
   const compareKey = shortcutLabel(shortcuts["compare-toggle"]);
   const clipKey = shortcutLabel(shortcuts["toggle-clipping"]);
   const peakKey = shortcutLabel(shortcuts["toggle-focus-peaking"]);
+  const afKey = shortcutLabel(shortcuts["toggle-af-overlay"]);
   const filmstripKey = shortcutLabel(shortcuts["toggle-filmstrip"]);
 
   const actualLoupeScale = loupe ? loupe.fitScale * loupe.scale : 1;
   const isAtNativeScale = loupe ? Math.abs(actualLoupeScale - 1) < 0.0001 : false;
   const isLoupeZoomed = loupe ? loupe.scale > LOUPE_MIN_SCALE + 0.001 : false;
   const activeLoupeToolCount = loupe
-    ? Number(loupe.showClipping) + Number(loupe.showFocusPeaking) + Number(loupe.filmstripOpen)
+    ? Number(loupe.showClipping) + Number(loupe.showFocusPeaking) + Number(loupe.showAfOverlay) + Number(loupe.filmstripOpen)
     : 0;
 
   return (
@@ -440,6 +444,16 @@ export function BottomDock({
               >
                 <span>峰值</span>
                 <kbd>{peakKey}</kbd>
+              </button>
+              <button
+                type="button"
+                aria-pressed={loupe.showAfOverlay}
+                className={loupe.showAfOverlay ? "active" : ""}
+                onClick={loupe.onToggleAfOverlay}
+                title={`相機主動 AF 對焦點 (${afKey})${loupe.hasAfPoints === false ? " — 此照片未記錄 AF 資料" : ""}`}
+              >
+                <span>AF 對焦點</span>
+                <kbd>{afKey}</kbd>
               </button>
               <button
                 type="button"

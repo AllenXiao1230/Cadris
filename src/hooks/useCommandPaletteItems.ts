@@ -28,6 +28,7 @@ type UseCommandPaletteItemsOptions = {
   aiBestCount?: number;
   showClipping: boolean;
   showFocusPeaking: boolean;
+  showAfOverlay?: boolean;
   settings: boolean;
   shortcuts: ShortcutMap;
   stats: { all: number; unreviewed: number; keep: number; reject: number };
@@ -39,7 +40,11 @@ type UseCommandPaletteItemsOptions = {
   setAdvancedFilter: Dispatch<SetStateAction<AdvancedFilter>>;
   setShowClipping: Dispatch<SetStateAction<boolean>>;
   setShowFocusPeaking: Dispatch<SetStateAction<boolean>>;
+  setShowAfOverlay?: Dispatch<SetStateAction<boolean>>;
   setAiBatchDialogOpen: Dispatch<SetStateAction<boolean>>;
+  openPeopleDialog?: () => void;
+  peopleCount?: number;
+  openIptcDialog?: () => void;
   setTheme: (theme: Theme) => void;
   openSettings: () => void;
   closeSettings: () => void;
@@ -85,6 +90,7 @@ export function useCommandPaletteItems({
   aiBestCount = 0,
   showClipping,
   showFocusPeaking,
+  showAfOverlay = false,
   settings,
   shortcuts,
   stats,
@@ -96,7 +102,11 @@ export function useCommandPaletteItems({
   setAdvancedFilter,
   setShowClipping,
   setShowFocusPeaking,
+  setShowAfOverlay,
   setAiBatchDialogOpen,
+  openPeopleDialog,
+  peopleCount = 0,
+  openIptcDialog,
   setTheme,
   openSettings,
   closeSettings,
@@ -226,6 +236,27 @@ export function useCommandPaletteItems({
             onSelect: () => { setSettings(false); addAiBestToComparison(); },
           }]
         : []),
+      ...(openPeopleDialog
+        ? [{
+            id: "action:people-vip",
+            group: "AI 工具",
+            label: peopleCount > 0 ? `人物聚類與 VIP 主角（${peopleCount} 位）` : "人物聚類與 VIP 主角",
+            keywords: "people face vip person cluster 人物 人臉 主角",
+            disabled: !root || !hasPhotos,
+            onSelect: () => { setSettings(false); openPeopleDialog(); },
+          }]
+        : []),
+      ...(setShowAfOverlay
+        ? [{
+            id: "action:toggle-af-overlay",
+            group: "檢視",
+            label: showAfOverlay ? "關閉相機 AF 對焦點疊層" : "顯示相機 AF 對焦點疊層",
+            shortcut: shortcutLabel(shortcuts["toggle-af-overlay"]),
+            keywords: "af focus point overlay makernote 對焦點 相機",
+            disabled: !current,
+            onSelect: () => { setSettings(false); setView("loupe"); setShowAfOverlay((v) => !v); },
+          }]
+        : []),
       {
         id: "action:toggle-clipping",
         group: "檢視",
@@ -252,6 +283,16 @@ export function useCommandPaletteItems({
         disabled: !root || !hasPhotos,
         onSelect: () => { void saveSnapshot(); },
       },
+      ...(openIptcDialog
+        ? [{
+            id: "action:iptc-catalog",
+            group: "交付",
+            label: "IPTC 關鍵字範本、Code Replacement 與自動標籤…",
+            keywords: "iptc keyword template code replacement tag xmp 關鍵字 範本 代換 自動標籤",
+            disabled: !root || !hasPhotos,
+            onSelect: () => { setSettings(false); openIptcDialog(); },
+          }]
+        : []),
       {
         id: "action:copy-picks",
         group: "交付",

@@ -230,7 +230,7 @@ pub(crate) fn ensure_ort_env() -> Result<&'static Environment, String> {
     }
 }
 
-/// Normalized (`0..=1`) face box, optionally with SCRFD eye landmarks in source-image coordinates.
+/// Normalized (`0..=1`) face box, optionally with SCRFD eye & 5-point landmarks in source-image coordinates.
 #[derive(Clone, Copy, Debug)]
 pub struct FaceBox {
     pub x1: f32,
@@ -240,6 +240,7 @@ pub struct FaceBox {
     pub score: f32,
     pub left_eye: Option<(f32, f32)>,
     pub right_eye: Option<(f32, f32)>,
+    pub landmarks: Option<[(f32, f32); 5]>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -667,7 +668,10 @@ fn download_file_verified(
     Ok(())
 }
 
-fn build_session(env: &Environment, model_path: &Path) -> Result<(Session, bool), String> {
+pub(crate) fn build_session(
+    env: &Environment,
+    model_path: &Path,
+) -> Result<(Session, bool), String> {
     #[cfg(target_os = "macos")]
     {
         let attempt: ort::Result<Session> = (|| {
@@ -1073,6 +1077,16 @@ impl LoadedOnnxModels {
                     mapping.map_point_to_source((cx + k[0] * s) / size, (cy + k[1] * s) / size);
                 let right_eye =
                     mapping.map_point_to_source((cx + k[2] * s) / size, (cy + k[3] * s) / size);
+                let nose =
+                    mapping.map_point_to_source((cx + k[4] * s) / size, (cy + k[5] * s) / size);
+                let left_mouth =
+                    mapping.map_point_to_source((cx + k[6] * s) / size, (cy + k[7] * s) / size);
+                let right_mouth =
+                    mapping.map_point_to_source((cx + k[8] * s) / size, (cy + k[9] * s) / size);
+                let landmarks = match (left_eye, right_eye, nose, left_mouth, right_mouth) {
+                    (Some(le), Some(re), Some(n), Some(lm), Some(rm)) => Some([le, re, n, lm, rm]),
+                    _ => None,
+                };
                 candidates.push(FaceBox {
                     x1,
                     y1,
@@ -1081,6 +1095,7 @@ impl LoadedOnnxModels {
                     score,
                     left_eye,
                     right_eye,
+                    landmarks,
                 });
             }
         }
@@ -1147,6 +1162,7 @@ impl LoadedOnnxModels {
                 score: face_score,
                 left_eye: None,
                 right_eye: None,
+                landmarks: None,
             });
         }
         nms_faces(candidates, 0.35, 8)

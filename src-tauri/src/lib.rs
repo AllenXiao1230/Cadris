@@ -7,6 +7,8 @@ mod tests;
 use core::{
     ai::AiState,
     db::DbState,
+    faces::FaceIdState,
+    midi::MidiState,
     protocol::{preview_source_for_token, read_preview_response, PreviewState, PROTOCOL_POOL},
     secondary::{close_secondary_window, SecondaryDisplayManager},
     semantic::SemanticState,
@@ -57,12 +59,14 @@ pub fn run() {
                 .join("models");
             app.manage(AiState::new(models_dir.clone()));
             app.manage(SemanticState::new(models_dir.join("semantic")));
+            app.manage(FaceIdState::new(models_dir.join("faces")));
             Ok(())
         })
         .manage(DbState::default())
         .manage(LibraryWatchState::default())
         .manage(PreviewState::default())
         .manage(SecondaryDisplayManager::default())
+        .manage(MidiState::default())
         .on_window_event(|window, event| {
             if window.label() == "main" && matches!(event, WindowEvent::Destroyed) {
                 let _ = close_secondary_window(window.app_handle());
@@ -103,10 +107,20 @@ pub fn run() {
             commands::library::semantic_legacy_index_count,
             commands::library::find_similar_photos,
             commands::library::cluster_visual_similarity,
+            commands::library::face_id_model_status,
+            commands::library::download_face_id_model,
+            commands::library::delete_face_id_model,
+            commands::library::cluster_library_people,
+            commands::library::list_library_people,
+            commands::library::update_person_cluster,
+            commands::library::merge_person_clusters,
+            commands::library::suggest_semantic_tags,
             commands::decisions::save_decisions_batch,
             commands::decisions::save_ratings_batch,
             commands::decisions::save_color_labels_batch,
             commands::decisions::save_photo_note,
+            commands::decisions::save_keywords_batch,
+            commands::decisions::save_iptc_batch,
             commands::decisions::decision_history,
             commands::decisions::restore_history_entry,
             commands::decisions::burst_best_frames,
@@ -137,7 +151,11 @@ pub fn run() {
             commands::tools::close_secondary_display,
             commands::tools::sync_secondary_display,
             commands::tools::secondary_display_state,
-            commands::tools::secondary_display_open
+            commands::tools::secondary_display_open,
+            commands::tools::list_midi_ports,
+            commands::tools::connect_midi_port,
+            commands::tools::disconnect_midi_port,
+            commands::tools::connected_midi_port
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

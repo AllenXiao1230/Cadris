@@ -12,9 +12,14 @@ import type {
   Decision,
   DecisionHistoryEntry,
   DecisionMigrationConflict,
+  FaceClusterResult,
+  FaceIdModelStatus,
   ImportDecisionsResult,
+  MidiPortInfo,
   NativeSyncStatus,
+  PersonClusterSummary,
   Photo,
+  PhotoIptc,
   PreviewProfile,
   ReviewSession,
   ReviewSnapshot,
@@ -22,6 +27,7 @@ import type {
   SemanticIndexResult,
   SemanticModelStatus,
   SemanticSearchMatch,
+  SemanticTagSuggestion,
   SnapshotMergeResult,
   ThumbnailVariant,
   VisualSimilarityCluster,
@@ -52,6 +58,20 @@ export const tauriApi = {
     invoke<void>("save_color_labels_batch", { root, relativePaths, colorLabel }),
   savePhotoNote: (root: string, relativePath: string, note: string) =>
     invoke<void>("save_photo_note", { root, relativePath, note }),
+  saveKeywordsBatch: (
+    root: string,
+    relativePaths: string[],
+    keywords: string[],
+    mode: "replace" | "add" | "remove" = "replace",
+  ) => invoke<void>("save_keywords_batch", { root, relativePaths, keywords, mode }),
+  saveIptcBatch: (params: {
+    root: string;
+    relativePaths: string[];
+    iptc: PhotoIptc;
+    keywords?: string[] | null;
+    keywordMode?: "replace" | "add" | "keep";
+    includeNamedPeople?: boolean;
+  }) => invoke<void>("save_iptc_batch", params),
   decisionHistory: (root: string, relativePath: string) =>
     invoke<DecisionHistoryEntry[]>("decision_history", { root, relativePath }),
   restoreHistoryEntry: (root: string, id: number) =>
@@ -95,8 +115,12 @@ export const tauriApi = {
     root: string,
     request: { destination: string; relativePaths: string[]; preserveStructure: boolean },
   ) => invoke<CopyPicksResult>("copy_picks_to_folder", { root, request }),
-  syncXmpSidecars: (root: string, relativePaths?: string[]) =>
-    invoke<XmpSyncResult>("sync_xmp_sidecars", { root, relativePaths: relativePaths ?? null }),
+  syncXmpSidecars: (root: string, relativePaths?: string[], includeNamedPeople?: boolean) =>
+    invoke<XmpSyncResult>("sync_xmp_sidecars", {
+      root,
+      relativePaths: relativePaths ?? null,
+      includeNamedPeople: includeNamedPeople ?? false,
+    }),
   importExternalDecisions: (params: {
     root: string;
     source: "xmp" | "finder" | "json";
@@ -153,6 +177,37 @@ export const tauriApi = {
     }),
   clusterVisualSimilarity: (root: string, threshold: number) =>
     invoke<VisualSimilarityCluster[]>("cluster_visual_similarity", { root, threshold }),
+  suggestSemanticTags: (params: {
+    root: string;
+    relativePaths: string[];
+    vocabulary: string[];
+    threshold?: number;
+    maxTags?: number;
+  }) => invoke<SemanticTagSuggestion[]>("suggest_semantic_tags", params),
+
+  faceIdModelStatus: () => invoke<FaceIdModelStatus>("face_id_model_status"),
+  downloadFaceIdModel: () => invoke<FaceIdModelStatus>("download_face_id_model"),
+  deleteFaceIdModel: () => invoke<FaceIdModelStatus>("delete_face_id_model"),
+  clusterLibraryPeople: (root: string, tier: AiTier = "standard", threshold?: number) =>
+    invoke<FaceClusterResult>("cluster_library_people", {
+      root,
+      tier,
+      threshold: threshold ?? null,
+    }),
+  listLibraryPeople: (root: string) => invoke<PersonClusterSummary[]>("list_library_people", { root }),
+  updatePersonCluster: (params: {
+    root: string;
+    personId: number;
+    name?: string | null;
+    isVip?: boolean | null;
+  }) => invoke<PersonClusterSummary[]>("update_person_cluster", params),
+  mergePersonClusters: (root: string, targetId: number, sourceIds: number[]) =>
+    invoke<PersonClusterSummary[]>("merge_person_clusters", { root, targetId, sourceIds }),
+
+  listMidiPorts: () => invoke<MidiPortInfo[]>("list_midi_ports"),
+  connectMidiPort: (portName: string) => invoke<string>("connect_midi_port", { portName }),
+  disconnectMidiPort: () => invoke<void>("disconnect_midi_port"),
+  connectedMidiPort: () => invoke<string | null>("connected_midi_port"),
 
   exportReportFile: (destination: string, content: string) =>
     invoke<void>("export_report_file", { destination, content }),

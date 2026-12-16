@@ -1,6 +1,6 @@
 # Session Handoff — Cadris
 
-**Written at:** 2026-12-16 13:47 +08:00  
+**Written at:** 2026-12-16 14:27 +08:00  
 **Notice:** Every claim in this document was true at the timestamp above, but repository, branch, PR, issue, or working-tree state may have moved on. Verify current state (`git status`, `git log`, branch, open PRs/issues) before acting on anything below.
 
 ---
@@ -9,23 +9,24 @@
 
 - **Requests:**
   1. Benchmark Cadris `v0.10.0` against leading photo culling apps and analyze high-leverage features and tech stack upgrades.
-  2. Run `/grill-me` to lock down the `v0.11.0` milestone scope (Direction A: AI Culling Brain & Speed Core).
-  3. Implement all four phases (`A1 → A2 → A3 → A4`), run `security-audit` diff review, fix all confirmed findings, bump to `v0.11.0`, and push/publish the GitHub Release.
-  4. Consolidate GitHub Actions so pushing releases triggers strictly 1 workflow run (`ci.yml`) instead of separate `Quality` + `Release` runs.
-  5. Audit and update all project documentation to match `v0.11.0` and the unified CI pipeline.
-- **Completed:**
-  - **Task 31 (`v0.11.0` — Live):** Delivered A1 (`original-v3` JPEG 95 + ICC), A2 (SigLIP 2 multilingual ONNX engine, pure-Rust `tokenizers 1.0`, SQLite Schema v13 `f16` vector store, Rayon vector index & sparse k-NN), A3 (dynamic ONNX batching, Producer-Consumer shared 512px single-decode pipeline, opt-in auto-analyze), A4 (unified `collapsePhotoStacks` + live `75%–95%` visual similarity slider, Find Similar flow, Per-Group Best & Magic Number rules), and fixed all 3 `security-audit` diff findings. Public release `v0.11.0` is live.
-  - **Task 32 (Unified CI & Release Workflow — `822c2f6`):** Consolidated `.github/workflows/quality.yml` and `.github/workflows/release.yml` into a single `.github/workflows/ci.yml` (`CI & Release`) with `detect` checking version consistency and remote tag existence via `git ls-remote`. Verified single run triggered and passed green (`6/6` jobs + `publish` skipped on existing `v0.11.0` tag). Future releases only require bumping versions in `package.json`, `src-tauri/tauri.conf.json`, and `src-tauri/Cargo.toml` and pushing `master` (no manual tag push).
-  - **Task 33 (Full Documentation Sync):** Audited and updated `README.md`, `docs/architecture.md`, `docs/release-smoke-test.md`, `docs/performance-ui-review.md`, `docs/product.md`, `docs/task-log.md`, and `HANDOFF.md` to eliminate stale references (`CLIP`, `Schema v12`, `Access-Control-Allow-Origin: *`, old workflow names) and document all `v0.11.0` capabilities, security hardening, test env vars, and smoke-test items.
+  2. Run `/grill-me`, implement, security-review, and publish `v0.11.0` (Phase 1: AI Culling Brain & Speed Core).
+  3. Consolidate GitHub Actions into a single `.github/workflows/ci.yml` (`CI & Release`) so every push triggers strictly 1 workflow run and auto-publishes releases when the version bumps.
+  4. Audit and sync all project documentation.
+  5. Run `/grill-me` and implement all four Phase 2 (`v0.12.0`) modules (`B1 → B2 → B3 → B4`), run security diff review, verify all test suites, sync docs, and release `v0.12.0`.
+- **Completed (`v0.12.0`, Task 34):**
+  - **B1 — VIP Person Clustering & Face-Aligned Compare:** Added standalone optional Face ID pack (`immich-app/buffalo_s` `w600k_mbf.onnx`, ~13 MB, pinned commit SHA & BLAKE3 verified). Preserved all 5 SCRFD-10G landmarks in `ai.rs`, added `core/faces.rs` (exact 2D Umeyama 112×112 similarity alignment with bbox-crop fallback for Standard, SQLite Schema v14 `person_clusters` + `face_embeddings` `f16` store, incremental clustering, VIP-aware blink/blur/quality weighting & VIP-first `E` jump), `PeopleDialog.tsx`, VIP badges on `LoupeView`, and side-by-side face alignment mode in `CompareView`.
+  - **B2 — Pure-Rust AF Focus Point Overlay & MakerNotes:** Added `core/makernotes.rs` (zero external deps) parsing Fujifilm, Sony, Canon, Nikon MakerNotes + standard EXIF `SubjectArea` with EXIF Orientation `1–8` rotation correction, persisted in Schema v14. Added `A` shortcut + vector AF overlay synced to Loupe zoom/1:1 and focus mode / shutter count / film simulation in the EXIF rail.
+  - **B3 — IPTC Keywords, Code Replacement & Offline Auto-Tags:** Extended `decisions` (`keywords_json`, `iptc_json`) and `export.rs` `quick-xml` XMP merging/importing (`dc:subject`, `lr:hierarchicalSubject`, `dc:creator`, `dc:rights`, `photoshop:City`/`Country`, optional named-people inclusion), added `codeReplacement.ts` (`\code\` expansion in Loupe notes/keywords & `IptcDialog.tsx`), and added SigLIP 2 zero-shot offline auto-tagging (`suggest_semantic_tags`).
+  - **B4 — Cross-Platform Hardware Controllers (Gamepad + Native MIDI):** Added Web Gamepad API support in `useHardwareController.ts` (8BitDo Micro / Joy-Con / Xbox / DualSense presets, repeat, analog stick 1:1 panning) and native Rust `midir` (`core/midi.rs`, gated to macOS CoreMIDI / Windows WinMM so Linux CI adds zero ALSA deps) with interactive recording in `SettingsPage`.
+  - **Security Diff Review & Verification:** Hardened `parseCodeReplacementTable` with `Object.create(null)` (CWE-1321), control-char & count bounds in `faces.rs`/`semantic.rs`/`export.rs`, and array guards for unmocked IPC responses. All gates passed: `pnpm audit:dependencies` (0), `pnpm test:contrast` (64/64), `pnpm build`, Vitest (41/41), Playwright E2E (53/53), `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` (0 warnings), `cargo test` (53/53 + live `w600k_mbf.onnx` inference).
 
 ---
 
-## 2. Repository & Workspace State (as of 2026-12-16 13:47 +08:00)
+## 2. Repository & Workspace State (as of 2026-12-16 14:27 +08:00)
 
 - **Branch:** `master`
-- **Latest Release:** `v0.11.0` (live at https://github.com/AllenXiao1230/Cadris/releases/tag/v0.11.0)
-- **CI Workflow:** Single unified `.github/workflows/ci.yml` (`CI & Release`), verified green on `master`.
-- **Graphify Index:** Up to date with `v0.11.0` (`graphify-out/`).
+- **Target Release:** `v0.12.0` (auto-built, tagged, and published via single unified `.github/workflows/ci.yml` on push to `master`)
+- **SQLite Schema:** `v14`
 
 ---
 
@@ -34,14 +35,15 @@
 - **Product & architecture docs:** `README.md`, `docs/product.md`, `docs/architecture.md`, `docs/release-smoke-test.md`, `docs/performance-ui-review.md`, `docs/task-log.md`
 - **Project agent rules (Graphify & Handoff):** `AGENTS.md`
 - **Unified CI & release workflow:** `.github/workflows/ci.yml`
-- **Release page:** https://github.com/AllenXiao1230/Cadris/releases/tag/v0.11.0
+- **Releases:** https://github.com/AllenXiao1230/Cadris/releases
 
 ---
 
 ## 4. Likely Next Steps
 
-1. Run real-device macOS/Windows smoke checks on `v0.11.0` installers (`docs/release-smoke-test.md`: SigLIP 2 download + RAW `Original` JPEG 95 rendering + visual similarity stacks).
-2. Plan Phase 2 (`v0.12.0`): VIP person/face clustering on SCRFD-10G landmarks, MakerNotes AF focus point overlay, IPTC keywords / Code Replacement, and Gamepad/MIDI controller mapping.
+1. Verify `CI & Release` single GitHub Actions run publishes `v0.12.0` cleanly with macOS & Windows installers + `SHA256SUMS.txt`.
+2. Run real-device macOS/Windows smoke tests on `v0.12.0` (`docs/release-smoke-test.md`: Face ID VIP clustering, AF focus points on real Sony/Canon/Nikon/Fuji RAWs, IPTC/Code Replacement, Gamepad & MIDI controllers).
+3. Plan Phase 3 (`v1.0.0`): WebGPU Loupe renderer (GPU diagnostics + ISO 21496-1 HDR), `rawler` true RAW histogram & ±EV / Shadow Boost, `jxl-oxide` + AVIF support, dual-destination memory card Ingest + Live Ingest, official code signing/notarization & `tauri-plugin-updater`.
 
 ---
 

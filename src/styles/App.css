@@ -1028,3 +1028,450 @@ dd { margin: 0; color: var(--ink); overflow-wrap: anywhere; }
   .compare-stage img, .photo-card img, .theme-sample, .toggle input, .toggle input::before, .advanced-filter-disclosure summary::before { transition: none; }
   .photo-card:hover img, .primary:hover:not(:disabled), .settings-card .theme-choices button:hover .theme-sample { transform: none; }
 }
+
+/* Phase 2 (v0.12.0): VIP People, AF Focus Overlay, IPTC & Hardware Controllers */
+.loupe-af-overlay {
+  position: absolute;
+  pointer-events: none;
+  z-index: 4;
+}
+.loupe-af-overlay .af-box rect {
+  fill: var(--transparent);
+  stroke: var(--accent);
+  stroke-width: 4;
+  vector-effect: non-scaling-stroke;
+}
+.loupe-af-overlay .af-box.active rect {
+  stroke: var(--warning);
+  stroke-width: 5;
+}
+.loupe-af-overlay .af-box circle {
+  fill: var(--warning);
+}
+.face-crop-tile.is-vip {
+  border-color: var(--warning);
+}
+.face-crop-vip {
+  position: absolute;
+  top: 2px;
+  left: 3px;
+  color: var(--warning);
+  font-size: 11px;
+  font-weight: 700;
+  text-shadow: 0 1px 2px var(--black);
+}
+.face-crop-name {
+  position: absolute;
+  inset: auto 2px 16px 2px;
+  padding: 1px 3px;
+  border-radius: 3px;
+  background: var(--badge);
+  color: var(--ink);
+  font-size: 10px;
+  line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.photo-keywords-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+}
+.photo-keywords-field > span {
+  font-size: 12px;
+  color: var(--muted);
+}
+.photo-keywords-field > input {
+  width: 100%;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--field);
+  color: var(--ink);
+  font-size: 12px;
+}
+.photo-keyword-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.photo-keyword-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--control);
+  color: var(--ink);
+  font-size: 11px;
+}
+.photo-keyword-chip button {
+  padding: 0 2px;
+  border: none;
+  background: var(--transparent);
+  color: var(--muted);
+  cursor: pointer;
+}
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: color-mix(in srgb, var(--black) 64%, var(--transparent));
+}
+.modal-dialog {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: min(820px, 94vw);
+  max-height: 86vh;
+  border-radius: 16px;
+  border: 1px solid var(--border);
+  background: var(--surface-elevated);
+  color: var(--ink);
+  overflow: hidden;
+  box-shadow: 0 24px 60px var(--shadow);
+}
+.modal-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 20px 12px;
+  border-bottom: 1px solid var(--border);
+}
+.modal-header h2 {
+  margin: 0;
+  font-size: 17px;
+}
+.modal-subtitle {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+.modal-body {
+  padding: 16px 20px 20px;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.people-toolbar, .iptc-cr-toolbar, .iptc-autotag-controls, .iptc-save-template-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.people-setup-card, .people-empty-state {
+  padding: 18px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  align-items: flex-start;
+}
+.people-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 12px;
+}
+.person-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+}
+.person-card.is-vip {
+  border-color: var(--warning);
+}
+.person-card.is-active {
+  border-color: var(--accent);
+}
+.person-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.person-vip-btn {
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--control);
+  color: var(--muted);
+  font-size: 11px;
+  cursor: pointer;
+}
+.person-vip-btn.active {
+  border-color: var(--warning);
+  color: var(--warning);
+}
+.person-avatar-btn {
+  width: 100%;
+  aspect-ratio: 1;
+  padding: 0;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  overflow: hidden;
+  background: var(--stage);
+  cursor: pointer;
+}
+.person-avatar-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.person-avatar-placeholder {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  font-size: 20px;
+  color: var(--muted);
+}
+.person-card-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.person-name-btn {
+  padding: 0;
+  border: none;
+  background: var(--transparent);
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+.person-rename-form input {
+  width: 100%;
+  padding: 4px 6px;
+  border-radius: 6px;
+  border: 1px solid var(--accent);
+  background: var(--field);
+  color: var(--ink);
+  font-size: 12px;
+}
+.person-count {
+  font-size: 11px;
+  color: var(--quiet);
+}
+.iptc-tabs {
+  display: flex;
+  gap: 6px;
+  padding: 10px 20px 0;
+  border-bottom: 1px solid var(--border);
+}
+.iptc-tabs button {
+  padding: 8px 12px;
+  border: none;
+  border-bottom: 2px solid var(--transparent);
+  background: var(--transparent);
+  color: var(--muted);
+  cursor: pointer;
+}
+.iptc-tabs button.active {
+  color: var(--accent);
+  border-bottom-color: var(--accent);
+  font-weight: 600;
+}
+.iptc-section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.iptc-template-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.iptc-template-chip {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--control);
+  overflow: hidden;
+}
+.iptc-template-chip button {
+  padding: 4px 10px;
+  border: none;
+  background: var(--transparent);
+  color: var(--ink);
+  font-size: 12px;
+  cursor: pointer;
+}
+.iptc-template-chip .chip-remove {
+  padding-inline: 6px;
+  color: var(--muted);
+}
+.iptc-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.iptc-form-grid label, .iptc-field-block {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.iptc-form-grid input, .iptc-field-block input, .iptc-field-block textarea, .iptc-save-template-row input {
+  padding: 7px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--field);
+  color: var(--ink);
+  font-size: 13px;
+}
+.iptc-save-template-row input {
+  flex: 1;
+}
+.iptc-inline-options {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.iptc-radio-row, .iptc-checkbox-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--ink);
+}
+.iptc-file-upload-btn {
+  position: relative;
+  overflow: hidden;
+  padding: 6px 12px;
+  border-radius: 8px;
+  cursor: pointer;
+  font-size: 12px;
+}
+.iptc-file-upload-btn input[type="file"] {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.iptc-cr-delim {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+.iptc-cr-delim input {
+  width: 36px;
+  text-align: center;
+  padding: 4px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--field);
+  color: var(--ink);
+}
+.iptc-cr-preview, .iptc-warning {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: var(--warning);
+}
+.iptc-suggestions-list {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px;
+  background: var(--surface-subtle);
+}
+.iptc-suggestions-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+  font-size: 12px;
+}
+.iptc-suggestions-list ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 220px;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.iptc-suggestions-list li label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+.suggestion-path {
+  color: var(--muted);
+  font-family: ui-monospace, SFMono-Regular, monospace;
+}
+.suggestion-tags {
+  color: var(--accent);
+}
+.settings-subcard {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+}
+.settings-subcard h3 {
+  margin: 0 0 4px;
+  font-size: 14px;
+}
+.hardware-status-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.hardware-device-box {
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.hardware-midi-header, .hardware-midi-connected, .hardware-midi-ports, .hardware-preset-row, .hardware-binding-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.hardware-midi-header {
+  justify-content: space-between;
+}
+.hardware-preset-row {
+  margin-bottom: 12px;
+}
+.hardware-preset-row button.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--ink);
+}
+.hardware-clear-btn {
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--control);
+  color: var(--muted);
+}

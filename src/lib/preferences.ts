@@ -1,5 +1,18 @@
-import type { AiTier, GridMode, PreviewProfile, RecentLibrary, ShortcutAction, ShortcutMap, Theme } from "../types/photo";
+import type {
+  AiTier,
+  GridMode,
+  HardwareBindings,
+  HardwarePresetId,
+  IptcTemplate,
+  PreviewProfile,
+  RecentLibrary,
+  ShortcutAction,
+  ShortcutMap,
+  Theme,
+} from "../types/photo";
+import { DEFAULT_AUTO_TAG_VOCABULARY } from "./codeReplacement";
 import { defaultShortcuts, themeLabels } from "./constants";
+import { HARDWARE_PRESETS } from "./hardwareController";
 
 function readStorage(key: string): string | null {
   try {
@@ -102,4 +115,66 @@ export function loadRecentLibraries(): RecentLibrary[] {
   } catch {
     return [];
   }
+}
+
+export function loadIptcTemplates(): IptcTemplate[] {
+  try {
+    const parsed = JSON.parse(readStorage("cadris.iptc-templates") ?? "[]");
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (entry): entry is IptcTemplate =>
+          Boolean(entry) && typeof entry.id === "string" && typeof entry.name === "string" && Array.isArray(entry.keywords),
+      )
+      .slice(0, 40);
+  } catch {
+    return [];
+  }
+}
+
+export function loadCodeReplacementRaw(): string {
+  return readStorage("cadris.code-replacement-raw") ?? "";
+}
+
+export function loadCodeReplacementDelimiter(): string {
+  const value = readStorage("cadris.code-replacement-delimiter") ?? "\\";
+  return value.length === 1 ? value : "\\";
+}
+
+export function loadAutoTagVocabulary(): string[] {
+  try {
+    const parsed = JSON.parse(readStorage("cadris.auto-tag-vocabulary") ?? "null");
+    if (Array.isArray(parsed) && parsed.every((v) => typeof v === "string")) {
+      return parsed.slice(0, 128);
+    }
+  } catch {
+    // fallback
+  }
+  return DEFAULT_AUTO_TAG_VOCABULARY;
+}
+
+export function loadIncludeNamedPeopleInXmp(): boolean {
+  return readStorage("cadris.include-named-people-xmp") === "true";
+}
+
+export function loadHardwareEnabled(): boolean {
+  const raw = readStorage("cadris.hardware-enabled");
+  return raw === null ? true : raw === "true";
+}
+
+export function loadHardwarePreset(): HardwarePresetId {
+  const raw = readStorage("cadris.hardware-preset");
+  return raw === "standard-gamepad" || raw === "custom" ? raw : "micro-handheld";
+}
+
+export function loadHardwareBindings(): HardwareBindings {
+  try {
+    const parsed = JSON.parse(readStorage("cadris.hardware-bindings") ?? "null");
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      return parsed as HardwareBindings;
+    }
+  } catch {
+    // fallback
+  }
+  return { ...HARDWARE_PRESETS["micro-handheld"] };
 }

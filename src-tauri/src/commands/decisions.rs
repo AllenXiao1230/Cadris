@@ -2,13 +2,13 @@ use crate::{
     commands::run_blocking,
     core::{
         db::{
-            current_color_label, current_decision, history_batch_id, record_decision_history,
-            DbState,
+            current_color_label, current_decision, history_batch_id, read_photo_named_people,
+            record_decision_history, DbState,
         },
         paths::{library_photo_path, unique_library_paths},
         sync::{flush_and_spawn_native_sync, flush_native_sync_queue_detached},
     },
-    models::{BatchDecisionSaveResult, BurstBestFrame, DecisionHistoryEntry},
+    models::{BatchDecisionSaveResult, BurstBestFrame, DecisionHistoryEntry, PhotoIptc},
 };
 use rusqlite::params;
 use std::path::{Path, PathBuf};
@@ -259,6 +259,268 @@ pub async fn save_photo_note(
 ) -> Result<(), String> {
     let db = db.inner().clone();
     run_blocking(move || save_photo_note_impl(&db, Path::new(&root), &relative_path, &note)).await
+}
+
+const MAX_KEYWORDS_PER_PHOTO: usize = 64;
+const MAX_KEYWORD_CHARS: usize = 128;
+const MAX_IPTC_FIELD_CHARS: usize = 256;
+
+fn sanitize_keywords(raw: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for item in raw {
+        let cleaned: String = item
+            .trim()
+            .chars()
+            .filter(|ch| !ch.is_control())
+            .take(MAX_KEYWORD_CHARS)
+            .collect();
+        if !cleaned.is_empty()
+            && !out
+                .iter()
+                .any(|existing: &String| existing.eq_ignore_ascii_case(&cleaned))
+        {
+            out.push(cleaned);
+            if out.len() >= MAX_KEYWORDS_PER_PHOTO {
+                break;
+            }
+        }
+    }
+    out
+}
+
+fn sanitize_opt_iptc(value: Option<String>) -> Option<String> {
+    value.and_then(|raw| {
+        let cleaned: String = raw
+            .trim()
+            .chars()
+            .filter(|ch| !ch.is_control())
+            .take(MAX_IPTC_FIELD_CHARS)
+            .collect();
+        (!cleaned.is_empty()).then_some(cleaned)
+    })
+}
+
+fn sanitize_iptc(iptc: PhotoIptc) -> PhotoIptc {
+    PhotoIptc {
+        creator: sanitize_opt_iptc(iptc.creator),
+        copyright: sanitize_opt_iptc(iptc.copyright),
+        city: sanitize_opt_iptc(iptc.city),
+        country: sanitize_opt_iptc(iptc.country),
+    }
+}
+
+pub(crate) fn save_keywords_batch_impl(
+    db: &DbState,
+    root: &Path,
+    relative_paths: Vec<String>,
+    keywords: Vec<String>,
+    mode: &str,
+) -> Result<(), String> {
+    if !matches!(mode, "replace" | "add" | "remove") {
+        return Err("無效的關鍵字更新模式".into());
+    }
+    let relative_paths = unique_library_paths(root, relative_paths)?;
+    if relative_paths.is_empty() {
+        return Ok(());
+    }
+    let clean_input = sanitize_keywords(&keywords);
+    db.with_manifest(root, |connection, _| {
+        let tx = connection
+            .transaction()
+            .map_err(|error| format!("無法開始儲存關鍵字：{error}"))?;
+        {
+            let mut read_stmt = tx
+                .prepare_cached("SELECT keywords_json FROM decisions WHERE relative_path = ?1")
+                .map_err(|error| format!("無法讀取既有關鍵字：{error}"))?;
+            let mut upsert_stmt = tx
+                .prepare_cached(
+                    "INSERT INTO decisions(relative_path, decision, rating, color_label, note, keywords_json, updated_at)
+                     VALUES (?1, 'unreviewed', 0, 'none', '', ?2, unixepoch())
+                     ON CONFLICT(relative_path) DO UPDATE SET keywords_json = excluded.keywords_json, updated_at = unixepoch()",
+                )
+                .map_err(|error| format!("無法準備關鍵字寫入：{error}"))?;
+            for rel in &relative_paths {
+                let existing: Vec<String> = read_stmt
+                    .query_row([rel], |row| row.get::<_, Option<String>>(0))
+                    .ok()
+                    .flatten()
+                    .and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok())
+                    .unwrap_or_default();
+                let next = match mode {
+                    "replace" => clean_input.clone(),
+                    "add" => {
+                        let mut merged = existing;
+                        for kw in &clean_input {
+                            if merged.len() >= MAX_KEYWORDS_PER_PHOTO {
+                                break;
+                            }
+                            if !merged.iter().any(|e| e.eq_ignore_ascii_case(kw)) {
+                                merged.push(kw.clone());
+                            }
+                        }
+                        merged
+                    }
+                    "remove" => existing
+                        .into_iter()
+                        .filter(|e| !clean_input.iter().any(|r| e.eq_ignore_ascii_case(r)))
+                        .collect(),
+                    _ => existing,
+                };
+                let json = serde_json::to_string(&next)
+                    .map_err(|error| format!("無法序列化關鍵字：{error}"))?;
+                upsert_stmt
+                    .execute(params![rel, json])
+                    .map_err(|error| format!("無法儲存關鍵字：{error}"))?;
+            }
+        }
+        tx.commit()
+            .map_err(|error| format!("無法完成關鍵字儲存：{error}"))
+    })
+}
+
+#[tauri::command]
+pub async fn save_keywords_batch(
+    db: State<'_, DbState>,
+    root: String,
+    relative_paths: Vec<String>,
+    keywords: Vec<String>,
+    mode: Option<String>,
+) -> Result<(), String> {
+    let db = db.inner().clone();
+    let mode = mode.unwrap_or_else(|| "replace".into());
+    run_blocking(move || {
+        save_keywords_batch_impl(&db, Path::new(&root), relative_paths, keywords, &mode)
+    })
+    .await
+}
+
+pub(crate) fn save_iptc_batch_impl(
+    db: &DbState,
+    root: &Path,
+    relative_paths: Vec<String>,
+    iptc: PhotoIptc,
+    keywords: Option<Vec<String>>,
+    keyword_mode: &str,
+    include_named_people: bool,
+) -> Result<(), String> {
+    if !matches!(keyword_mode, "replace" | "add" | "keep") {
+        return Err("無效的關鍵字合併模式".into());
+    }
+    let relative_paths = unique_library_paths(root, relative_paths)?;
+    if relative_paths.is_empty() {
+        return Ok(());
+    }
+    let clean_iptc = sanitize_iptc(iptc);
+    let clean_keywords = keywords.map(|list| sanitize_keywords(&list));
+    db.with_manifest(root, |connection, _| {
+        let named_people = if include_named_people {
+            read_photo_named_people(connection)?
+        } else {
+            std::collections::HashMap::new()
+        };
+        let tx = connection
+            .transaction()
+            .map_err(|error| format!("無法開始套用 IPTC 範本：{error}"))?;
+        {
+            let mut read_stmt = tx
+                .prepare_cached(
+                    "SELECT keywords_json, iptc_json FROM decisions WHERE relative_path = ?1",
+                )
+                .map_err(|error| format!("無法讀取既有 IPTC 資料：{error}"))?;
+            let mut upsert_stmt = tx
+                .prepare_cached(
+                    "INSERT INTO decisions(relative_path, decision, rating, color_label, note, keywords_json, iptc_json, updated_at)
+                     VALUES (?1, 'unreviewed', 0, 'none', '', ?2, ?3, unixepoch())
+                     ON CONFLICT(relative_path) DO UPDATE SET
+                        keywords_json = excluded.keywords_json,
+                        iptc_json = excluded.iptc_json,
+                        updated_at = unixepoch()",
+                )
+                .map_err(|error| format!("無法準備 IPTC 寫入：{error}"))?;
+            for rel in &relative_paths {
+                let (existing_kw, existing_iptc) = read_stmt
+                    .query_row([rel], |row| {
+                        let kw_raw = row.get::<_, Option<String>>(0)?.unwrap_or_default();
+                        let iptc_raw = row.get::<_, Option<String>>(1)?.unwrap_or_default();
+                        Ok((
+                            serde_json::from_str::<Vec<String>>(&kw_raw).unwrap_or_default(),
+                            serde_json::from_str::<PhotoIptc>(&iptc_raw).unwrap_or_default(),
+                        ))
+                    })
+                    .unwrap_or_default();
+
+                let merged_iptc = PhotoIptc {
+                    creator: clean_iptc.creator.clone().or(existing_iptc.creator),
+                    copyright: clean_iptc.copyright.clone().or(existing_iptc.copyright),
+                    city: clean_iptc.city.clone().or(existing_iptc.city),
+                    country: clean_iptc.country.clone().or(existing_iptc.country),
+                };
+
+                let mut next_kw = match (keyword_mode, clean_keywords.as_ref()) {
+                    ("replace", Some(list)) => list.clone(),
+                    ("add", Some(list)) => {
+                        let mut merged = existing_kw;
+                        for kw in list {
+                            if merged.len() >= MAX_KEYWORDS_PER_PHOTO {
+                                break;
+                            }
+                            if !merged.iter().any(|e| e.eq_ignore_ascii_case(kw)) {
+                                merged.push(kw.clone());
+                            }
+                        }
+                        merged
+                    }
+                    _ => existing_kw,
+                };
+                if let Some(people) = named_people.get(rel) {
+                    for person in people {
+                        if next_kw.len() >= MAX_KEYWORDS_PER_PHOTO {
+                            break;
+                        }
+                        if !next_kw.iter().any(|e| e.eq_ignore_ascii_case(person)) {
+                            next_kw.push(person.clone());
+                        }
+                    }
+                }
+                let kw_json = serde_json::to_string(&next_kw)
+                    .map_err(|error| format!("無法序列化關鍵字：{error}"))?;
+                let iptc_json = serde_json::to_string(&merged_iptc)
+                    .map_err(|error| format!("無法序列化 IPTC：{error}"))?;
+                upsert_stmt
+                    .execute(params![rel, kw_json, iptc_json])
+                    .map_err(|error| format!("無法儲存 IPTC：{error}"))?;
+            }
+        }
+        tx.commit()
+            .map_err(|error| format!("無法完成 IPTC 寫入：{error}"))
+    })
+}
+
+#[tauri::command]
+pub async fn save_iptc_batch(
+    db: State<'_, DbState>,
+    root: String,
+    relative_paths: Vec<String>,
+    iptc: PhotoIptc,
+    keywords: Option<Vec<String>>,
+    keyword_mode: Option<String>,
+    include_named_people: Option<bool>,
+) -> Result<(), String> {
+    let db = db.inner().clone();
+    let keyword_mode = keyword_mode.unwrap_or_else(|| "add".into());
+    let include_named_people = include_named_people.unwrap_or(false);
+    run_blocking(move || {
+        save_iptc_batch_impl(
+            &db,
+            Path::new(&root),
+            relative_paths,
+            iptc,
+            keywords,
+            &keyword_mode,
+            include_named_people,
+        )
+    })
+    .await
 }
 
 #[tauri::command]

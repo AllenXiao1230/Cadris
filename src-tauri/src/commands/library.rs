@@ -2,14 +2,23 @@ use crate::{
     commands::run_blocking,
     core::{
         ai::{AiState, AiTier},
-        assistance::{analyze_library_assistance_with_semantic, load_cached_library_assistance},
+        assistance::{
+            analyze_library_assistance_with_semantic, ensure_face_embeddings_for_library,
+            load_cached_library_assistance,
+        },
         db::{search_index, DbState},
+        faces::{
+            cluster_library_people as cluster_people_impl, list_library_people as list_people_impl,
+            merge_person_clusters as merge_people_impl,
+            update_person_cluster as update_person_impl, FaceIdState,
+        },
         protocol::{evict_preview_outside_root, register_preview_source, PreviewState},
         scan::scan_library_worker,
         semantic::{
             cluster_library_visual_similarity, find_similar_library_photos,
             index_library_semantics, library_legacy_semantic_index_count,
-            library_semantic_index_count, search_library_semantics, SemanticState,
+            library_semantic_index_count, search_library_semantics,
+            suggest_semantic_tags_for_photos, SemanticState,
         },
         thumbnails::{
             build_thumbnail_with_refresh, cache_mime_for_path, original_image_source,
@@ -18,8 +27,9 @@ use crate::{
         watcher::{start_watching, LibraryWatchState},
     },
     models::{
-        AiModelStatus, AssistanceResult, Photo, PreviewSource, SemanticIndexResult,
-        SemanticModelStatus, SemanticSearchMatch, ThumbnailVariant, VisualSimilarityCluster,
+        AiModelStatus, AssistanceResult, FaceClusterResult, FaceIdModelStatus,
+        PersonClusterSummary, Photo, PreviewSource, SemanticIndexResult, SemanticModelStatus,
+        SemanticSearchMatch, SemanticTagSuggestion, ThumbnailVariant, VisualSimilarityCluster,
     },
 };
 use std::path::{Path, PathBuf};
@@ -144,6 +154,7 @@ pub async fn analyze_assistance(
     db: State<'_, DbState>,
     ai_state: State<'_, AiState>,
     semantic_state: State<'_, SemanticState>,
+    face_id_state: State<'_, FaceIdState>,
     root: String,
     relative_paths: Vec<String>,
     tier: Option<String>,
@@ -152,6 +163,7 @@ pub async fn analyze_assistance(
     let db = db.inner().clone();
     let ai_state = ai_state.inner().clone();
     let semantic_state = semantic_state.inner().clone();
+    let face_id_state = face_id_state.inner().clone();
     let tier = AiTier::parse(tier.as_deref());
     let include_semantic = include_semantic.unwrap_or(true);
     run_blocking(move || {
@@ -162,6 +174,7 @@ pub async fn analyze_assistance(
             tier,
             Some(&semantic_state),
             include_semantic,
+            Some(&face_id_state),
             Some(&db),
             Some(&app),
         )
@@ -356,6 +369,117 @@ pub async fn cluster_visual_similarity(
     let semantic_state = semantic_state.inner().clone();
     run_blocking(move || {
         cluster_library_visual_similarity(Path::new(&root), threshold, &semantic_state, &db)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn face_id_model_status(
+    face_id_state: State<'_, FaceIdState>,
+) -> Result<FaceIdModelStatus, String> {
+    let face_id_state = face_id_state.inner().clone();
+    run_blocking(move || Ok(face_id_state.status())).await
+}
+
+#[tauri::command]
+pub async fn download_face_id_model(
+    app: tauri::AppHandle,
+    face_id_state: State<'_, FaceIdState>,
+) -> Result<FaceIdModelStatus, String> {
+    let face_id_state = face_id_state.inner().clone();
+    run_blocking(move || face_id_state.download_model(&app)).await
+}
+
+#[tauri::command]
+pub async fn delete_face_id_model(
+    face_id_state: State<'_, FaceIdState>,
+) -> Result<FaceIdModelStatus, String> {
+    let face_id_state = face_id_state.inner().clone();
+    run_blocking(move || face_id_state.delete_model()).await
+}
+
+#[tauri::command]
+pub async fn cluster_library_people(
+    db: State<'_, DbState>,
+    ai_state: State<'_, AiState>,
+    face_id_state: State<'_, FaceIdState>,
+    root: String,
+    tier: Option<String>,
+    threshold: Option<f32>,
+) -> Result<FaceClusterResult, String> {
+    let db = db.inner().clone();
+    let ai_state = ai_state.inner().clone();
+    let face_id_state = face_id_state.inner().clone();
+    let tier = AiTier::parse(tier.as_deref());
+    run_blocking(move || {
+        let root_path = Path::new(&root);
+        let _ = ensure_face_embeddings_for_library(
+            root_path,
+            &db,
+            Some(&ai_state),
+            tier,
+            &face_id_state,
+        )?;
+        cluster_people_impl(root_path, &db, threshold)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn list_library_people(
+    db: State<'_, DbState>,
+    root: String,
+) -> Result<Vec<PersonClusterSummary>, String> {
+    let db = db.inner().clone();
+    run_blocking(move || list_people_impl(Path::new(&root), &db)).await
+}
+
+#[tauri::command]
+pub async fn update_person_cluster(
+    db: State<'_, DbState>,
+    root: String,
+    person_id: i64,
+    name: Option<String>,
+    is_vip: Option<bool>,
+) -> Result<Vec<PersonClusterSummary>, String> {
+    let db = db.inner().clone();
+    run_blocking(move || update_person_impl(Path::new(&root), &db, person_id, name, is_vip)).await
+}
+
+#[tauri::command]
+pub async fn merge_person_clusters(
+    db: State<'_, DbState>,
+    root: String,
+    target_id: i64,
+    source_ids: Vec<i64>,
+) -> Result<Vec<PersonClusterSummary>, String> {
+    let db = db.inner().clone();
+    run_blocking(move || merge_people_impl(Path::new(&root), &db, target_id, source_ids)).await
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn suggest_semantic_tags(
+    db: State<'_, DbState>,
+    semantic_state: State<'_, SemanticState>,
+    root: String,
+    relative_paths: Vec<String>,
+    vocabulary: Vec<String>,
+    threshold: Option<f32>,
+    max_tags: Option<usize>,
+) -> Result<Vec<SemanticTagSuggestion>, String> {
+    let db = db.inner().clone();
+    let semantic_state = semantic_state.inner().clone();
+    run_blocking(move || {
+        suggest_semantic_tags_for_photos(
+            Path::new(&root),
+            relative_paths,
+            vocabulary,
+            threshold,
+            max_tags,
+            &semantic_state,
+            &db,
+        )
     })
     .await
 }

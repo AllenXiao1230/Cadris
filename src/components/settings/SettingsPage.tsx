@@ -1,3 +1,9 @@
+import {
+  formatHardwareInputKey,
+  HARDWARE_ACTION_LABELS,
+  HARDWARE_PRESET_LABELS,
+  HARDWARE_PRESETS,
+} from "../../lib/hardwareController";
 import { moveRadioFocus } from "../../lib/radioKeys";
 import type { Dispatch, SetStateAction } from "react";
 import { shortcutGroups, themeLabels } from "../../lib/constants";
@@ -9,6 +15,11 @@ import type {
   AppUpdateInfo,
   CacheStatus,
   DecisionMigrationConflict,
+  FaceIdModelStatus,
+  HardwareAction,
+  HardwareBindings,
+  HardwarePresetId,
+  MidiPortInfo,
   NativeSyncStatus,
   PreviewProfile,
   ReviewSession,
@@ -90,6 +101,26 @@ type SettingsPageProps = {
   onDownloadSemanticModels?: () => void;
   onDeleteSemanticModels?: () => void;
   onIndexSemanticLibrary?: () => void;
+  faceIdModelStatus?: FaceIdModelStatus | null;
+  downloadingFaceId?: boolean;
+  faceIdDownloadProgress?: AiDownloadProgress | null;
+  onDownloadFaceIdModel?: () => void;
+  onDeleteFaceIdModel?: () => void;
+  onOpenPeopleDialog?: () => void;
+  hardwareEnabled?: boolean;
+  setHardwareEnabled?: Dispatch<SetStateAction<boolean>>;
+  hardwarePreset?: HardwarePresetId;
+  onSelectHardwarePreset?: (preset: HardwarePresetId) => void;
+  hardwareBindings?: HardwareBindings;
+  onClearHardwareBinding?: (action: HardwareAction) => void;
+  recordingHardwareAction?: HardwareAction | null;
+  onStartHardwareRecord?: (action: HardwareAction | null) => void;
+  connectedGamepads?: string[];
+  midiPorts?: MidiPortInfo[];
+  connectedMidiPort?: string | null;
+  onRefreshMidiPorts?: () => void;
+  onConnectMidiPort?: (portName: string) => void;
+  onDisconnectMidiPort?: () => void;
   updateInfo?: AppUpdateInfo | null;
   checkingUpdate?: boolean;
   updateError?: string | null;
@@ -166,6 +197,26 @@ export function SettingsPage({
   onDownloadSemanticModels,
   onDeleteSemanticModels,
   onIndexSemanticLibrary,
+  faceIdModelStatus = null,
+  downloadingFaceId = false,
+  faceIdDownloadProgress = null,
+  onDownloadFaceIdModel,
+  onDeleteFaceIdModel,
+  onOpenPeopleDialog,
+  hardwareEnabled = true,
+  setHardwareEnabled,
+  hardwarePreset = "micro-handheld",
+  onSelectHardwarePreset,
+  hardwareBindings = {},
+  onClearHardwareBinding,
+  recordingHardwareAction = null,
+  onStartHardwareRecord,
+  connectedGamepads = [],
+  midiPorts = [],
+  connectedMidiPort = null,
+  onRefreshMidiPorts,
+  onConnectMidiPort,
+  onDisconnectMidiPort,
   updateInfo = null,
   checkingUpdate = false,
   updateError = null,
@@ -332,6 +383,52 @@ export function SettingsPage({
               {formatBytes(aiDownloadProgress.downloadedBytes)}
               {aiDownloadProgress.totalBytes ? ` / ${formatBytes(aiDownloadProgress.totalBytes)}` : ""}
             </output>
+          </div>
+        )}
+        {onDownloadFaceIdModel && (
+          <div className="settings-subcard">
+            <div className="settings-section-heading">
+              <div>
+                <h3>人物辨識與 VIP 聚類模型（選配，~13 MB）</h3>
+                <p className="settings-note">
+                  獨立下載 ArcFace MobileFaceNet（Standard 框裁即可運作，Pro 自動升級為 SCRFD 5 點精準對齊）。
+                </p>
+              </div>
+              <div>
+                {!faceIdModelStatus?.installed ? (
+                  <button
+                    type="button"
+                    disabled={downloadingFaceId || Boolean(faceIdDownloadProgress)}
+                    onClick={onDownloadFaceIdModel}
+                  >
+                    {downloadingFaceId ? "下載中…" : "下載人物辨識模型"}
+                  </button>
+                ) : (
+                  <>
+                    {root && onOpenPeopleDialog && (
+                      <button type="button" onClick={onOpenPeopleDialog}>
+                        管理人物與 VIP
+                      </button>
+                    )}
+                    {onDeleteFaceIdModel && (
+                      <button type="button" onClick={onDeleteFaceIdModel}>
+                        移除人物模型
+                      </button>
+                    )}
+                  </>
+                )}
+              </div>
+            </div>
+            {faceIdDownloadProgress && !faceIdDownloadProgress.done && (
+              <div className="ai-download-progress" role="status" aria-live="polite">
+                <span>正在下載 {faceIdDownloadProgress.modelName}…</span>
+                <progress
+                  max={faceIdDownloadProgress.totalBytes || undefined}
+                  value={faceIdDownloadProgress.totalBytes ? faceIdDownloadProgress.downloadedBytes : undefined}
+                />
+                <output>{formatBytes(faceIdDownloadProgress.downloadedBytes)}</output>
+              </div>
+            )}
           </div>
         )}
       </section>
@@ -742,6 +839,125 @@ export function SettingsPage({
           </p>
         )}
       </section>
+      <section id="settings-hardware" tabIndex={-1}>
+        <div className="settings-section-heading">
+          <SettingsHelp title="硬體控制器（手把 / MIDI）">
+            <p className="settings-note">
+              支援藍牙手把（8BitDo Micro、單支 Joy-Con、Xbox／DualSense，透過 Web Gamepad API，雙平台即插即用）與原生 MIDI 控制器（macOS CoreMIDI／Windows WinMM）。點擊下方任一指令即可按下手把鍵或轉動 MIDI 旋鈕直接錄製映射。
+            </p>
+          </SettingsHelp>
+          {setHardwareEnabled && (
+            <label className="toggle">
+              <input
+                type="checkbox"
+                checked={hardwareEnabled}
+                onChange={(event) => setHardwareEnabled(event.target.checked)}
+              />
+              <span />
+              啟用硬體控制器審片
+            </label>
+          )}
+        </div>
+
+        <div className="hardware-status-grid">
+          <div className="hardware-device-box">
+            <strong>手把控制器（Gamepad）</strong>
+            {connectedGamepads.length > 0 ? (
+              <p className="settings-note">已連線：{connectedGamepads.join("、")}</p>
+            ) : (
+              <p className="settings-note">尚未偵測到手把（接上藍牙或 USB 手把後按任意鍵即可喚醒）</p>
+            )}
+          </div>
+          <div className="hardware-device-box">
+            <div className="hardware-midi-header">
+              <strong>MIDI 控制器（CoreMIDI / WinMM）</strong>
+              {onRefreshMidiPorts && (
+                <button type="button" onClick={onRefreshMidiPorts}>
+                  重新掃描 MIDI
+                </button>
+              )}
+            </div>
+            {connectedMidiPort ? (
+              <div className="hardware-midi-connected">
+                <span className="settings-note">已連線：{connectedMidiPort}</span>
+                {onDisconnectMidiPort && (
+                  <button type="button" onClick={onDisconnectMidiPort}>
+                    中斷連線
+                  </button>
+                )}
+              </div>
+            ) : midiPorts.length > 0 ? (
+              <div className="hardware-midi-ports">
+                {midiPorts.map((port) => (
+                  <button
+                    key={port.id}
+                    type="button"
+                    onClick={() => onConnectMidiPort?.(port.name)}
+                  >
+                    連線 {port.name}
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <p className="settings-note">目前未偵測到 MIDI 輸入裝置</p>
+            )}
+          </div>
+        </div>
+
+        {onSelectHardwarePreset && (
+          <div className="hardware-preset-row" role="radiogroup" aria-label="硬體映射預設">
+            {(["micro-handheld", "standard-gamepad", "custom"] as const).map((presetId) => (
+              <button
+                key={presetId}
+                type="button"
+                role="radio"
+                aria-checked={hardwarePreset === presetId}
+                className={hardwarePreset === presetId ? "active" : ""}
+                onClick={() => onSelectHardwarePreset(presetId)}
+              >
+                {HARDWARE_PRESET_LABELS[presetId]}
+              </button>
+            ))}
+          </div>
+        )}
+
+        <div className="shortcut-list hardware-binding-list">
+          {HARDWARE_ACTION_LABELS.map((item) => {
+            const bound = hardwareBindings[item.action];
+            const isRecording = recordingHardwareAction === item.action;
+            return (
+              <div className="shortcut-row" key={item.action}>
+                <span>{item.label}</span>
+                <div className="hardware-binding-controls">
+                  <button
+                    type="button"
+                    className={isRecording ? "shortcut-capture active" : "shortcut-capture"}
+                    aria-pressed={isRecording}
+                    onClick={() => onStartHardwareRecord?.(isRecording ? null : item.action)}
+                  >
+                    {isRecording ? "請按手把鍵或轉 MIDI 旋鈕…" : formatHardwareInputKey(bound)}
+                  </button>
+                  {bound && onClearHardwareBinding && (
+                    <button
+                      type="button"
+                      className="hardware-clear-btn"
+                      aria-label={`清除 ${item.label} 綁定`}
+                      onClick={() => onClearHardwareBinding(item.action)}
+                    >
+                      ×
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+        {Object.keys(HARDWARE_PRESETS).length > 0 && recordingHardwareAction && (
+          <p className="shortcut-status" role="status" aria-live="polite">
+            正在錄製「{HARDWARE_ACTION_LABELS.find((a) => a.action === recordingHardwareAction)?.label}」— 請按下手把按鍵或操作 MIDI 控制器（再次點擊按鈕可取消）。
+          </p>
+        )}
+      </section>
       {onCheckUpdate && (
         <section id="settings-version" tabIndex={-1}>
           <div className="settings-section-heading">
@@ -759,7 +975,7 @@ export function SettingsPage({
               )}
             </div>
           </div>
-          <p className="settings-note">目前版本：v{updateInfo?.currentVersion ?? "0.10.0"}</p>
+          <p className="settings-note">目前版本：v{updateInfo?.currentVersion ?? "0.12.0"}</p>
           {updateInfo && (
             <p className="settings-note" role="status">
               {updateInfo.message}

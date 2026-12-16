@@ -64,7 +64,8 @@ export function computeAiBatchPlan(
         if (!assist) continue;
         const isPoor = assist.blurHint || Boolean(assist.blinkHint) || assist.sharpnessScore < options.minSharpness;
         if (isPoor) continue;
-        const rank = (assist.recommendedBest ? 1000 : 0) + assist.qualityScore * 10 + assist.sharpnessScore * 0.1;
+        const vipBonus = assist.faces?.some((face) => face.isVip && !face.eyesClosed) ? 600 : 0;
+        const rank = (assist.recommendedBest ? 1000 : 0) + vipBonus + assist.qualityScore * 10 + assist.sharpnessScore * 0.1;
         if (rank > bestRank) {
           bestRank = rank;
           bestItem = item;
@@ -87,7 +88,8 @@ export function computeAiBatchPlan(
       if (options.onlyUnreviewed && alreadyReviewed) continue;
       const groupBonus = groupWinnerKeys.has(item.key) ? 2000 : 0;
       const bestBonus = assist.recommendedBest ? 1000 : 0;
-      const score = groupBonus + bestBonus + assist.qualityScore * 10 + assist.sharpnessScore * 0.1;
+      const vipBonus = assist.faces?.some((face) => face.isVip && !face.eyesClosed) ? 600 : 0;
+      const score = groupBonus + bestBonus + vipBonus + assist.qualityScore * 10 + assist.sharpnessScore * 0.1;
       candidates.push({ item, score });
     }
     candidates.sort((a, b) => b.score - a.score || a.item.primary.relativePath.localeCompare(b.item.primary.relativePath));

@@ -17,6 +17,7 @@ type UsePhotoKeyboardOptions = {
   onToggleFilmstrip: () => void;
   onToggleClipping: () => void;
   onToggleFocusPeaking: () => void;
+  onToggleAfOverlay: () => void;
   onCycleFaceFocus: () => void;
   onExpandActiveBurst: () => boolean;
   selection: string[];
@@ -153,6 +154,11 @@ export function usePhotoKeyboard(initialOptions: UsePhotoKeyboardOptions) {
       if (pressed === options.shortcuts["toggle-focus-peaking"] && options.view === "loupe") {
         event.preventDefault();
         options.onToggleFocusPeaking();
+        return;
+      }
+      if (pressed === options.shortcuts["toggle-af-overlay"] && options.view === "loupe") {
+        event.preventDefault();
+        options.onToggleAfOverlay();
         return;
       }
       if (pressed === options.shortcuts["cycle-face-focus"] && options.view === "loupe") {

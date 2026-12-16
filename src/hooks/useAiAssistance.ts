@@ -192,6 +192,20 @@ export function useAiAssistance({
     setAnalyzingAi(false);
   }, []);
 
+  const reloadCachedAssistance = useCallback(async () => {
+    if (!root) return;
+    const generation = libraryGenerationRef.current;
+    try {
+      const items = await tauriApi.cachedAssistance(root, aiTier);
+      if (libraryGenerationRef.current !== generation || !Array.isArray(items)) return;
+      if (items.length > 0) {
+        setAssistance(indexAssistance(items));
+      }
+    } catch {
+      // Ignore reload failure outside Tauri.
+    }
+  }, [aiTier, libraryGenerationRef, root]);
+
   return {
     assistanceByPath,
     aiModelStatus,
@@ -204,5 +218,6 @@ export function useAiAssistance({
     deleteAiModels,
     runAssistance,
     clearAssistance,
+    reloadCachedAssistance,
   };
 }

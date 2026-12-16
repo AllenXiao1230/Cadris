@@ -25,12 +25,28 @@ export type ShortcutAction =
   | "toggle-filmstrip"
   | "toggle-clipping"
   | "toggle-focus-peaking"
+  | "toggle-af-overlay"
   | "cycle-face-focus"
   | "grid"
   | "compare-toggle"
   | "zoom-out"
   | "zoom-in";
 export type ShortcutMap = Record<ShortcutAction, string>;
+
+export type AfFocusPoint = {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  active: boolean;
+};
+
+export type PhotoIptc = {
+  creator?: string;
+  copyright?: string;
+  city?: string;
+  country?: string;
+};
 
 export type Photo = {
   path: string;
@@ -51,10 +67,16 @@ export type Photo = {
   shooting?: string;
   orientation?: string;
   colorSpace?: string;
+  afPoints?: AfFocusPoint[];
+  focusMode?: string;
+  shutterCount?: number;
+  filmSimulation?: string;
   decision: Decision;
   rating: number;
   colorLabel?: ColorLabel;
   note?: string;
+  keywords?: string[];
+  iptc?: PhotoIptc;
   ratio?: number;
 };
 
@@ -74,6 +96,8 @@ export type AdvancedFilter = {
   colorLabel: "all" | ColorLabel;
   preview: "all" | "ready" | "failed";
   assistance: "all" | "best" | "blur" | "blink" | "exposure" | "similar";
+  keyword?: string;
+  personId?: number | null;
 };
 
 export type BatchDecisionSaveResult = { nativeSynced: number; pendingNativeSync: number };
@@ -124,6 +148,9 @@ export type FaceFocusMetric = {
   /** Normalized position of the sharper eye (Pro SCRFD landmarks only). */
   eyeX?: number;
   eyeY?: number;
+  personId?: number;
+  personName?: string;
+  isVip?: boolean;
 };
 
 export type AssistanceResult = {
@@ -298,4 +325,83 @@ export type SemanticSearchMatch = {
 export type VisualSimilarityCluster = {
   id: string;
   paths: string[];
+};
+
+export type FaceIdModelStatus = {
+  modelsDir: string;
+  installed: boolean;
+  totalSizeBytes: number;
+  model: AiModelInfo;
+};
+
+export type PersonClusterSummary = {
+  id: number;
+  name: string;
+  isVip: boolean;
+  faceCount: number;
+  photoCount: number;
+  coverPath?: string | null;
+  coverFaceBox?: [number, number, number, number] | null;
+  photoPaths: string[];
+};
+
+export type FaceClusterResult = {
+  people: PersonClusterSummary[];
+  totalFaces: number;
+  newlyClustered: number;
+};
+
+export type SemanticTagSuggestion = {
+  relativePath: string;
+  tags: string[];
+};
+
+export type IptcTemplate = {
+  id: string;
+  name: string;
+  creator?: string;
+  copyright?: string;
+  city?: string;
+  country?: string;
+  keywords: string[];
+};
+
+export type HardwarePresetId = "micro-handheld" | "standard-gamepad" | "custom";
+
+export type HardwareAction =
+  | "keep"
+  | "reject"
+  | "unreviewed"
+  | "rating-0"
+  | "rating-1"
+  | "rating-2"
+  | "rating-3"
+  | "rating-4"
+  | "rating-5"
+  | "color-red"
+  | "color-yellow"
+  | "color-blue"
+  | "color-purple"
+  | "previous"
+  | "next"
+  | "toggle-view"
+  | "cycle-face-focus"
+  | "toggle-af-overlay"
+  | "compare-toggle"
+  | "undo";
+
+export type HardwareBindings = Partial<Record<HardwareAction, string>>;
+
+export type MidiPortInfo = {
+  id: string;
+  name: string;
+};
+
+export type MidiInputEvent = {
+  portName: string;
+  kind: string;
+  channel: number;
+  control: number;
+  value: number;
+  key: string;
 };

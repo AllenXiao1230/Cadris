@@ -1,4 +1,4 @@
-use crate::models::{FaceFocusMetric, IndexedPhoto, Photo};
+use crate::models::{AfFocusPoint, FaceFocusMetric, IndexedPhoto, Photo, PhotoIptc};
 use rusqlite::{params, Connection};
 use std::{
     collections::{HashMap, HashSet},
@@ -11,8 +11,52 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-const MANIFEST_SCHEMA_VERSION: u32 = 13;
+const MANIFEST_SCHEMA_VERSION: u32 = 14;
+pub const MAX_FACE_EMBEDDINGS: usize = 200_000;
 static BATCH_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Clone, Debug)]
+pub struct DecisionMetadata {
+    pub color_label: String,
+    pub note: String,
+    pub keywords: Vec<String>,
+    pub iptc: PhotoIptc,
+}
+
+impl Default for DecisionMetadata {
+    fn default() -> Self {
+        Self {
+            color_label: "none".into(),
+            note: String::new(),
+            keywords: Vec::new(),
+            iptc: PhotoIptc::default(),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct CachedFaceEmbedding {
+    pub relative_path: String,
+    pub face_index: usize,
+    pub size: u64,
+    pub modified_at: u64,
+    pub model_signature: String,
+    pub x1: f32,
+    pub y1: f32,
+    pub x2: f32,
+    pub y2: f32,
+    pub embedding: Vec<f32>,
+    pub person_id: Option<i64>,
+}
+
+#[derive(Clone, Debug)]
+pub struct StoredPersonCluster {
+    pub id: i64,
+    pub name: String,
+    pub is_vip: bool,
+    pub cover_path: Option<String>,
+    pub cover_face_index: usize,
+}
 
 #[derive(Clone, Debug)]
 pub struct CachedSemanticEmbedding {
@@ -211,6 +255,31 @@ pub fn open_manifest(root: &Path) -> Result<Connection, String> {
                     embedding BLOB NOT NULL,
                     updated_at INTEGER NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS person_clusters (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL,
+                    is_vip INTEGER NOT NULL DEFAULT 0,
+                    cover_path TEXT,
+                    cover_face_index INTEGER NOT NULL DEFAULT 0,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS face_embeddings (
+                    relative_path TEXT NOT NULL,
+                    face_index INTEGER NOT NULL,
+                    size INTEGER NOT NULL,
+                    modified_at INTEGER NOT NULL,
+                    model_signature TEXT NOT NULL,
+                    x1 REAL NOT NULL,
+                    y1 REAL NOT NULL,
+                    x2 REAL NOT NULL,
+                    y2 REAL NOT NULL,
+                    embedding BLOB NOT NULL,
+                    person_id INTEGER REFERENCES person_clusters(id) ON DELETE SET NULL,
+                    updated_at INTEGER NOT NULL,
+                    PRIMARY KEY(relative_path, face_index)
+                );
+                CREATE INDEX IF NOT EXISTS face_embeddings_person ON face_embeddings(person_id);
                 CREATE TABLE IF NOT EXISTS library_photos (
                     relative_path TEXT PRIMARY KEY NOT NULL,
                     name TEXT NOT NULL,
@@ -229,6 +298,10 @@ pub fn open_manifest(root: &Path) -> Result<Connection, String> {
                     shooting TEXT,
                     orientation TEXT,
                     color_space TEXT,
+                    af_points_json TEXT,
+                    focus_mode TEXT,
+                    shutter_count INTEGER,
+                    film_simulation TEXT,
                     fingerprint TEXT,
                     indexed_at INTEGER NOT NULL
                 );
@@ -346,6 +419,28 @@ pub fn open_manifest(root: &Path) -> Result<Connection, String> {
         if current_version < 12 {
             add_manifest_column(&connection, "color_space", "TEXT")?;
         }
+        if current_version < 14 {
+            for (column, definition) in [
+                ("af_points_json", "TEXT"),
+                ("focus_mode", "TEXT"),
+                ("shutter_count", "INTEGER"),
+                ("film_simulation", "TEXT"),
+            ] {
+                add_manifest_column(&connection, column, definition)?;
+            }
+            add_table_column(
+                &connection,
+                "decisions",
+                "keywords_json",
+                "TEXT NOT NULL DEFAULT '[]'",
+            )?;
+            add_table_column(
+                &connection,
+                "decisions",
+                "iptc_json",
+                "TEXT NOT NULL DEFAULT '{}'",
+            )?;
+        }
         connection
             .execute_batch(&format!("PRAGMA user_version = {MANIFEST_SCHEMA_VERSION};"))
             .map_err(|error| format!("無法升級 Cadris 圖庫資料：{error}"))?;
@@ -424,24 +519,34 @@ pub fn read_decisions(connection: &Connection) -> Result<HashMap<String, (String
 
 pub fn read_decision_extras(
     connection: &Connection,
-) -> Result<HashMap<String, (String, String)>, String> {
+) -> Result<HashMap<String, DecisionMetadata>, String> {
     let mut statement = connection
-        .prepare_cached("SELECT relative_path, color_label, note FROM decisions")
+        .prepare_cached(
+            "SELECT relative_path, color_label, note, keywords_json, iptc_json FROM decisions",
+        )
         .map_err(|error| error.to_string())?;
     let rows = statement
         .query_map([], |row| {
+            let keywords_raw = row.get::<_, Option<String>>(3)?.unwrap_or_default();
+            let iptc_raw = row.get::<_, Option<String>>(4)?.unwrap_or_default();
             Ok((
                 row.get::<_, String>(0)?,
-                row.get::<_, Option<String>>(1)?
-                    .unwrap_or_else(|| "none".into()),
-                row.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                DecisionMetadata {
+                    color_label: row
+                        .get::<_, Option<String>>(1)?
+                        .unwrap_or_else(|| "none".into()),
+                    note: row.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                    keywords: serde_json::from_str::<Vec<String>>(&keywords_raw)
+                        .unwrap_or_default(),
+                    iptc: serde_json::from_str::<PhotoIptc>(&iptc_raw).unwrap_or_default(),
+                },
             ))
         })
         .map_err(|error| error.to_string())?;
     let mut extras = HashMap::new();
     for row in rows {
-        let (path, color_label, note) = row.map_err(|error| error.to_string())?;
-        extras.insert(path, (color_label, note));
+        let (path, meta) = row.map_err(|error| error.to_string())?;
+        extras.insert(path, meta);
     }
     Ok(extras)
 }
@@ -452,12 +557,22 @@ pub fn read_indexed_photos(
     let mut statement = connection
         .prepare_cached(
             "SELECT relative_path, name, extension, size, modified_at, camera, lens, captured_at,
-                    exposure, aperture, iso, focal_length, exposure_compensation, dimensions, shooting, orientation, color_space, fingerprint
+                    exposure, aperture, iso, focal_length, exposure_compensation, dimensions, shooting,
+                    orientation, color_space, af_points_json, focus_mode, shutter_count, film_simulation, fingerprint
              FROM library_photos",
         )
         .map_err(|error| format!("無法讀取既有圖庫索引：{error}"))?;
     let rows = statement
         .query_map([], |row| {
+            let af_raw = row.get::<_, Option<String>>(17)?.unwrap_or_default();
+            let af_points = if af_raw.is_empty() {
+                Vec::new()
+            } else {
+                serde_json::from_str::<Vec<AfFocusPoint>>(&af_raw).unwrap_or_default()
+            };
+            let shutter_count = row
+                .get::<_, Option<i64>>(19)?
+                .and_then(|value| u32::try_from(value).ok());
             Ok((
                 row.get::<_, String>(0)?,
                 IndexedPhoto {
@@ -477,7 +592,11 @@ pub fn read_indexed_photos(
                     shooting: row.get(14)?,
                     orientation: row.get(15)?,
                     color_space: row.get(16)?,
-                    fingerprint: row.get(17)?,
+                    af_points,
+                    focus_mode: row.get(18)?,
+                    shutter_count,
+                    film_simulation: row.get(20)?,
+                    fingerprint: row.get(21)?,
                 },
             ))
         })
@@ -503,6 +622,10 @@ fn photo_matches_index(photo: &Photo, indexed: &IndexedPhoto, fingerprint: &str)
         && photo.shooting == indexed.shooting
         && photo.orientation == indexed.orientation
         && photo.color_space == indexed.color_space
+        && photo.af_points == indexed.af_points
+        && photo.focus_mode == indexed.focus_mode
+        && photo.shutter_count == indexed.shutter_count
+        && photo.film_simulation == indexed.film_simulation
         && indexed.fingerprint.as_deref() == Some(fingerprint)
 }
 
@@ -530,16 +653,19 @@ pub fn index_photos(
             .prepare_cached(
                 "INSERT INTO library_photos(
                     relative_path, name, extension, size, modified_at, camera, lens, captured_at, exposure, aperture, iso,
-                    focal_length, exposure_compensation, dimensions, shooting, orientation, color_space, fingerprint, indexed_at
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, unixepoch())
+                    focal_length, exposure_compensation, dimensions, shooting, orientation, color_space,
+                    af_points_json, focus_mode, shutter_count, film_simulation, fingerprint, indexed_at
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, unixepoch())
                 ON CONFLICT(relative_path) DO UPDATE SET
                     name = excluded.name, extension = excluded.extension, size = excluded.size,
                     modified_at = excluded.modified_at, camera = excluded.camera, lens = excluded.lens,
                     captured_at = excluded.captured_at, exposure = excluded.exposure, aperture = excluded.aperture, iso = excluded.iso,
                     focal_length = excluded.focal_length, exposure_compensation = excluded.exposure_compensation,
                     dimensions = excluded.dimensions, shooting = excluded.shooting,
-                    orientation = excluded.orientation, color_space = excluded.color_space, fingerprint = excluded.fingerprint,
-                    indexed_at = excluded.indexed_at",
+                    orientation = excluded.orientation, color_space = excluded.color_space,
+                    af_points_json = excluded.af_points_json, focus_mode = excluded.focus_mode,
+                    shutter_count = excluded.shutter_count, film_simulation = excluded.film_simulation,
+                    fingerprint = excluded.fingerprint, indexed_at = excluded.indexed_at",
             )
             .map_err(|error| format!("無法準備圖庫索引寫入：{error}"))?;
         let mut insert_search = transaction
@@ -561,6 +687,9 @@ pub fn index_photos(
         let mut delete_semantic_cache = transaction
             .prepare_cached("DELETE FROM ai_semantic_embeddings WHERE relative_path = ?1")
             .map_err(|error| format!("無法準備語意索引清理：{error}"))?;
+        let mut delete_face_cache = transaction
+            .prepare_cached("DELETE FROM face_embeddings WHERE relative_path = ?1")
+            .map_err(|error| format!("無法準備人臉索引清理：{error}"))?;
         for removed_path in existing
             .keys()
             .filter(|relative_path| !current_paths.contains(relative_path.as_str()))
@@ -580,6 +709,9 @@ pub fn index_photos(
             delete_semantic_cache
                 .execute([removed_path])
                 .map_err(|error| format!("無法移除過期語意索引：{error}"))?;
+            delete_face_cache
+                .execute([removed_path])
+                .map_err(|error| format!("無法移除過期人臉索引：{error}"))?;
         }
         for photo in photos {
             let fingerprint = fingerprints
@@ -591,6 +723,11 @@ pub fn index_photos(
             {
                 continue;
             }
+            let af_points_json = if photo.af_points.is_empty() {
+                None
+            } else {
+                serde_json::to_string(&photo.af_points).ok()
+            };
             upsert_photo
                 .execute(params![
                     &photo.relative_path,
@@ -610,6 +747,10 @@ pub fn index_photos(
                     &photo.shooting,
                     &photo.orientation,
                     &photo.color_space,
+                    af_points_json,
+                    &photo.focus_mode,
+                    photo.shutter_count.map(i64::from),
+                    &photo.film_simulation,
                     fingerprint,
                 ])
                 .map_err(|error| format!("無法寫入圖庫索引：{error}"))?;
@@ -1065,6 +1206,199 @@ pub fn count_legacy_semantic_embeddings(
         )
         .map(|count| count.max(0) as usize)
         .map_err(|error| format!("無法查詢舊版語意索引數量：{error}"))
+}
+
+pub fn upsert_face_embeddings(
+    connection: &mut Connection,
+    entries: &[CachedFaceEmbedding],
+) -> Result<(), String> {
+    if entries.is_empty() {
+        return Ok(());
+    }
+    let transaction = connection
+        .transaction()
+        .map_err(|error| format!("無法開始寫入人臉向量：{error}"))?;
+    {
+        let mut delete_path = transaction
+            .prepare_cached("DELETE FROM face_embeddings WHERE relative_path = ?1")
+            .map_err(|error| format!("無法準備清理舊人臉向量：{error}"))?;
+        let mut insert_stmt = transaction
+            .prepare_cached(
+                "INSERT INTO face_embeddings(
+                    relative_path, face_index, size, modified_at, model_signature,
+                    x1, y1, x2, y2, embedding, person_id, updated_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, unixepoch())",
+            )
+            .map_err(|error| format!("無法準備寫入人臉向量：{error}"))?;
+        let mut seen_paths = HashSet::new();
+        for entry in entries {
+            if seen_paths.insert(entry.relative_path.as_str()) {
+                delete_path
+                    .execute([&entry.relative_path])
+                    .map_err(|error| format!("無法清理舊人臉向量：{error}"))?;
+            }
+        }
+        for entry in entries {
+            let mut blob = Vec::with_capacity(entry.embedding.len() * 2);
+            for &value in &entry.embedding {
+                blob.extend_from_slice(&half::f16::from_f32(value).to_le_bytes());
+            }
+            insert_stmt
+                .execute(params![
+                    &entry.relative_path,
+                    entry.face_index as i64,
+                    entry.size as i64,
+                    entry.modified_at as i64,
+                    &entry.model_signature,
+                    f64::from(entry.x1),
+                    f64::from(entry.y1),
+                    f64::from(entry.x2),
+                    f64::from(entry.y2),
+                    blob,
+                    entry.person_id,
+                ])
+                .map_err(|error| format!("無法儲存人臉向量：{error}"))?;
+        }
+    }
+    transaction
+        .commit()
+        .map_err(|error| format!("無法完成寫入人臉向量：{error}"))
+}
+
+pub fn load_face_embeddings(
+    connection: &Connection,
+    signature: &str,
+    dimensions: usize,
+) -> Result<Vec<CachedFaceEmbedding>, String> {
+    let db_error = |error| format!("無法載入人臉向量：{error}");
+    let f16_bytes = (dimensions * 2) as i64;
+    let f32_bytes = (dimensions * 4) as i64;
+    let mut statement = connection
+        .prepare_cached(
+            "SELECT relative_path, face_index, size, modified_at, model_signature,
+                    x1, y1, x2, y2, embedding, person_id
+             FROM face_embeddings
+             WHERE model_signature = ?1 AND (length(embedding) = ?2 OR length(embedding) = ?3)
+             ORDER BY relative_path ASC, face_index ASC
+             LIMIT ?4",
+        )
+        .map_err(db_error)?;
+    let mut rows = statement
+        .query(params![
+            signature,
+            f16_bytes,
+            f32_bytes,
+            MAX_FACE_EMBEDDINGS as i64
+        ])
+        .map_err(db_error)?;
+    let mut entries = Vec::new();
+    let mut vec_buf = Vec::with_capacity(dimensions);
+    while let Some(row) = rows.next().map_err(db_error)? {
+        let rusqlite::types::ValueRef::Blob(blob) = row.get_ref(9).map_err(db_error)? else {
+            continue;
+        };
+        if !decode_embedding_blob(blob, dimensions, &mut vec_buf) {
+            continue;
+        }
+        entries.push(CachedFaceEmbedding {
+            relative_path: row.get(0).map_err(db_error)?,
+            face_index: row.get::<_, i64>(1).map_err(db_error)?.max(0) as usize,
+            size: row.get::<_, i64>(2).map_err(db_error)?.max(0) as u64,
+            modified_at: row.get::<_, i64>(3).map_err(db_error)?.max(0) as u64,
+            model_signature: row.get(4).map_err(db_error)?,
+            x1: row.get::<_, f64>(5).map_err(db_error)? as f32,
+            y1: row.get::<_, f64>(6).map_err(db_error)? as f32,
+            x2: row.get::<_, f64>(7).map_err(db_error)? as f32,
+            y2: row.get::<_, f64>(8).map_err(db_error)? as f32,
+            embedding: vec_buf.clone(),
+            person_id: row.get(10).map_err(db_error)?,
+        });
+    }
+    Ok(entries)
+}
+
+pub fn read_person_clusters(connection: &Connection) -> Result<Vec<StoredPersonCluster>, String> {
+    let mut statement = connection
+        .prepare_cached(
+            "SELECT id, name, is_vip, cover_path, cover_face_index
+             FROM person_clusters
+             ORDER BY is_vip DESC, id ASC",
+        )
+        .map_err(|error| format!("無法讀取人物群組：{error}"))?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok(StoredPersonCluster {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                is_vip: row.get::<_, i64>(2)? != 0,
+                cover_path: row.get(3)?,
+                cover_face_index: row.get::<_, i64>(4)?.max(0) as usize,
+            })
+        })
+        .map_err(|error| format!("無法讀取人物群組：{error}"))?;
+    rows.map(|row| row.map_err(|error| format!("無法讀取人物群組：{error}")))
+        .collect()
+}
+
+pub type FacePersonMap = HashMap<(String, usize), (i64, String, bool)>;
+
+pub fn read_face_person_map(connection: &Connection) -> Result<FacePersonMap, String> {
+    let mut statement = connection
+        .prepare_cached(
+            "SELECT f.relative_path, f.face_index, p.id, p.name, p.is_vip
+             FROM face_embeddings f
+             INNER JOIN person_clusters p ON p.id = f.person_id",
+        )
+        .map_err(|error| format!("無法讀取人臉人物對應：{error}"))?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok((
+                (
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?.max(0) as usize,
+                ),
+                (
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, i64>(4)? != 0,
+                ),
+            ))
+        })
+        .map_err(|error| format!("無法讀取人臉人物對應：{error}"))?;
+    let mut map = HashMap::new();
+    for row in rows {
+        let (key, value) = row.map_err(|error| format!("無法讀取人臉人物對應：{error}"))?;
+        map.insert(key, value);
+    }
+    Ok(map)
+}
+
+pub fn read_photo_named_people(
+    connection: &Connection,
+) -> Result<HashMap<String, Vec<String>>, String> {
+    let mut statement = connection
+        .prepare_cached(
+            "SELECT DISTINCT f.relative_path, p.name
+             FROM face_embeddings f
+             INNER JOIN person_clusters p ON p.id = f.person_id
+             WHERE TRIM(p.name) != '' AND p.name NOT GLOB '人物 [0-9]*'
+             ORDER BY p.is_vip DESC, p.name ASC",
+        )
+        .map_err(|error| format!("無法讀取照片人物名稱：{error}"))?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .map_err(|error| format!("無法讀取照片人物名稱：{error}"))?;
+    let mut map: HashMap<String, Vec<String>> = HashMap::new();
+    for row in rows {
+        let (path, name) = row.map_err(|error| format!("無法讀取照片人物名稱：{error}"))?;
+        let list = map.entry(path).or_default();
+        if !list.contains(&name) {
+            list.push(name);
+        }
+    }
+    Ok(map)
 }
 
 pub fn configured_cache_limit_mb(connection: &Connection) -> u64 {

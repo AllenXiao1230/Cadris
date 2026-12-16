@@ -2,9 +2,14 @@ use crate::{
     core::{
         ai::{AiState, AiTier, FaceBox, LoadedOnnxModels},
         db::{
-            read_ai_assistance_cache, read_indexed_photos, semantic_file_versions,
-            upsert_ai_assistance_cache, upsert_semantic_embeddings, CachedAssistanceFrame,
+            load_face_embeddings, read_ai_assistance_cache, read_indexed_photos,
+            semantic_file_versions, upsert_ai_assistance_cache, upsert_face_embeddings,
+            upsert_semantic_embeddings, CachedAssistanceFrame, CachedFaceEmbedding,
             CachedSemanticEmbedding, DbState,
+        },
+        faces::{
+            align_face_112, embed_face_112, enrich_assistance_with_people, FaceIdState,
+            FACE_EMBEDDING_DIM, FACE_ID_MODEL_SIGNATURE,
         },
         paths::{library_photo_path, modified_at, unique_library_paths, worker_count},
         semantic::{
@@ -344,9 +349,9 @@ fn evaluate_faces(
     height: usize,
     faces: &[FaceBox],
     models: Option<&LoadedOnnxModels>,
-) -> (Vec<FaceFocusMetric>, Option<f32>, bool) {
+) -> (Vec<FaceFocusMetric>, Option<f32>, bool, Vec<FaceBox>) {
     if faces.is_empty() {
-        return (Vec::new(), None, false);
+        return (Vec::new(), None, false, Vec::new());
     }
     let mut ordered = faces.to_vec();
     ordered.sort_by(|a, b| {
@@ -359,7 +364,7 @@ fn evaluate_faces(
     let mut primary_sharpness = None;
     let mut any_blink = false;
 
-    for (index, face) in ordered.into_iter().enumerate() {
+    for (index, &face) in ordered.iter().enumerate() {
         let (sharpness, focus_eye) = single_face_sharpness_score(luma, width, height, face);
         if index == 0 {
             primary_sharpness = sharpness;
@@ -379,9 +384,12 @@ fn evaluate_faces(
             eye_open_prob,
             eye_x: focus_eye.map(|point| point.0),
             eye_y: focus_eye.map(|point| point.1),
+            person_id: None,
+            person_name: None,
+            is_vip: false,
         });
     }
-    (metrics, primary_sharpness, any_blink)
+    (metrics, primary_sharpness, any_blink, ordered)
 }
 
 fn evaluate_exposure_and_color(rgb: &image::RgbImage, luma: &[f32]) -> (f32, Option<String>, f32) {
@@ -526,8 +534,10 @@ struct PreparedWorkItem {
     mtime: u64,
     assistance: Option<PreparedAssistanceFrame>,
     semantic_tensor: Option<Vec<f32>>,
+    face_embeddings: Vec<CachedFaceEmbedding>,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn prepare_work_item(
     root: &Path,
     relative_path: String,
@@ -536,6 +546,7 @@ fn prepare_work_item(
     need_assistance: bool,
     need_semantic: bool,
     models: Option<&LoadedOnnxModels>,
+    face_id_session: Option<&std::sync::Mutex<ort::session::Session>>,
 ) -> PreparedWorkItem {
     let decoded_rgb = library_photo_path(root, &relative_path)
         .ok()
@@ -549,6 +560,7 @@ fn prepare_work_item(
             mtime,
             assistance: None,
             semantic_tensor: None,
+            face_embeddings: Vec::new(),
         };
     };
 
@@ -558,6 +570,7 @@ fn prepare_work_item(
         None
     };
 
+    let mut face_embeddings = Vec::new();
     let assistance = if need_assistance {
         let (width, height) = rgb.dimensions();
         let luma = rgb_to_luma(&rgb);
@@ -571,7 +584,7 @@ fn prepare_work_item(
         let detected_faces = models
             .map(|loaded| loaded.detect_faces(&rgb))
             .unwrap_or_default();
-        let (faces, face_sharpness, blink_hint) = evaluate_faces(
+        let (faces, face_sharpness, blink_hint, ordered_boxes) = evaluate_faces(
             &rgb,
             &luma,
             width as usize,
@@ -579,6 +592,26 @@ fn prepare_work_item(
             &detected_faces,
             models,
         );
+        if let Some(face_session) = face_id_session {
+            for (face_index, face_box) in ordered_boxes.iter().enumerate() {
+                let chip = align_face_112(&rgb, face_box);
+                if let Some(embedding) = embed_face_112(face_session, &chip) {
+                    face_embeddings.push(CachedFaceEmbedding {
+                        relative_path: relative_path.clone(),
+                        face_index,
+                        size,
+                        modified_at: mtime,
+                        model_signature: FACE_ID_MODEL_SIGNATURE.into(),
+                        x1: face_box.x1,
+                        y1: face_box.y1,
+                        x2: face_box.x2,
+                        y2: face_box.y2,
+                        embedding,
+                        person_id: None,
+                    });
+                }
+            }
+        }
         let aesthetic_input = models.and_then(|loaded| loaded.prepare_aesthetic_input(&rgb));
 
         Some(PreparedAssistanceFrame {
@@ -605,6 +638,7 @@ fn prepare_work_item(
         mtime,
         assistance,
         semantic_tensor,
+        face_embeddings,
     }
 }
 
@@ -955,7 +989,135 @@ pub fn load_cached_library_assistance(
         return Ok(Vec::new());
     }
     frames.sort_by(|left, right| left.relative_path.cmp(&right.relative_path));
-    Ok(finalize_assistance_results(frames))
+    let mut results = finalize_assistance_results(frames);
+    let _ = db.with_manifest(root_path, |connection, _| {
+        enrich_assistance_with_people(connection, &mut results)
+    });
+    Ok(results)
+}
+
+/// Extracts missing face embeddings for photos already in `ai_assistance_cache` that have faces,
+/// allowing users who download the Face ID model after AI analysis to cluster immediately.
+pub fn ensure_face_embeddings_for_library(
+    root_path: &Path,
+    db: &DbState,
+    ai_state: Option<&AiState>,
+    tier: AiTier,
+    face_id_state: &FaceIdState,
+) -> Result<usize, String> {
+    let Some(face_session) = face_id_state.loaded_session()? else {
+        return Err("尚未安裝人物辨識模型，請先至設定頁下載".into());
+    };
+    let (cached_map, existing_embeddings) = db.with_manifest(root_path, |connection, _| {
+        Ok((
+            read_ai_assistance_cache(connection)?,
+            load_face_embeddings(connection, FACE_ID_MODEL_SIGNATURE, FACE_EMBEDDING_DIM)?,
+        ))
+    })?;
+    let mut existing_by_path: HashMap<String, (u64, u64)> = HashMap::new();
+    for entry in existing_embeddings {
+        existing_by_path.insert(entry.relative_path, (entry.size, entry.modified_at));
+    }
+
+    let targets: Vec<CachedAssistanceFrame> = cached_map
+        .into_values()
+        .filter(|frame| {
+            !frame.faces.is_empty()
+                && existing_by_path.get(&frame.relative_path)
+                    != Some(&(frame.size, frame.modified_at))
+        })
+        .collect();
+    if targets.is_empty() {
+        return Ok(0);
+    }
+
+    let loaded_ai = ai_state.and_then(|state| state.load_models(tier));
+    let newly_embedded: Vec<CachedFaceEmbedding> = AI_POOL.install(|| {
+        targets
+            .into_par_iter()
+            .flat_map(|frame| {
+                let Some(original) = library_photo_path(root_path, &frame.relative_path).ok()
+                else {
+                    return Vec::new();
+                };
+                let source = preferred_analysis_source(root_path, &frame.relative_path, &original);
+                let Some(rgb) = decode_rgb_for_analysis(&source) else {
+                    return Vec::new();
+                };
+                // Prefer fresh SCRFD 5-point landmarks when Pro face detector is available;
+                // otherwise reuse the cached face boxes from ai_assistance_cache.
+                let boxes: Vec<FaceBox> = if let Some(ai_models) = loaded_ai.as_deref() {
+                    let mut detected = ai_models.detect_faces(&rgb);
+                    detected.sort_by(|a, b| {
+                        let wa = (a.x2 - a.x1) * (a.y2 - a.y1) * a.score;
+                        let wb = (b.x2 - b.x1) * (b.y2 - b.y1) * b.score;
+                        wb.total_cmp(&wa)
+                    });
+                    if detected.is_empty() {
+                        frame
+                            .faces
+                            .iter()
+                            .map(|f| FaceBox {
+                                x1: f.x1,
+                                y1: f.y1,
+                                x2: f.x2,
+                                y2: f.y2,
+                                score: 1.0,
+                                left_eye: None,
+                                right_eye: None,
+                                landmarks: None,
+                            })
+                            .collect()
+                    } else {
+                        detected
+                    }
+                } else {
+                    frame
+                        .faces
+                        .iter()
+                        .map(|f| FaceBox {
+                            x1: f.x1,
+                            y1: f.y1,
+                            x2: f.x2,
+                            y2: f.y2,
+                            score: 1.0,
+                            left_eye: None,
+                            right_eye: None,
+                            landmarks: None,
+                        })
+                        .collect()
+                };
+
+                let mut out = Vec::new();
+                for (face_index, face_box) in boxes.iter().enumerate() {
+                    let chip = align_face_112(&rgb, face_box);
+                    if let Some(embedding) = embed_face_112(&face_session, &chip) {
+                        out.push(CachedFaceEmbedding {
+                            relative_path: frame.relative_path.clone(),
+                            face_index,
+                            size: frame.size,
+                            modified_at: frame.modified_at,
+                            model_signature: FACE_ID_MODEL_SIGNATURE.into(),
+                            x1: face_box.x1,
+                            y1: face_box.y1,
+                            x2: face_box.x2,
+                            y2: face_box.y2,
+                            embedding,
+                            person_id: None,
+                        });
+                    }
+                }
+                out
+            })
+            .collect()
+    });
+    let count = newly_embedded.len();
+    if !newly_embedded.is_empty() {
+        db.with_manifest(root_path, |connection, _| {
+            upsert_face_embeddings(connection, &newly_embedded)
+        })?;
+    }
+    Ok(count)
 }
 
 #[cfg(test)]
@@ -974,6 +1136,7 @@ pub fn analyze_library_assistance(
         tier,
         None,
         false,
+        None,
         db,
         app,
     )
@@ -987,6 +1150,7 @@ pub fn analyze_library_assistance_with_semantic(
     tier: AiTier,
     semantic_state: Option<&SemanticState>,
     include_semantic: bool,
+    face_id_state: Option<&FaceIdState>,
     db: Option<&DbState>,
     app: Option<&tauri::AppHandle>,
 ) -> Result<Vec<AssistanceResult>, String> {
@@ -999,6 +1163,7 @@ pub fn analyze_library_assistance_with_semantic(
     } else {
         None
     };
+    let face_id_session = face_id_state.and_then(|state| state.loaded_session().ok().flatten());
     let engine_id = loaded_models
         .as_ref()
         .map(|models| models.engine_id.clone())
@@ -1108,6 +1273,7 @@ pub fn analyze_library_assistance_with_semantic(
         let (tx, rx) = mpsc::sync_channel::<PreparedWorkItem>(AI_BATCH_SIZE * 2);
         let root_owned = root_path.to_path_buf();
         let producer_models = loaded_models.clone();
+        let producer_face_session = face_id_session.clone();
 
         let producer = std::thread::spawn(move || {
             AI_POOL.install(|| {
@@ -1122,6 +1288,7 @@ pub fn analyze_library_assistance_with_semantic(
                             need_assistance,
                             need_semantic,
                             producer_models.as_deref(),
+                            producer_face_session.as_deref(),
                         );
                         let _ = sender.send(item);
                     },
@@ -1133,12 +1300,14 @@ pub fn analyze_library_assistance_with_semantic(
         let mut batch_buffer: Vec<PreparedWorkItem> = Vec::with_capacity(AI_BATCH_SIZE);
         let mut pending_db_assistance: Vec<CachedAssistanceFrame> = Vec::with_capacity(24);
         let mut pending_db_semantic: Vec<CachedSemanticEmbedding> = Vec::with_capacity(24);
+        let mut pending_db_faces: Vec<CachedFaceEmbedding> = Vec::with_capacity(32);
         let mut last_emit = Instant::now();
 
         let flush_batch = |batch: &mut Vec<PreparedWorkItem>,
                            new_frames: &mut Vec<AnalyzedFrame>,
                            pending_db_assistance: &mut Vec<CachedAssistanceFrame>,
                            pending_db_semantic: &mut Vec<CachedSemanticEmbedding>,
+                           pending_db_faces: &mut Vec<CachedFaceEmbedding>,
                            newly_computed_semantics: &mut usize,
                            semantic_valid_count: &mut usize| {
             if batch.is_empty() {
@@ -1153,6 +1322,9 @@ pub fn analyze_library_assistance_with_semantic(
             let mut semantic_tensors: Vec<Vec<f32>> = Vec::new();
 
             for item in items {
+                if !item.face_embeddings.is_empty() {
+                    pending_db_faces.extend(item.face_embeddings);
+                }
                 if let Some(mut assist) = item.assistance {
                     aesthetic_inputs.push(assist.aesthetic_input.take());
                     assist_frames.push(assist);
@@ -1226,6 +1398,7 @@ pub fn analyze_library_assistance_with_semantic(
                     &mut new_frames,
                     &mut pending_db_assistance,
                     &mut pending_db_semantic,
+                    &mut pending_db_faces,
                     &mut newly_computed_semantics,
                     &mut semantic_valid_count,
                 );
@@ -1242,6 +1415,12 @@ pub fn analyze_library_assistance_with_semantic(
                     let entries = std::mem::take(&mut pending_db_semantic);
                     let _ = db_state.with_manifest(root_path, |connection, _| {
                         upsert_semantic_embeddings(connection, &entries)
+                    });
+                }
+                if pending_db_faces.len() >= 32 {
+                    let entries = std::mem::take(&mut pending_db_faces);
+                    let _ = db_state.with_manifest(root_path, |connection, _| {
+                        upsert_face_embeddings(connection, &entries)
                     });
                 }
             }
@@ -1281,6 +1460,7 @@ pub fn analyze_library_assistance_with_semantic(
             &mut new_frames,
             &mut pending_db_assistance,
             &mut pending_db_semantic,
+            &mut pending_db_faces,
             &mut newly_computed_semantics,
             &mut semantic_valid_count,
         );
@@ -1296,6 +1476,11 @@ pub fn analyze_library_assistance_with_semantic(
                     upsert_semantic_embeddings(connection, &pending_db_semantic)
                 });
             }
+            if !pending_db_faces.is_empty() {
+                let _ = db_state.with_manifest(root_path, |connection, _| {
+                    upsert_face_embeddings(connection, &pending_db_faces)
+                });
+            }
         }
         if newly_computed_semantics > 0 {
             if let Some(sem_state) = semantic_state {
@@ -1309,7 +1494,12 @@ pub fn analyze_library_assistance_with_semantic(
     frames.extend(new_frames);
     frames.sort_by(|left, right| left.relative_path.cmp(&right.relative_path));
 
-    let result = finalize_assistance_results(frames);
+    let mut result = finalize_assistance_results(frames);
+    if let Some(db_state) = db {
+        let _ = db_state.with_manifest(root_path, |connection, _| {
+            enrich_assistance_with_people(connection, &mut result)
+        });
+    }
 
     if let Some(app_handle) = app {
         let _ = app_handle.emit(

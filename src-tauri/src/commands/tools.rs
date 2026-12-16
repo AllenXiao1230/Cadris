@@ -4,9 +4,10 @@ use crate::{
         copy_picks::copy_picks_impl,
         db::DbState,
         export::{
-            import_external_decisions_impl, read_export_rows, sync_inplace_xmp_sidecars,
-            write_export_rows,
+            import_external_decisions_impl, read_export_rows, read_export_rows_with_people,
+            sync_inplace_xmp_sidecars, write_export_rows,
         },
+        midi::MidiState,
         paths::{cache_directory, library_photo_path},
         protocol::{clear_preview_sources, evict_preview_paths, PreviewState},
         secondary::{
@@ -21,7 +22,8 @@ use crate::{
     },
     models::{
         AppUpdateInfo, CacheStatus, CopyPicksRequest, CopyPicksResult, ExportRequest,
-        ImportDecisionsResult, NativeSyncStatus, SecondaryDisplayState, XmpSyncResult,
+        ImportDecisionsResult, MidiPortInfo, NativeSyncStatus, SecondaryDisplayState,
+        XmpSyncResult,
     },
 };
 use std::{
@@ -239,16 +241,54 @@ pub async fn sync_xmp_sidecars(
     db: State<'_, DbState>,
     root: String,
     relative_paths: Option<Vec<String>>,
+    include_named_people: Option<bool>,
 ) -> Result<XmpSyncResult, String> {
     let db = db.inner().clone();
+    let include_people = include_named_people.unwrap_or(false);
     run_blocking(move || {
         let root_path = PathBuf::from(&root);
         let rows = db.with_manifest(&root_path, |connection, _| {
-            read_export_rows(connection, relative_paths.as_deref())
+            read_export_rows_with_people(connection, relative_paths.as_deref(), include_people)
         })?;
         sync_inplace_xmp_sidecars(&root_path, rows, relative_paths.is_some())
     })
     .await
+}
+
+#[tauri::command]
+pub async fn list_midi_ports(
+    midi_state: State<'_, MidiState>,
+) -> Result<Vec<MidiPortInfo>, String> {
+    let midi_state = midi_state.inner().clone();
+    run_blocking(move || midi_state.list_ports()).await
+}
+
+#[tauri::command]
+pub async fn connect_midi_port(
+    app: AppHandle,
+    midi_state: State<'_, MidiState>,
+    port_name: String,
+) -> Result<String, String> {
+    let midi_state = midi_state.inner().clone();
+    run_blocking(move || midi_state.connect(app, &port_name)).await
+}
+
+#[tauri::command]
+pub async fn disconnect_midi_port(midi_state: State<'_, MidiState>) -> Result<(), String> {
+    let midi_state = midi_state.inner().clone();
+    run_blocking(move || {
+        midi_state.disconnect();
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn connected_midi_port(
+    midi_state: State<'_, MidiState>,
+) -> Result<Option<String>, String> {
+    let midi_state = midi_state.inner().clone();
+    run_blocking(move || Ok(midi_state.connected_port_name())).await
 }
 
 #[tauri::command]

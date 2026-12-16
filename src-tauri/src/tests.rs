@@ -93,10 +93,16 @@ fn test_photo(directory: &Path, relative_path: &str) -> Photo {
         shooting: None,
         orientation: None,
         color_space: None,
+        af_points: Vec::new(),
+        focus_mode: None,
+        shutter_count: None,
+        film_simulation: None,
         decision: "unreviewed".into(),
         rating: 0,
         color_label: "none".into(),
         note: String::new(),
+        keywords: Vec::new(),
+        iptc: crate::models::PhotoIptc::default(),
     }
 }
 
@@ -1447,10 +1453,9 @@ fn inplace_xmp_merge_preserves_existing_develop_settings_and_imports_back() {
     let imported = import_external_decisions_impl(&mut conn, &root, "xmp", None, true).unwrap();
     assert_eq!(imported.imported, 1);
     let extras = crate::core::db::read_decision_extras(&conn).unwrap();
-    assert_eq!(
-        extras.get("shot.jpg"),
-        Some(&("purple".to_string(), "封神構圖".to_string()))
-    );
+    let shot_meta = extras.get("shot.jpg").expect("shot metadata");
+    assert_eq!(shot_meta.color_label, "purple");
+    assert_eq!(shot_meta.note, "封神構圖");
     assert_eq!(
         read_decisions(&conn).unwrap().get("shot.jpg").map(|d| d.1),
         Some(5)
@@ -1475,10 +1480,9 @@ fn color_labels_and_notes_persist_in_schema_v10() {
             crate::core::db::read_decision_extras(connection)
         })
         .unwrap();
-    assert_eq!(
-        extras.get("p.jpg"),
-        Some(&("yellow".to_string(), "給客戶精修".to_string()))
-    );
+    let p_meta = extras.get("p.jpg").expect("p metadata");
+    assert_eq!(p_meta.color_label, "yellow");
+    assert_eq!(p_meta.note, "給客戶精修");
     drop(db);
     fs::remove_dir_all(&root).unwrap();
 }
@@ -2323,6 +2327,7 @@ fn siglip2_semantic_models_run_end_to_end_when_present() {
         AiTier::Standard,
         Some(&state),
         true,
+        None,
         Some(&shared_db),
         None,
     )
@@ -2379,6 +2384,7 @@ fn ai_tier_parsing_and_scrfd_landmark_mapping_drive_eye_focus_point() {
         score: 0.9,
         left_eye: Some((120.0 / 320.0, 110.0 / 240.0)),
         right_eye: Some((200.0 / 320.0, 110.0 / 240.0)),
+        landmarks: None,
     };
     let (score, eye) = single_face_sharpness_score(&luma, w, h, face);
     let eye = eye.expect("landmark faces return a focus eye");
@@ -2576,4 +2582,489 @@ fn pro_onnx_models_run_end_to_end_when_present() {
     }
 
     fs::remove_dir_all(&models_root).unwrap();
+}
+
+#[test]
+fn face_umeyama_alignment_clustering_and_vip_priority_work() {
+    use crate::core::{
+        ai::FaceBox,
+        db::{upsert_face_embeddings, CachedFaceEmbedding},
+        faces::{
+            align_face_112, cluster_people_in_connection, enrich_assistance_with_people,
+            estimate_similarity_transform, merge_person_clusters, update_person_cluster,
+            FACE_EMBEDDING_DIM, FACE_ID_MODEL_SIGNATURE,
+        },
+    };
+    use crate::models::{AssistanceResult, FaceFocusMetric};
+
+    // 1) Closed-form 2D similarity transform recovers exact scale + translation + rotation.
+    let dst = [
+        (38.2946, 51.6963),
+        (73.5318, 51.5014),
+        (56.0252, 71.7366),
+        (41.5493, 92.3655),
+        (70.7299, 92.2041),
+    ];
+    let src = dst.map(|(x, y)| (x * 2.0 + 40.0, y * 2.0 + 25.0));
+    let (a, b, tx, ty) = estimate_similarity_transform(&src, &dst).expect("valid transform");
+    assert!((a - 0.5).abs() < 1e-4, "a={a}");
+    assert!(b.abs() < 1e-4, "b={b}");
+    assert!((tx + 20.0).abs() < 1e-3, "tx={tx}");
+    assert!((ty + 12.5).abs() < 1e-3, "ty={ty}");
+
+    // 2) align_face_112 works for both 5-point landmarks and fallback bounding box.
+    let img = image::RgbImage::from_fn(256, 256, |x, y| {
+        image::Rgb([(x % 255) as u8, (y % 255) as u8, 128])
+    });
+    let face_with_kps = FaceBox {
+        x1: 0.2,
+        y1: 0.2,
+        x2: 0.7,
+        y2: 0.7,
+        score: 0.95,
+        left_eye: Some((0.35, 0.35)),
+        right_eye: Some((0.55, 0.35)),
+        landmarks: Some([
+            (0.35, 0.35),
+            (0.55, 0.35),
+            (0.45, 0.45),
+            (0.37, 0.55),
+            (0.53, 0.55),
+        ]),
+    };
+    let chip_aligned = align_face_112(&img, &face_with_kps);
+    assert_eq!(chip_aligned.dimensions(), (112, 112));
+    let chip_fallback = align_face_112(
+        &img,
+        &FaceBox {
+            landmarks: None,
+            ..face_with_kps
+        },
+    );
+    assert_eq!(chip_fallback.dimensions(), (112, 112));
+
+    // 3) Clustering, rename, VIP marking, merging, and VIP-aware blink/blur filtering.
+    let root = test_directory("face-vip-clustering");
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+    let db = DbState::default();
+
+    let mut vec_a1 = vec![0.0_f32; FACE_EMBEDDING_DIM];
+    vec_a1[0] = 1.0;
+    let mut vec_a2 = vec![0.0_f32; FACE_EMBEDDING_DIM];
+    vec_a2[0] = 0.98;
+    vec_a2[1] = 0.199;
+    let mut vec_b = vec![0.0_f32; FACE_EMBEDDING_DIM];
+    vec_b[10] = 1.0;
+    let mut vec_c = vec![0.0_f32; FACE_EMBEDDING_DIM];
+    vec_c[20] = 1.0;
+
+    let entries = vec![
+        CachedFaceEmbedding {
+            relative_path: "p1.jpg".into(),
+            face_index: 0,
+            size: 100,
+            modified_at: 1,
+            model_signature: FACE_ID_MODEL_SIGNATURE.into(),
+            x1: 0.1,
+            y1: 0.1,
+            x2: 0.3,
+            y2: 0.3,
+            embedding: vec_b.clone(),
+            person_id: None,
+        },
+        CachedFaceEmbedding {
+            relative_path: "p1.jpg".into(),
+            face_index: 1,
+            size: 100,
+            modified_at: 1,
+            model_signature: FACE_ID_MODEL_SIGNATURE.into(),
+            x1: 0.5,
+            y1: 0.1,
+            x2: 0.7,
+            y2: 0.3,
+            embedding: vec_a1.clone(),
+            person_id: None,
+        },
+        CachedFaceEmbedding {
+            relative_path: "p2.jpg".into(),
+            face_index: 0,
+            size: 100,
+            modified_at: 1,
+            model_signature: FACE_ID_MODEL_SIGNATURE.into(),
+            x1: 0.2,
+            y1: 0.2,
+            x2: 0.4,
+            y2: 0.4,
+            embedding: vec_a2.clone(),
+            person_id: None,
+        },
+        CachedFaceEmbedding {
+            relative_path: "p3.jpg".into(),
+            face_index: 0,
+            size: 100,
+            modified_at: 1,
+            model_signature: FACE_ID_MODEL_SIGNATURE.into(),
+            x1: 0.2,
+            y1: 0.2,
+            x2: 0.4,
+            y2: 0.4,
+            embedding: vec_c.clone(),
+            person_id: None,
+        },
+    ];
+    let clustered = db
+        .with_manifest(&root, |conn, _| {
+            upsert_face_embeddings(conn, &entries)?;
+            cluster_people_in_connection(conn, 0.58)
+        })
+        .unwrap();
+    assert_eq!(clustered.people.len(), 3);
+    // Person A appeared in 2 photos (p1, p2) -> sorted first!
+    let person_a = clustered.people[0].id;
+    assert_eq!(clustered.people[0].photo_count, 2);
+
+    // Rename person A to "新娘" and mark VIP.
+    let updated =
+        update_person_cluster(&root, &db, person_a, Some("新娘".into()), Some(true)).unwrap();
+    assert_eq!(updated[0].name, "新娘");
+    assert!(updated[0].is_vip);
+
+    // Enrich p1.jpg where face 0 (background stranger) blinked & blurred, while face 1 (VIP 新娘) is sharp & open!
+    let mut results = vec![AssistanceResult {
+        relative_path: "p1.jpg".into(),
+        blur_hint: true,
+        blink_hint: true,
+        exposure_hint: None,
+        similar_group: None,
+        eye_hint: Some("疑似閉眼".into()),
+        sharpness_score: 50,
+        aesthetic_score: Some(70),
+        quality_score: 68,
+        face_count: 2,
+        faces: vec![
+            FaceFocusMetric {
+                x1: 0.1,
+                y1: 0.1,
+                x2: 0.3,
+                y2: 0.3,
+                sharpness_score: 18,
+                eyes_closed: true,
+                eye_open_prob: Some(0.1),
+                eye_x: None,
+                eye_y: None,
+                person_id: None,
+                person_name: None,
+                is_vip: false,
+            },
+            FaceFocusMetric {
+                x1: 0.5,
+                y1: 0.1,
+                x2: 0.7,
+                y2: 0.3,
+                sharpness_score: 82,
+                eyes_closed: false,
+                eye_open_prob: Some(0.95),
+                eye_x: None,
+                eye_y: None,
+                person_id: None,
+                person_name: None,
+                is_vip: false,
+            },
+        ],
+        recommended_best: false,
+        summary: None,
+        engine: "test".into(),
+    }];
+    db.with_manifest(&root, |conn, _| {
+        enrich_assistance_with_people(conn, &mut results)
+    })
+    .unwrap();
+    // VIP face sorted first (for `E` key), false blink/blur from background stranger cleared, quality boosted!
+    assert!(results[0].faces[0].is_vip);
+    assert_eq!(results[0].faces[0].person_name.as_deref(), Some("新娘"));
+    assert!(!results[0].blink_hint);
+    assert!(!results[0].blur_hint);
+    assert_eq!(results[0].quality_score, 74);
+
+    // Merge cluster C into person A.
+    let person_c = updated[2].id;
+    let merged = merge_person_clusters(&root, &db, person_a, vec![person_c]).unwrap();
+    assert_eq!(merged.len(), 2);
+    assert_eq!(merged[0].photo_count, 3);
+    assert!(merged[0].is_vip);
+
+    drop(db);
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn makernotes_parses_four_brands_subject_area_orientation_and_malformed_input() {
+    use crate::core::makernotes::{orient_af_point, parse_makernotes};
+    use crate::models::AfFocusPoint;
+
+    // 1) Fujifilm MakerNote: FocusMode=AF (0x1022), FocusPixel=[3000, 1000] (0x1023), FilmMode=Classic Chrome (0x1401), ImageCount=1234 (0x1438)
+    let mut fuji = Vec::new();
+    fuji.extend_from_slice(b"FUJIFILM");
+    fuji.extend_from_slice(&12_u32.to_le_bytes()); // IFD offset 12
+    fuji.extend_from_slice(&4_u16.to_le_bytes()); // 4 entries
+                                                  // Tag 0x1022 u16 count 1 value 0 (AF)
+    fuji.extend_from_slice(&0x1022_u16.to_le_bytes());
+    fuji.extend_from_slice(&3_u16.to_le_bytes());
+    fuji.extend_from_slice(&1_u32.to_le_bytes());
+    fuji.extend_from_slice(&0_u16.to_le_bytes());
+    fuji.extend_from_slice(&0_u16.to_le_bytes());
+    // Tag 0x1023 u16 count 2 inline [3000, 1000]
+    fuji.extend_from_slice(&0x1023_u16.to_le_bytes());
+    fuji.extend_from_slice(&3_u16.to_le_bytes());
+    fuji.extend_from_slice(&2_u32.to_le_bytes());
+    fuji.extend_from_slice(&3000_u16.to_le_bytes());
+    fuji.extend_from_slice(&1000_u16.to_le_bytes());
+    // Tag 0x1401 u16 count 1 value 0x600 (Classic Chrome)
+    fuji.extend_from_slice(&0x1401_u16.to_le_bytes());
+    fuji.extend_from_slice(&3_u16.to_le_bytes());
+    fuji.extend_from_slice(&1_u32.to_le_bytes());
+    fuji.extend_from_slice(&0x0600_u16.to_le_bytes());
+    fuji.extend_from_slice(&0_u16.to_le_bytes());
+    // Tag 0x1438 u32 count 1 value 1234
+    fuji.extend_from_slice(&0x1438_u16.to_le_bytes());
+    fuji.extend_from_slice(&4_u16.to_le_bytes());
+    fuji.extend_from_slice(&1_u32.to_le_bytes());
+    fuji.extend_from_slice(&1234_u32.to_le_bytes());
+
+    let parsed = parse_makernotes(Some("FUJIFILM"), Some(&fuji), None, Some((6000, 4000)), 1);
+    assert_eq!(parsed.focus_mode.as_deref(), Some("AF"));
+    assert_eq!(parsed.film_simulation.as_deref(), Some("Classic Chrome"));
+    assert_eq!(parsed.shutter_count, Some(1234));
+    assert_eq!(parsed.af_points.len(), 1);
+    assert!((parsed.af_points[0].x - 0.5).abs() < 1e-4);
+    assert!((parsed.af_points[0].y - 0.25).abs() < 1e-4);
+
+    // 2) Orientation 6 (90° CW): (0.5, 0.25) -> (1 - 0.25, 0.5) = (0.75, 0.5)
+    let rotated = orient_af_point(
+        AfFocusPoint {
+            x: 0.5,
+            y: 0.25,
+            width: 0.06,
+            height: 0.04,
+            active: true,
+        },
+        6,
+    );
+    assert!((rotated.x - 0.75).abs() < 1e-4);
+    assert!((rotated.y - 0.5).abs() < 1e-4);
+    assert!((rotated.width - 0.04).abs() < 1e-4);
+    assert!((rotated.height - 0.06).abs() < 1e-4);
+
+    // 3) Sony FocusLocation (0x2027) + FocusMode (0x201B = AF-C)
+    let mut sony = Vec::new();
+    sony.extend_from_slice(b"SONY DSC \0\0\0");
+    sony.extend_from_slice(&2_u16.to_le_bytes()); // 2 entries at offset 12
+                                                  // Entry 1: 0x201B FocusMode = 3 (AF-C)
+    sony.extend_from_slice(&0x201B_u16.to_le_bytes());
+    sony.extend_from_slice(&3_u16.to_le_bytes());
+    sony.extend_from_slice(&1_u32.to_le_bytes());
+    sony.extend_from_slice(&3_u16.to_le_bytes());
+    sony.extend_from_slice(&0_u16.to_le_bytes());
+    // Entry 2: 0x2027 FocusLocation 4xu16 at offset 12 + 2 + 24 = 38
+    let payload_off = 38_u32;
+    sony.extend_from_slice(&0x2027_u16.to_le_bytes());
+    sony.extend_from_slice(&3_u16.to_le_bytes());
+    sony.extend_from_slice(&4_u32.to_le_bytes());
+    sony.extend_from_slice(&payload_off.to_le_bytes());
+    sony.extend_from_slice(&6000_u16.to_le_bytes());
+    sony.extend_from_slice(&4000_u16.to_le_bytes());
+    sony.extend_from_slice(&1500_u16.to_le_bytes());
+    sony.extend_from_slice(&2000_u16.to_le_bytes());
+    let sony_info = parse_makernotes(Some("SONY"), Some(&sony), None, None, 1);
+    assert_eq!(sony_info.focus_mode.as_deref(), Some("AF-C"));
+    assert_eq!(sony_info.af_points.len(), 1);
+    assert!((sony_info.af_points[0].x - 0.25).abs() < 1e-4);
+    assert!((sony_info.af_points[0].y - 0.5).abs() < 1e-4);
+
+    // 4) Standard EXIF SubjectArea fallback + malformed/truncated MakerNotes never panic.
+    let subject_info = parse_makernotes(
+        Some("Apple"),
+        Some(&[0xFF, 0xFE, 0x01]),
+        Some(&[2000, 1000, 400, 300]),
+        Some((4000, 3000)),
+        1,
+    );
+    assert_eq!(subject_info.af_points.len(), 1);
+    assert!((subject_info.af_points[0].x - 0.5).abs() < 1e-4);
+    assert!((subject_info.af_points[0].width - 0.1).abs() < 1e-4);
+
+    let garbage = parse_makernotes(Some("CANON"), Some(&[0xFF; 64]), None, Some((100, 100)), 1);
+    assert!(garbage.af_points.is_empty());
+}
+
+#[test]
+fn face_id_onnx_model_runs_end_to_end_when_present() {
+    use crate::core::{
+        ai::file_blake3_hex,
+        faces::{embed_face_112, FaceIdState, FACE_EMBEDDING_DIM},
+    };
+    let Ok(models_dir) = std::env::var("CADRIS_TEST_FACE_ID_MODELS_DIR") else {
+        return;
+    };
+    let path = PathBuf::from(&models_dir).join("w600k_mbf.onnx");
+    if !path.exists() {
+        return;
+    }
+    let digest = file_blake3_hex(&path).unwrap();
+    eprintln!("w600k_mbf.onnx blake3={digest}");
+    let state = FaceIdState::new(PathBuf::from(&models_dir));
+    let session = state
+        .loaded_session()
+        .expect("load face id session")
+        .expect("installed");
+    let chip = image::RgbImage::from_fn(112, 112, |x, y| {
+        image::Rgb([(x * 2) as u8, (y * 2) as u8, 120])
+    });
+    let emb = embed_face_112(&session, &chip).expect("valid 512-dim embedding");
+    assert_eq!(emb.len(), FACE_EMBEDDING_DIM);
+    let norm: f32 = emb.iter().map(|v| v * v).sum::<f32>().sqrt();
+    assert!((norm - 1.0).abs() < 1e-3, "norm={norm}");
+}
+
+#[test]
+fn iptc_keywords_batch_xmp_merge_roundtrip_and_named_people_work() {
+    use crate::commands::decisions::{save_iptc_batch_impl, save_keywords_batch_impl};
+    use crate::core::export::{
+        import_external_decisions_impl, merge_xmp_content_full, parse_xmp_metadata_full,
+        read_export_rows_with_people, sync_inplace_xmp_sidecars, XmpPayload,
+    };
+    use crate::models::PhotoIptc;
+
+    // 1) Merge full keywords + hierarchical subject + IPTC into existing ACR XMP without losing edits.
+    let existing_acr = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" crs:Exposure2012="+0.65" xmp:Rating="1" /></rdf:RDF></x:xmpmeta>"#;
+    let payload = XmpPayload {
+        decision: "keep".into(),
+        rating: 5,
+        color_label: "blue".into(),
+        note: "主視覺精選".into(),
+        keywords: vec!["婚禮|新娘".into(), "逆光".into()],
+        iptc: PhotoIptc {
+            creator: Some("Alex Photographer".into()),
+            copyright: Some("© 2026 Alex Studio".into()),
+            city: Some("Taipei".into()),
+            country: Some("Taiwan".into()),
+        },
+    };
+    let merged = merge_xmp_content_full(Some(existing_acr), &payload);
+    assert!(
+        merged.contains("crs:Exposure2012=\"+0.65\""),
+        "preserved ACR edits: {merged}"
+    );
+    assert!(merged.contains("photoshop:City=\"Taipei\""));
+    assert!(merged.contains("photoshop:Country=\"Taiwan\""));
+    assert!(merged.contains("lr:hierarchicalSubject"));
+
+    let parsed = parse_xmp_metadata_full(&merged);
+    assert_eq!(parsed.rating, Some(5));
+    assert_eq!(parsed.color_label.as_deref(), Some("blue"));
+    assert_eq!(parsed.note.as_deref(), Some("主視覺精選"));
+    assert_eq!(parsed.keywords, vec!["婚禮|新娘", "逆光"]);
+    assert_eq!(parsed.iptc.creator.as_deref(), Some("Alex Photographer"));
+    assert_eq!(parsed.iptc.copyright.as_deref(), Some("© 2026 Alex Studio"));
+    assert_eq!(parsed.iptc.city.as_deref(), Some("Taipei"));
+    assert_eq!(parsed.iptc.country.as_deref(), Some("Taiwan"));
+
+    // 2) End-to-end SQLite save_keywords_batch + save_iptc_batch + inplace XMP sync + re-import.
+    let root = test_directory("iptc-keywords-roundtrip");
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("frame.jpg"), b"photo").unwrap();
+    let db = DbState::default();
+    db.with_manifest(&root, |conn, _| {
+        let photo = test_photo(&root, "frame.jpg");
+        let mut fps = HashMap::new();
+        fps.insert("frame.jpg".to_string(), "fp1".to_string());
+        index_photos(conn, &[photo], &fps, &HashMap::new())
+    })
+    .unwrap();
+
+    save_keywords_batch_impl(
+        &db,
+        &root,
+        vec!["frame.jpg".into()],
+        vec!["人像".into(), "夕陽".into()],
+        "add",
+    )
+    .unwrap();
+    save_keywords_batch_impl(
+        &db,
+        &root,
+        vec!["frame.jpg".into()],
+        vec!["夕陽".into()],
+        "remove",
+    )
+    .unwrap();
+    save_iptc_batch_impl(
+        &db,
+        &root,
+        vec!["frame.jpg".into()],
+        PhotoIptc {
+            creator: Some("Cadris Tester".into()),
+            copyright: None,
+            city: Some("Kyoto".into()),
+            country: Some("Japan".into()),
+        },
+        Some(vec!["旅遊|京都".into()]),
+        "add",
+        false,
+    )
+    .unwrap();
+
+    let rows = db
+        .with_manifest(&root, |conn, _| {
+            read_export_rows_with_people(conn, None, false)
+        })
+        .unwrap();
+    assert_eq!(rows[0].keywords, vec!["人像", "旅遊|京都"]);
+    assert_eq!(rows[0].iptc.city.as_deref(), Some("Kyoto"));
+
+    let sync_res = sync_inplace_xmp_sidecars(&root, rows, false).unwrap();
+    assert_eq!(sync_res.written, 1);
+
+    db.with_manifest(&root, |conn, _| {
+        conn.execute("DELETE FROM decisions", []).unwrap();
+        let imported = import_external_decisions_impl(conn, &root, "xmp", None, true)?;
+        assert_eq!(imported.imported, 1);
+        let extras = crate::core::db::read_decision_extras(conn)?;
+        let meta = extras.get("frame.jpg").expect("reimported metadata");
+        assert_eq!(meta.keywords, vec!["人像", "旅遊|京都"]);
+        assert_eq!(meta.iptc.creator.as_deref(), Some("Cadris Tester"));
+        assert_eq!(meta.iptc.city.as_deref(), Some("Kyoto"));
+        Ok(())
+    })
+    .unwrap();
+
+    drop(db);
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn midi_message_parser_handles_notes_cc_encoders_and_program_change() {
+    use crate::core::midi::parse_midi_message;
+
+    // Note On ch 1 note 36 vel 100
+    let note = parse_midi_message("X-Touch Mini", &[0x90, 36, 100]).expect("note on");
+    assert_eq!(note.key, "midi:ch1:note:36");
+    assert_eq!(note.kind, "note");
+    // Note On with velocity 0 is Note Off -> ignored
+    assert!(parse_midi_message("X-Touch Mini", &[0x90, 36, 0]).is_none());
+    // CC relative encoder clockwise (value 1) vs counter-clockwise (value 65) vs button (127)
+    let inc = parse_midi_message("X-Touch Mini", &[0xB2, 10, 1]).expect("cc inc");
+    assert_eq!(inc.key, "midi:ch3:cc:10:inc");
+    let dec = parse_midi_message("X-Touch Mini", &[0xB2, 10, 65]).expect("cc dec");
+    assert_eq!(dec.key, "midi:ch3:cc:10:dec");
+    let btn = parse_midi_message("X-Touch Mini", &[0xB0, 64, 127]).expect("cc btn");
+    assert_eq!(btn.key, "midi:ch1:cc:64");
+    assert!(parse_midi_message("X-Touch Mini", &[0xB0, 64, 0]).is_none());
+    // Program change
+    let pc = parse_midi_message("Pad", &[0xC1, 7]).expect("program change");
+    assert_eq!(pc.key, "midi:ch2:pc:7");
+    // Truncated packet ignored
+    assert!(parse_midi_message("Pad", &[0x90]).is_none());
 }

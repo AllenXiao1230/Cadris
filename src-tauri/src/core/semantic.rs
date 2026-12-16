@@ -14,7 +14,8 @@ use crate::{
     },
     models::{
         AiDownloadProgress, AiModelInfo, SemanticIndexProgress, SemanticIndexResult,
-        SemanticModelStatus, SemanticSearchMatch, ThumbnailVariant, VisualSimilarityCluster,
+        SemanticModelStatus, SemanticSearchMatch, SemanticTagSuggestion, ThumbnailVariant,
+        VisualSimilarityCluster,
     },
 };
 use fast_image_resize as fir;
@@ -1121,6 +1122,101 @@ pub fn cluster_library_visual_similarity(
 ) -> Result<Vec<VisualSimilarityCluster>, String> {
     let index = semantic_state.load_vector_index(root, db)?;
     Ok(index.cluster_by_threshold(threshold))
+}
+
+/// Zero-shot offline auto-tagging using the already-loaded SigLIP 2 text encoder and
+/// in-memory `LibraryVectorIndex` (Rayon parallel dot products in milliseconds).
+pub fn suggest_semantic_tags_for_photos(
+    root: &Path,
+    relative_paths: Vec<String>,
+    vocabulary: Vec<String>,
+    threshold: Option<f32>,
+    max_tags: Option<usize>,
+    semantic_state: &SemanticState,
+    db: &DbState,
+) -> Result<Vec<SemanticTagSuggestion>, String> {
+    let mut clean_vocab: Vec<String> = Vec::new();
+    for raw in vocabulary {
+        let cleaned: String = raw
+            .trim()
+            .chars()
+            .filter(|ch| !ch.is_control())
+            .take(64)
+            .collect();
+        if !cleaned.is_empty()
+            && !clean_vocab
+                .iter()
+                .any(|existing| existing.eq_ignore_ascii_case(&cleaned))
+        {
+            clean_vocab.push(cleaned);
+            if clean_vocab.len() >= 128 {
+                break;
+            }
+        }
+    }
+    if clean_vocab.is_empty() || relative_paths.is_empty() {
+        return Ok(Vec::new());
+    }
+    let relative_paths: Vec<String> = relative_paths
+        .into_iter()
+        .take(crate::core::db::MAX_VECTOR_INDEX_ENTRIES)
+        .collect();
+    let raw_threshold = threshold.unwrap_or(0.09);
+    let min_score = if raw_threshold.is_finite() {
+        raw_threshold.clamp(0.02, 0.95)
+    } else {
+        0.09
+    };
+    let cap = max_tags.unwrap_or(5).clamp(1, 16);
+
+    let models = semantic_state.load_models()?;
+    let mut tag_vectors: Vec<(String, Vec<f32>)> = Vec::with_capacity(clean_vocab.len());
+    for label in clean_vocab {
+        if let Ok(vec) = models.embed_text(&label) {
+            tag_vectors.push((label, vec));
+        }
+    }
+    if tag_vectors.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let index = semantic_state.load_vector_index(root, db)?;
+    let dim = index.dimensions;
+    let results: Vec<SemanticTagSuggestion> = relative_paths
+        .into_par_iter()
+        .filter_map(|path| {
+            let &idx = index.path_to_idx.get(&path)?;
+            let start = idx * dim;
+            let image_vec = index.matrix.get(start..start + dim)?;
+            let mut scored: Vec<(&str, f32)> = tag_vectors
+                .iter()
+                .filter_map(|(label, tvec)| {
+                    if tvec.len() != dim {
+                        return None;
+                    }
+                    let score: f32 = image_vec
+                        .iter()
+                        .zip(tvec.iter())
+                        .map(|(&a, &b)| a * b)
+                        .sum();
+                    (score.is_finite() && score >= min_score).then_some((label.as_str(), score))
+                })
+                .collect();
+            if scored.is_empty() {
+                return None;
+            }
+            scored.sort_by(|a, b| b.1.total_cmp(&a.1));
+            scored.truncate(cap);
+            Some(SemanticTagSuggestion {
+                relative_path: path,
+                tags: scored
+                    .into_iter()
+                    .map(|(label, _)| label.to_string())
+                    .collect(),
+            })
+        })
+        .collect();
+    Ok(results)
 }
 
 #[cfg(test)]

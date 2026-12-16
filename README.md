@@ -42,8 +42,8 @@ Cadris 是以鍵盤為中心的本機照片篩選工具，使用同一套 React�
 
 ### 單張、比較與連拍
 
-- 單張檢視完整保留無遮擋畫面，初次開啟呈現完整構圖；底部評等欄旁整合「1:1」原始像素檢查與縮放控制，「輔助」彈出選單整合曝光溢位（`J`）、對焦峰值（`P`）與底部底片帶（`F`），並支援滑桿／滾輪縮放、拖曳或方向鍵平移與 EXIF 資訊。缺少的拍攝時間、相機、鏡頭或曝光資料會顯示為 `—`。
-- 最多 8 張同步比較，可同步縮放、拖曳或方向鍵平移，以及切換中央或四角檢查區域。
+- 單張檢視完整保留無遮擋畫面，初次開啟呈現完整構圖；底部評等欄旁整合「1:1」原始像素檢查與縮放控制，「輔助」彈出選單整合曝光溢位（`J`）、對焦峰值（`P`）、相機主動 AF 對焦點疊層（`A`，純 Rust 解析 Sony／Canon／Nikon／Fujifilm MakerNotes 與標準 EXIF SubjectArea 並自動校正 EXIF 旋轉）與底部底片帶（`F`），並支援滑桿／滾輪縮放、拖曳或方向鍵平移、EXIF／對焦模式／快門數／軟片模擬資訊。缺少的拍攝時間、相機、鏡頭或曝光資料會顯示為 `—`。
+- 最多 8 張同步比較，支援「同臉並排」一鍵鎖定比較照片中同一位人物（優先 VIP）的臉部裁切並列對比，並可同步縮放、拖曳或方向鍵平移，以及切換中央或四角檢查區域。
 - 同一資料夾內，同主檔名的 RAW 與 JPEG／HEIC 等已算圖格式會合併為配對項目；配對操作會一起更新其旗標與星等。
 - 依拍攝時間將同一資料夾內至少 3 張相鄰照片歸為連拍組（預設間隔 1.5 秒，可於設定調整為 0.5–5 秒），並可透過圖庫堆疊切換「不折疊／時間連拍／視覺場景」以即時相似度滑桿（75%–95%）收合相似畫面（未建語意索引時自動退回本機 pHash），亦可從命令面板執行「找相似照片」以圖找圖、加入比較並手動指定最佳照片。
 
@@ -56,10 +56,11 @@ Cadris 是以鍵盤為中心的本機照片篩選工具，使用同一套 React�
 - 監看外部新增、刪除、重新命名或改寫照片，顯示重新整理提示；由使用者決定何時重掃。外部重命名若出現多個相同檔案指紋的候選，會在「設定 → 路徑變更」交由使用者手動決定套用、保留舊記錄或捨棄。
 - 速度優先、平衡、品質優先三種預覽模式；可調整預載數量、快取容量上限（預設 2 GB）與清除縮圖快取，並顯示快取佔用與磁碟可用空間。
 - 本機 AI 影像評估（ONNX Runtime，macOS 支援 CoreML、Windows 支援 DirectML）：內建多尺度局部銳利度（保護淺景深散景）、曝光與相似畫面分組，支援 Producer-Consumer 動態批次推論（Batch 8）與「AI 品質＋SigLIP 2 語意單次解碼合併管線」，並可在「設定 → 本機 AI 模型與品質分析」一鍵下載核心離線模型（NIMA 美學品質 ~12.9 MB + UltraFace 人像對焦 ~1.3 MB + OCEC 閉眼偵測 ~1.7 MB，合計 ~15.8 MB）或切換為「專業高階 Pro」模型包（CLIP-IQA+ 畫質 ~153 MB + SCRFD-10G 人臉與五點眼部定位 ~16.9 MB + OCEC-L 閉眼偵測 ~6.4 MB，合計 ~176 MB，標準與 Pro 可各自下載、刪除與自由切換，Pro 於單張檢視按 `E` 會直接放大到最清晰的眼睛），另可於設定選配「開啟圖庫時自動於背景執行 AI 分析與語意索引」（預設關閉）。提供疑似模糊／閉眼標記、人臉 1:1 巡檢（`E` 鍵）與「依 AI 建議套用」預覽彈窗（支援「每組相似場景保留最佳 1 張」與「目標保留張數 Magic Number」，並可單步 `⌘Z` 復原）。
-- 離線多語語意搜尋與視覺場景分群（選配獨立下載，Apache 2.0 授權 **SigLIP 2 Base INT8**，合計 ~393 MB）：於設定頁下載並將 768 維向量以精簡 `f16` 格式快取於圖庫 SQLite（Schema v13）搭配 Rust 記憶體快取與 Rayon 平行檢索。支援離線以繁簡中文、日文或英文自然語言描述搜尋畫面內容、**「視覺相似場景堆疊」即時相似度滑桿（75%–95%）**（整合於圖庫堆疊切換：不折疊／時間連拍／視覺場景，未建索引時自動退回本機 pHash 並提示重建）、以及 **「找相似照片（Find Similar）」** 以圖找相似畫面；偵測到舊版 CLIP 索引時會引導一鍵升級。
+- 本機人物識別聚類與 VIP 主角權重（選配獨立下載 **ArcFace MobileFaceNet `w600k_mbf.onnx`**，約 13 MB，BLAKE3 校驗）：Standard 透過臉框裁切即可運作，Pro 自動升級為 SCRFD-10G 5 點 Umeyama 仿射對齊；人臉 `f16` 向量獨立保存於每圖庫 SQLite（Schema v14），可透過「人物與 VIP 主角」視窗改名、合併重複人物、點選篩選，標記 **VIP ★** 後 AI 閉眼／模糊評估自動聚焦主角並忽略背景路人、`E` 鍵優先跳臉、`Compare` 支援同臉並排，且批次套用優先保留清晰 VIP 畫面。
+- 離線多語語意搜尋、視覺場景分群與零樣本自動標籤（選配獨立下載，Apache 2.0 授權 **SigLIP 2 Base INT8**，合計 ~393 MB）：於設定頁下載並將 768 維向量以精簡 `f16` 格式快取於圖庫 SQLite（Schema v14）搭配 Rust 記憶體快取與 Rayon 平行檢索。支援離線以繁簡中文、日文或英文自然語言描述搜尋畫面內容、**「視覺相似場景堆疊」即時相似度滑桿（75%–95%）**、**「找相似照片（Find Similar）」**，以及依自訂詞表預覽套用的離線自動標籤。
 - 廣色域色彩管理（ICC / EXIF）：掃描時自動識別內嵌 ICC Profile（Display P3、Adobe RGB、ProPhoto RGB、Rec. 2020、sRGB）並於單張資訊顯示；生成 JPEG / PNG 縮圖與 RAW 內嵌預覽時完整保留原檔 ICC Profile，確保廣色域螢幕精準呈現色調。
 - 雙螢幕審片模式與審片統計報告：從「檢視」開啟獨立雙螢幕預覽視窗（自動定位至第二顯示器、即時同步選取照片／主題／旗標與 1:1 切換）。「交付」選單與命令面板提供「審片統計與交片報告」，按機身、鏡頭、焦段、光圈、ISO、色彩空間、拍攝日期與 AI 品質分佈產出圖表，並支援一鍵複製或匯出 Markdown／JSON 交片報告。
-- 後期軟體串接與交付：提供非破壞「複製精選檔至資料夾」（相同檔略過、不同檔自動加序號）、原地標準 `.xmp` Sidecar 安全合併（保留 Lightroom／Capture One 調色參數）、外部決定匯入（`.xmp`／Finder／JSON）、色彩標籤（`6`–`9`）與單張備註、Finder／外部修圖軟體直開（`⌘R`／`⌘E`）、純 Rust Canon `.CR3` 內嵌預覽加速，以及預設離線、僅手動點擊才查詢的手動版本更新檢查。
+- 後期軟體串接、IPTC 編目與硬體控制器：提供非破壞「複製精選檔至資料夾」、原地標準 `.xmp` Sidecar 安全合併（寫入旗標、星等、色標、備註、`dc:subject`／`lr:hierarchicalSubject` 階層關鍵字與 `dc:creator`／`dc:rights`／`photoshop:City`／`Country` IPTC 欄位，可選自動併入已命名人物名稱並完整保留 Lightroom／Capture One 調色參數）、Photo Mechanic 風格 **Code Replacement**（匯入 Tab 分隔 `.txt`，於備註與關鍵字輸入 `\代碼\` 即時展開）、外部決定匯入（`.xmp`／Finder／JSON）、色彩標籤（`6`–`9`）、Finder／外部修圖軟體直開（`⌘R`／`⌘E`），以及雙平台實體硬體控制器支援（Web Gamepad API 支援 8BitDo Micro／Joy-Con／Xbox／DualSense 與搖桿 1:1 平移；Rust `midir` 原生支援 macOS CoreMIDI 與 Windows WinMM 旋鈕／按鍵盤互動錄製映射）。
 - 頂端工具列將指令分為「圖庫」、「檢視」、「篩選」、「AI 工具」（含「AI 最佳加入比較」）、「交付」與「外觀」。展開選單後用左右鍵換類別、上下鍵選指令、Enter 執行、Esc 收合。設定頁左側可切換區段，窄視窗改用頂端選單。點選區段標題旁的資訊按鈕可閱讀詳細說明。
 - 品牌識別採用 Cadris 09.1 純粹單線單色系統（Pure Single-Line Monochrome，支援光學線寬補償與 macOS 觀景窗角標／Windows 深色方形圖示），零色彩干擾攝影校色；介面提供午夜藍、石墨、暖灰、深海、梅影、琥珀、銀墨與純黑八套主題，命令面板（`⌘K`／`Ctrl+K`），單張底部底片帶（`F`），即時 RGB 直方圖／過曝警示（`J`）／對焦峰值（`P`），以及可自訂、檢查衝突與還原預設值的快捷鍵。
 
@@ -70,7 +71,7 @@ Cadris 是以鍵盤為中心的本機照片篩選工具，使用同一套 React�
 | JPEG、PNG、TIFF、WebP 預覽 | Rust 影像解碼與本機快取 | 相同 Rust 解碼流程 |
 | HEIC／HEIF 預覽 | 原生 macOS `ImageIO` FFI 硬體解碼（`/usr/bin/sips` 為退路） | 原生 Windows WIC（`IWICImagingFactory`，需系統已安裝 HEIF Image Extensions） |
 | RAW 預覽 | 純 Rust 內嵌預覽（CR3 / RAF / DNG / NEF / ARW / CR2 / ORF / RW2）＋ 原生 `ImageIO` 完整解碼 | 純 Rust 內嵌預覽加速 `grid`／`detail` ＋ 原生 Windows WIC 完整解碼（需系統 Raw Image Extension） |
-| 旗標、星等、色標與 AI 快取 | 圖庫內的 SQLite（Schema v13，含 AI 評分與 `f16` SigLIP 2 語意向量） | 相同 SQLite 資料格式 |
+| 旗標、星等、色標與 AI 快取 | 圖庫內的 SQLite（Schema v14，含 AI 評分、`f16` SigLIP 2 語意向量、人臉聚類與 VIP、AF／MakerNotes 與 IPTC 關鍵字） | 相同 SQLite 資料格式 |
 | 原生檔案標籤／中繼資料互通 | 非同步佇列單次合併寫入 Finder 旗標與色彩標籤（`xattr` 不動原檔像素） | 不寫入原檔 EXIF／`IPropertyStore`（嚴守非破壞原則），改採標準同目錄 `.xmp` Sidecar 互通 |
 
 掃描接受的副檔名（不分大小寫）：
@@ -105,7 +106,8 @@ Linux 目前用於部分 CI 檢查，尚未列入桌面交付平台。
 | `F` | 切換單張檢視底部底片帶 |
 | `J` | 切換過曝／死黑曝光溢位警示（單張檢視） |
 | `P` | 切換對焦峰值疊層（單張檢視） |
-| `E` | 人臉 1:1 自動巡檢（多人連按依序跳臉） |
+| `A` | 切換相機主動 AF 對焦點疊層（單張檢視） |
+| `E` | 人臉 1:1 自動巡檢（VIP 主角優先，多人連按依序跳臉） |
 | `Enter` | 展開目前折疊的連拍或視覺相似堆疊 |
 | `-`／`=`（圖庫） | 縮小／放大縮圖 |
 | `⌘K`／`Ctrl+K` | 開啟液態玻璃命令面板（搜尋所有操作、篩選、主題與最近圖庫） |
@@ -232,7 +234,7 @@ cargo test --manifest-path src-tauri/Cargo.toml
 pnpm audit:dependencies
 ```
 
-> 選配實機測試環境變數：設定 `CADRIS_TEST_ONNX_MODELS_DIR=<標準模型目錄>`、`CADRIS_TEST_PRO_MODELS_DIR=<Pro 模型目錄>` 或 `CADRIS_TEST_SEMANTIC_MODELS_DIR=<SigLIP 2 模型目錄>` 可加測本機 CoreML／DirectML 端對端推論與單次解碼合併管線；設定 `CADRIS_TEST_LIVE_DOWNLOAD=1` 可加測真實 HTTPS 模型下載與 BLAKE3 驗證。
+> 選配實機測試環境變數：設定 `CADRIS_TEST_ONNX_MODELS_DIR=<標準模型目錄>`、`CADRIS_TEST_PRO_MODELS_DIR=<Pro 模型目錄>`、`CADRIS_TEST_SEMANTIC_MODELS_DIR=<SigLIP 2 模型目錄>` 或 `CADRIS_TEST_FACE_ID_MODELS_DIR=<Face ID 模型目錄>` 可加測本機 CoreML／DirectML 端對端推論與合併管線；設定 `CADRIS_TEST_LIVE_DOWNLOAD=1` 可加測真實 HTTPS 模型下載與 BLAKE3 驗證。
 
 [CI & Release 統一工作流程](.github/workflows/ci.yml) 於 `master` 分支 push、pull request 與手動觸發時執行單一管線（透過 `concurrency` 避免 PR 重複排隊，且不再監聽獨立 tag push 事件，確保每次推送只觸發一次 Actions）：先驗證 `package.json`、`tauri.conf.json` 與 `Cargo.toml` 版本一致並偵測遠端是否已存在對應 `v<version>` 標籤，再通過前端、Rust、相依套件稽核，以及 Windows 原生建置、macOS WebKit Retina 1:1 像素檢查與簽章驗證；若 `master` 推送包含尚未發布的新版本號（或手動勾選強制發行），同一條管線會直接產出 macOS（`.dmg`、`.app.tar.gz`）與 Windows（`.msi`、NSIS `.exe`）安裝包、`SHA256SUMS.txt` 並自動建立標籤與公開 GitHub Release（支援選配 Apple／Tauri 簽署與公證 secrets，未設定 Apple 憑證時，macOS 僅產出臨時簽署的測試包）。最新執行結果可查看 [GitHub Actions](https://github.com/AllenXiao1230/Cadris/actions)。
 

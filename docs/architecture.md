@@ -40,6 +40,8 @@ Cadris/
 │   ├── hooks/
 │   │   ├── useAiAssistance.ts         # 離線 AI 模型狀態、快取還原、下載與分析進度管理
 │   │   ├── useSemanticSearch.ts       # 選配離線 SigLIP 2 多語模型下載、f16 向量索引、語意搜尋、找相似與視覺場景分群管理
+│   │   ├── usePeopleClustering.ts     # 選配離線 ArcFace 人物辨識模型、人物聚類、改名、合併與 VIP 主角狀態管理
+│   │   ├── useHardwareController.ts   # Web Gamepad API 輪詢（防連發與搖桿 1:1 平移）與原生 MIDI 映射調度器
 │   │   ├── useReviewActions.ts        # 旗標、星等、色彩標籤、備註、復原與批次套用邏輯
 │   │   ├── useDeliveryTools.ts        # 複製精選、XMP 合併、匯入決定與外部編輯器整合
 │   │   ├── useCommandPaletteItems.ts  # 分類選單和命令面板共用的指令、可用狀態與快捷鍵
@@ -50,7 +52,7 @@ Cadris/
 │   └── components/
 │       ├── liquid-glass/              # WebGL2 液態玻璃引擎（源自 bilalgursen/liquid-glass：engine、dom-snapshot、GlassLayer、GlassLens）
 │       ├── common/                    # 共用元件（CachedPhotoImage、ErrorBoundary、Icon）
-│       ├── dialogs/                   # 延遲載入彈窗與對話框（CommandPalette、AnalyticsReportDialog、CopyPicksDialog、AiBatchApplyDialog）
+│       ├── dialogs/                   # 延遲載入彈窗與對話框（CommandPalette、AnalyticsReportDialog、CopyPicksDialog、AiBatchApplyDialog、PeopleDialog、IptcDialog）
 │       ├── layout/                    # 殼層版面元件（AppHeader、LibraryToolbar、BottomDock、EmptyLibraryState、BackgroundActivity、ReviewCompleteBanner、CommandMenus、ResumeSessionBanner）
 │       ├── gallery/                   # 虛擬化圖庫與錨定浮動進階篩選（GalleryView、AdvancedFilters）
 │       ├── review/                    # 無遮擋單張檢視、直方圖、底片帶、比較與雙螢幕視窗（LoupeView、LoupeHistogram、LoupeFilmstrip、CompareView、SecondaryLoupeApp）
@@ -87,7 +89,10 @@ Cadris/
 │       │   ├── assistance.rs          # Producer-Consumer 單次解碼合併管線（品質＋語意共用 512px 影像）、多尺度清晰度、人像對焦、SQLite 增量快取與最佳推薦
 │       │   ├── color.rs               # 廣色域 ICC Profile 解析（desc / mluc）與 JPEG/PNG/EXIF 色彩空間偵測
 │       │   ├── copy_picks.rs          # 非破壞精選照片複製、同檔略過與衝突自動改名
-│       │   ├── export.rs              # CSV / JSON 與 quick-xml 標準 XMP Sidecar 讀寫合併
+│       │   ├── export.rs              # CSV / JSON 與 quick-xml 標準 XMP Sidecar 讀寫合併（含關鍵字與 IPTC）
+│       │   ├── faces.rs               # 選配離線 ArcFace MobileFaceNet（~13 MB）、5 點 Umeyama 對齊、f16 人臉聚類與 VIP 權重
+│       │   ├── makernotes.rs          # 純 Rust 四大家（Sony/Canon/Nikon/Fujifilm）+ SubjectArea AF 對焦點與旋轉校正解析器
+│       │   ├── midi.rs                # 跨平台原生 MIDI 輸入（macOS CoreMIDI / Windows WinMM via midir，Linux CI 零額外相依）
 │       │   ├── secondary.rs           # 雙螢幕獨立審片預覽視窗管理與即時狀態同步
 │       │   ├── semantic.rs            # 選配離線 SigLIP 2 Base INT8 ONNX（Apache 2.0）、tokenizers 1.0 多語分詞、SQLite f16 向量快取、Rayon 記憶體檢索／以圖找相似／快取稀疏鄰居視覺聚類
 │       │   └── updater.rs             # 手動 opt-in GitHub Releases 語意版本比對與安全開啟發行頁面
@@ -147,6 +152,11 @@ Cadris 採「前端管理檢視與互動狀態、Rust 負責檔案系統與持�
 | `commands::library` | `semantic_legacy_index_count` | 查詢圖庫中尚待升級的舊版 CLIP 索引筆數 |
 | `commands::library` | `find_similar_photos` | 以指定照片的 SigLIP 2 向量於記憶體中執行 Rayon 平行餘弦檢索找出視覺相似照片 |
 | `commands::library` | `cluster_visual_similarity` | 依相似度門檻（`0.70–0.99`）使用快取稀疏 k-NN 圖即時執行視覺場景連通分群 |
+| `commands::library` | `suggest_semantic_tags` | 以 SigLIP 2 文字編碼器與記憶體向量快取為目標照片產出離線零樣本自動標籤建議 |
+| `commands::library` | `face_id_model_status` / `download_face_id_model` / `delete_face_id_model` | 管理選配離線 ArcFace MobileFaceNet 人物辨識模型（BLAKE3 校驗） |
+| `commands::library` | `cluster_library_people` / `list_library_people` / `update_person_cluster` / `merge_person_clusters` | 執行增量人物聚類、列表、改名、設 VIP 主角與合併重複人物群組 |
+| `commands::decisions` | `save_keywords_batch` / `save_iptc_batch` | 批次更新關鍵字（附加／覆蓋／移除）與 IPTC 範本（可選合併已命名人物名稱） |
+| `commands::tools` | `list_midi_ports` / `connect_midi_port` / `disconnect_midi_port` / `connected_midi_port` | 枚舉並連線原生 MIDI 控制器（macOS CoreMIDI / Windows WinMM） |
 | `commands::decisions` | `save_decisions_batch` | 在單一交易中批次儲存旗標、寫入歷程並排入 Finder 標籤同步 |
 | `commands::decisions` | `save_ratings_batch` | 在單一交易中批次儲存星等（0–5）與歷程 |
 | `commands::decisions` | `save_color_labels_batch` | 批次儲存色彩標籤（紅／黃／藍／紫／清除）並同步至 macOS Finder 標籤 |
@@ -190,6 +200,8 @@ Cadris 採「前端管理檢視與互動狀態、Rust 負責檔案系統與持�
 - `cadris://ai-download-progress`：下載離線 ONNX 模型時的即時位元組進度與完成狀態。
 - `cadris://ai-analysis-progress`：執行 AI 品質分析時的逐張進度、使用引擎與完成狀態。
 - `cadris://semantic-download-progress`：下載離線 SigLIP 2 多語語意模型時的即時位元組進度與完成狀態。
+- `cadris://face-id-download-progress`：下載離線 ArcFace MobileFaceNet 人物辨識模型時的即時位元組進度與完成狀態。
+- `cadris://midi-input`：由 Rust `midir` 監聽並節流推播之原生 MIDI 按鍵與相對旋鈕事件。
 - `cadris://semantic-index-progress`：建立圖庫語意向量索引時的逐張進度與完成狀態。
 - `cadris://copy-picks-progress`：複製精選照片至目的地時的逐檔進度與完成狀態。
 - `cadris://secondary-sync`：同步主視窗選取照片、主題、旗標、色標與 1:1 狀態至副螢幕預覽視窗。
@@ -213,7 +225,7 @@ Cadris 採「前端管理檢視與互動狀態、Rust 負責檔案系統與持�
 
 ## 資料庫與圖庫安全性
 
-- 每個照片資料夾內的 `.cadris/manifest.sqlite` 使用 SQLite WAL 模式（目前 schema 版本為 13），保存照片索引（含 `color_space`）、全文搜尋表、旗標、星等、色彩標籤與單張備註、決策歷程、工作階段（含上次篩選條件 `active_filter`）、快照、連拍最佳照片、AI 分析結果快取（`ai_assistance_cache`）、選配離線 `f16` SigLIP 2 語意向量（`ai_semantic_embeddings`）、路徑遷移衝突、預覽失敗紀錄與原生同步佇列（含 `color_label`）。
+- 每個照片資料夾內的 `.cadris/manifest.sqlite` 使用 SQLite WAL 模式（目前 schema 版本為 14），保存照片索引（含 `color_space`、`af_points_json`、`focus_mode`、`shutter_count`、`film_simulation`）、全文搜尋表、旗標、星等、色彩標籤、單張備註、關鍵字與 IPTC 編目（`keywords_json`、`iptc_json`）、決策歷程、工作階段（含上次篩選條件 `active_filter`）、快照、連拍最佳照片、AI 分析結果快取（`ai_assistance_cache`）、選配離線 `f16` SigLIP 2 語意向量（`ai_semantic_embeddings`）、人物聚類與 `f16` 人臉向量（`person_clusters`、`face_embeddings`）、路徑遷移衝突、預覽失敗紀錄與原生同步佇列（含 `color_label`）。
 - **廣色域 ICC 完整保留**：`thumbnails/decode.rs` 在透過 Rust 解碼或 RAW 內嵌預覽重編 JPEG／PNG 縮圖時，會讀取來源 `icc_profile` 並原樣寫入輸出編碼器（`set_icc_profile`），讓 macOS WKWebView（ColorSync）與 Windows WebView2 精準呈現 Display P3／Adobe RGB 照片。
 - **非破壞性與安全防護**：核心流程永不移動、重新命名或刪除原始照片檔案；清除快取只會移除 `.cadris/thumbnails/`，不會動到 `manifest.sqlite` 或原始照片。所有外部開啟與資料夾定位在 Windows 採原生 Win32 API（`ShellExecuteW`／`SHOpenFolderAndSelectItems`）避免命令注入；`.cadris/thumbnails`、XMP 合併、Copy Picks 與報表匯出皆檢查符號連結逃逸；語意向量載入設 100,000 筆上限、驗證有限浮點數，超大圖庫分群改採線性滑動視窗並限制查詢長度（512 字元）。
 - **macOS Finder 標籤同步**：透過 `xattr` 讀寫 `com.apple.metadata:_kMDItemUserTags`（binary plist），透過 `native_sync_queue` 非同步單次合併寫入 `Cadris: Keep/Reject` 與 `Cadris: Red/Yellow/Blue/Purple` 標籤並完整保留其他既有標籤。失敗項目留在佇列供重試或修復。
@@ -226,6 +238,6 @@ Cadris 採「前端管理檢視與互動狀態、Rust 負責檔案系統與持�
 | 前端型別與打包 | `pnpm build` | TypeScript strict 檢查與 Vite 正式建置 |
 | 前端單元測試 | `pnpm test` | Vitest（Node 與 jsdom 環境）驗證 RAW 配對、連拍分組、多選、快取鍵、影像診斷、縮圖排程器與關鍵元件 |
 | 瀏覽器流程測試 | `pnpm test:e2e`（另於 macOS CI 以 `CADRIS_WEBKIT=1` 執行 WebKit 檢核） | Playwright 模擬 Tauri IPC 驗證鍵盤工作流、單張 1:1 縮放與 Retina 截圖像素清晰度、曝光／峰值疊層、AI 批次預覽、交付對話框與響應式版面 |
-| Rust 靜態與單元測試 | `cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test` | SQLite Schema v13（含色彩空間、AI 快取、`f16` SigLIP 2 語意向量與色標佇列）、路徑與符號連結安全、快取修剪、`original-v3` JPEG 95＋ICC、Canon CR3／RAF／TIFF 預覽、macOS `ImageIO`、Windows WIC（含 EXIF 旋轉）、`quick-xml` XMP 合併、Copy Picks、ONNX 動態批次／單次解碼管線與 Finder 標籤同步 |
+| Rust 靜態與單元測試 | `cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test` | SQLite Schema v14（含色彩空間、AF／MakerNotes、IPTC 關鍵字、AI 快取、`f16` 語意與人臉向量、VIP 人物聚類）、路徑與符號連結安全、快取修剪、`original-v3` JPEG 95＋ICC、四大家 MakerNotes 與旋轉校正、Canon CR3／RAF／TIFF 預覽、macOS `ImageIO`、Windows WIC、`quick-xml` 完整 IPTC XMP 合併、Copy Picks、ONNX 推論與 MIDI 訊息解析 |
 | CI 與雙平台發行統一管線 | `.github/workflows/ci.yml` | 單一工作流程僅於 `master` push、pull request 與手動觸發執行（不重複監聽 tag push），自動檢查三檔版本一致性與遠端標籤，通過前端、Rust、相依套件稽核、Windows 建置與 macOS WebKit Retina 檢查；偵測到新版本號時於同一輪直接產出 macOS（`.dmg`／`.app.tar.gz`）與 Windows（`.msi`／NSIS `.exe`）、`SHA256SUMS.txt` 並自動建立標籤與公開 GitHub Release |
 | 發行前實機驗收 | 見 [release-smoke-test.md](release-smoke-test.md) | 實體 macOS／Windows 封裝程式與真實 JPEG / HEIC / RAW 測試圖庫驗證 |

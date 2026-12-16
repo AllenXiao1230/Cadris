@@ -5,10 +5,18 @@ import {
   loadAutoAdvance,
   loadAutoAnalyzeOnOpen,
   loadAutoSyncXmp,
+  loadAutoTagVocabulary,
   loadBurstGapMs,
+  loadCodeReplacementDelimiter,
+  loadCodeReplacementRaw,
   loadExternalEditorPath,
   loadGridMode,
   loadGridSize,
+  loadHardwareBindings,
+  loadHardwareEnabled,
+  loadHardwarePreset,
+  loadIncludeNamedPeopleInXmp,
+  loadIptcTemplates,
   loadPreloadCount,
   loadPreviewProfile,
   loadRawCacheOnly,
@@ -18,7 +26,17 @@ import {
   loadVisualSimilarityThreshold,
 } from "../lib/preferences";
 import { clearThumbnailCache } from "../lib/thumbnailCache";
-import type { AiTier, GridMode, PreviewProfile, RecentLibrary, ShortcutMap, Theme } from "../types/photo";
+import type {
+  AiTier,
+  GridMode,
+  HardwareBindings,
+  HardwarePresetId,
+  IptcTemplate,
+  PreviewProfile,
+  RecentLibrary,
+  ShortcutMap,
+  Theme,
+} from "../types/photo";
 
 function writeStorage(key: string, value: string) {
   try {
@@ -44,6 +62,14 @@ export function usePreferences() {
   const [autoSyncXmp, setAutoSyncXmp] = useState(loadAutoSyncXmp);
   const [externalEditorPath, setExternalEditorPath] = useState(loadExternalEditorPath);
   const [recentLibraries, setRecentLibraries] = useState<RecentLibrary[]>(loadRecentLibraries);
+  const [iptcTemplates, setIptcTemplates] = useState<IptcTemplate[]>(loadIptcTemplates);
+  const [codeReplacementRaw, setCodeReplacementRaw] = useState(loadCodeReplacementRaw);
+  const [codeReplacementDelimiter, setCodeReplacementDelimiter] = useState(loadCodeReplacementDelimiter);
+  const [autoTagVocabulary, setAutoTagVocabulary] = useState<string[]>(loadAutoTagVocabulary);
+  const [includeNamedPeopleInXmp, setIncludeNamedPeopleInXmp] = useState(loadIncludeNamedPeopleInXmp);
+  const [hardwareEnabled, setHardwareEnabled] = useState(loadHardwareEnabled);
+  const [hardwarePreset, setHardwarePreset] = useState<HardwarePresetId>(loadHardwarePreset);
+  const [hardwareBindings, setHardwareBindings] = useState<HardwareBindings>(loadHardwareBindings);
   const [filmstripOpen, setFilmstripOpen] = useState<boolean>(() =>
     typeof window !== "undefined" ? window.innerWidth > 760 : true,
   );
@@ -71,6 +97,14 @@ export function usePreferences() {
   useEffect(() => { writeStorage("cadris.grid-mode", gridMode); }, [gridMode]);
 
   useEffect(() => { writeStorage("cadris.recent-libraries", JSON.stringify(recentLibraries)); }, [recentLibraries]);
+  useEffect(() => { writeStorage("cadris.iptc-templates", JSON.stringify(iptcTemplates)); }, [iptcTemplates]);
+  useEffect(() => { writeStorage("cadris.code-replacement-raw", codeReplacementRaw); }, [codeReplacementRaw]);
+  useEffect(() => { writeStorage("cadris.code-replacement-delimiter", codeReplacementDelimiter); }, [codeReplacementDelimiter]);
+  useEffect(() => { writeStorage("cadris.auto-tag-vocabulary", JSON.stringify(autoTagVocabulary)); }, [autoTagVocabulary]);
+  useEffect(() => { writeStorage("cadris.include-named-people-xmp", String(includeNamedPeopleInXmp)); }, [includeNamedPeopleInXmp]);
+  useEffect(() => { writeStorage("cadris.hardware-enabled", String(hardwareEnabled)); }, [hardwareEnabled]);
+  useEffect(() => { writeStorage("cadris.hardware-preset", hardwarePreset); }, [hardwarePreset]);
+  useEffect(() => { writeStorage("cadris.hardware-bindings", JSON.stringify(hardwareBindings)); }, [hardwareBindings]);
 
   const rememberRecentLibrary = useCallback((path: string, totalCount: number, reviewedCount: number) => {
     if (!path) return;
@@ -136,5 +170,21 @@ export function usePreferences() {
     toggleFilmstrip,
     showReviewHint,
     dismissReviewHint,
+    iptcTemplates,
+    setIptcTemplates,
+    codeReplacementRaw,
+    setCodeReplacementRaw,
+    codeReplacementDelimiter,
+    setCodeReplacementDelimiter,
+    autoTagVocabulary,
+    setAutoTagVocabulary,
+    includeNamedPeopleInXmp,
+    setIncludeNamedPeopleInXmp,
+    hardwareEnabled,
+    setHardwareEnabled,
+    hardwarePreset,
+    setHardwarePreset,
+    hardwareBindings,
+    setHardwareBindings,
   };
 }

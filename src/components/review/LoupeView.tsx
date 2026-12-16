@@ -1,4 +1,5 @@
 import { useLayoutEffect, useEffect, useRef, useState, type PointerEvent, type RefObject } from "react";
+import { expandCodeReplacements } from "../../lib/codeReplacement";
 import { colorLabels, defaultShortcuts, labels, LOUPE_MIN_SCALE } from "../../lib/constants";
 import { bytes, isMacPlatform, photoFormats, ratingLabel, shortcutLabel } from "../../lib/format";
 import { loupeFrame, measureLoupe } from "../../lib/loupe";
@@ -57,13 +58,19 @@ function FaceCropTile({
   return (
     <button
       type="button"
-      className={active ? "face-crop-tile active" : "face-crop-tile"}
+      className={
+        active
+          ? `face-crop-tile active${face.isVip ? " is-vip" : ""}`
+          : `face-crop-tile${face.isVip ? " is-vip" : ""}`
+      }
       onClick={onSelect}
-      aria-label={`跳至第 ${index + 1} 張人臉，清晰度 ${face.sharpnessScore}${face.eyesClosed ? "，疑似閉眼" : ""}`}
-      title={`點擊 1:1 聚焦人臉 #${index + 1}`}
+      aria-label={`跳至${face.personName ? ` ${face.personName}` : `第 ${index + 1} 張人臉`}，清晰度 ${face.sharpnessScore}${face.isVip ? "，VIP 主角" : ""}${face.eyesClosed ? "，疑似閉眼" : ""}`}
+      title={`點擊 1:1 聚焦${face.personName ? ` ${face.personName}` : `人臉 #${index + 1}`}`}
     >
       <canvas ref={canvasRef} width={64} height={64} aria-hidden="true" />
+      {face.isVip && <span className="face-crop-vip" aria-hidden="true">★</span>}
       <span className="face-crop-score">{face.sharpnessScore}</span>
+      {face.personName && <span className="face-crop-name">{face.personName}</span>}
       {face.eyesClosed && <span className="face-crop-blink">閉眼</span>}
     </button>
   );
@@ -84,6 +91,7 @@ type LoupeViewProps = {
   pan: { x: number; y: number };
   showClipping?: boolean;
   showFocusPeaking?: boolean;
+  showAfOverlay?: boolean;
   activeFaceIndex?: number;
   stageRef: RefObject<HTMLDivElement | null>;
   onStartPan: (event: PointerEvent<HTMLDivElement>) => void;
@@ -101,6 +109,9 @@ type LoupeViewProps = {
   onRestoreHistory: (entry: DecisionHistoryEntry) => void;
   onColorLabel?: (color: ColorLabel) => void;
   onSaveNote?: (relativePath: string, note: string) => void;
+  onSaveKeywords?: (relativePath: string, keywords: string[]) => void;
+  codeReplacementTable?: Record<string, string>;
+  codeReplacementDelimiter?: string;
   onRevealInFileManager?: () => void;
   onOpenExternalEditor?: () => void;
 };
@@ -120,6 +131,7 @@ export function LoupeView({
   pan,
   showClipping = false,
   showFocusPeaking = false,
+  showAfOverlay = false,
   activeFaceIndex = -1,
   stageRef,
   onStartPan,
@@ -137,6 +149,9 @@ export function LoupeView({
   onRestoreHistory,
   onColorLabel,
   onSaveNote,
+  onSaveKeywords,
+  codeReplacementTable,
+  codeReplacementDelimiter = "\\",
   onRevealInFileManager,
   onOpenExternalEditor,
 }: LoupeViewProps) {
@@ -145,6 +160,7 @@ export function LoupeView({
   const loadedImage = loaded?.image ?? null;
   const [histogram, setHistogram] = useState<HistogramData | null>(null);
   const [noteDraft, setNoteDraft] = useState(current.note ?? "");
+  const [keywordDraft, setKeywordDraft] = useState("");
   const noteTimerRef = useRef<number | null>(null);
   const overlayCanvasRef = useRef<HTMLCanvasElement>(null);
   const sampleCacheRef = useRef<{
@@ -387,6 +403,28 @@ export function LoupeView({
             style={frame}
           />
         )}
+        {showAfOverlay && current.afPoints && current.afPoints.length > 0 && (
+          <svg
+            className="loupe-af-overlay"
+            viewBox="0 0 1000 1000"
+            preserveAspectRatio="none"
+            aria-label={`顯示 ${current.afPoints.length} 個相機 AF 對焦點`}
+            style={frame}
+          >
+            {current.afPoints.map((pt, idx) => {
+              const rx = Math.max(0, (pt.x - pt.width / 2) * 1000);
+              const ry = Math.max(0, (pt.y - pt.height / 2) * 1000);
+              const rw = Math.max(18, pt.width * 1000);
+              const rh = Math.max(18, pt.height * 1000);
+              return (
+                <g key={idx} className={pt.active ? "af-box active" : "af-box"}>
+                  <rect x={rx} y={ry} width={rw} height={rh} rx={4} />
+                  <circle cx={pt.x * 1000} cy={pt.y * 1000} r={4} />
+                </g>
+              );
+            })}
+          </svg>
+        )}
       </div>
       <aside>
         <span className={`loupe-decision-pill ${current.decision}`}>{labels[current.decision]}</span>
@@ -467,6 +505,24 @@ export function LoupeView({
               "—"
             )}
           </dd>
+          {current.focusMode && (
+            <>
+              <dt>對焦模式</dt>
+              <dd>{current.focusMode}</dd>
+            </>
+          )}
+          {current.filmSimulation && (
+            <>
+              <dt>軟片模擬</dt>
+              <dd>{current.filmSimulation}</dd>
+            </>
+          )}
+          {current.shutterCount !== undefined && (
+            <>
+              <dt>快門數</dt>
+              <dd>{current.shutterCount.toLocaleString()}</dd>
+            </>
+          )}
           <dt>星等</dt><dd>{ratingLabel(current.rating)}</dd>
         </dl>
         {onColorLabel && (
@@ -497,14 +553,16 @@ export function LoupeView({
                 <textarea
                   rows={2}
                   value={noteDraft}
-                  placeholder="輸入交片或修圖備註（會同步至 XMP 描述）…"
+                  placeholder="輸入交片或修圖備註（支援 \代碼\ 展開，同步至 XMP 描述）…"
                   onChange={(event) => {
-                    const next = event.target.value;
-                    setNoteDraft(next);
+                    const expanded = codeReplacementTable
+                      ? expandCodeReplacements(event.target.value, codeReplacementTable, codeReplacementDelimiter).text
+                      : event.target.value;
+                    setNoteDraft(expanded);
                     if (noteTimerRef.current !== null) window.clearTimeout(noteTimerRef.current);
                     noteTimerRef.current = window.setTimeout(() => {
                       noteTimerRef.current = null;
-                      onSaveNote(current.relativePath, next);
+                      onSaveNote(current.relativePath, expanded);
                     }, 500);
                   }}
                   onBlur={() => {
@@ -518,6 +576,54 @@ export function LoupeView({
                   }}
                 />
               </label>
+            )}
+            {onSaveKeywords && (
+              <div className="photo-keywords-field">
+                <span>關鍵字（dc:subject）</span>
+                {(current.keywords ?? []).length > 0 && (
+                  <div className="photo-keyword-chips">
+                    {(current.keywords ?? []).map((kw) => (
+                      <span key={kw} className="photo-keyword-chip">
+                        {kw}
+                        <button
+                          type="button"
+                          aria-label={`移除關鍵字 ${kw}`}
+                          onClick={() =>
+                            onSaveKeywords(
+                              current.relativePath,
+                              (current.keywords ?? []).filter((item) => item !== kw),
+                            )
+                          }
+                        >
+                          ×
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+                <input
+                  type="text"
+                  value={keywordDraft}
+                  placeholder="輸入關鍵字按 Enter 新增（支援 \代碼\）…"
+                  onChange={(event) => {
+                    const expanded = codeReplacementTable
+                      ? expandCodeReplacements(event.target.value, codeReplacementTable, codeReplacementDelimiter).text
+                      : event.target.value;
+                    setKeywordDraft(expanded);
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.key !== "Enter" && event.key !== ",") return;
+                    event.preventDefault();
+                    const cleaned = keywordDraft.trim().replace(/^,+|,+$/g, "");
+                    if (!cleaned) return;
+                    const existing = current.keywords ?? [];
+                    if (!existing.some((item) => item.toLowerCase() === cleaned.toLowerCase())) {
+                      onSaveKeywords(current.relativePath, [...existing, cleaned]);
+                    }
+                    setKeywordDraft("");
+                  }}
+                />
+              </div>
             )}
           </section>
         )}

@@ -24,6 +24,7 @@ export function SettingsLayout({ library, migration, semantic, updates, onClose,
     { id: "import", label: "匯入決定", hidden: !library },
     { id: "editor", label: "外部修圖軟體" },
     { id: "shortcuts", label: "快捷鍵", divider: true },
+    { id: "hardware", label: "硬體控制器" },
     { id: "version", label: "版本與更新", hidden: !updates },
   ].filter((section) => !section.hidden);
 

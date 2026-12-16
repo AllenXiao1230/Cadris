@@ -1,8 +1,8 @@
-import { useState, type PointerEvent } from "react";
+import { useMemo, useState, type PointerEvent } from "react";
 import { labels } from "../../lib/constants";
 import { ratingLabel } from "../../lib/format";
 import { GLASS_CONTROL_GROUP_OPTICS } from "../../lib/glassOptics";
-import type { CompareRegion, Photo, PreviewProfile } from "../../types/photo";
+import type { AssistanceResult, CompareRegion, FaceFocusMetric, Photo, PreviewProfile } from "../../types/photo";
 import { CachedPhotoImage } from "../common/CachedPhotoImage";
 import { GlassLayer } from "../liquid-glass/glass-layer";
 
@@ -11,6 +11,7 @@ type CompareViewProps = {
   previewProfile: PreviewProfile;
   rawCacheOnly: boolean;
   photos: Photo[];
+  assistanceByPath?: Map<string, AssistanceResult>;
   zoom: boolean;
   pan: { x: number; y: number };
   onToggleZoom: () => void;
@@ -30,6 +31,7 @@ export function CompareView({
   previewProfile,
   rawCacheOnly,
   photos,
+  assistanceByPath,
   zoom,
   pan,
   onToggleZoom,
@@ -44,6 +46,57 @@ export function CompareView({
   onNudgePan,
 }: CompareViewProps) {
   const [region, setRegion] = useState<CompareRegion>("center");
+  const [faceAlignMode, setFaceAlignMode] = useState(false);
+
+  // Resolve the best shared person (preferring VIPs) across compared photos for side-by-side face comparison.
+  const faceTargets = useMemo(() => {
+    if (!assistanceByPath) return { available: false, targetPersonName: null as string | null, byPath: new Map<string, FaceFocusMetric>() };
+    const personFreq = new Map<number, { count: number; isVip: boolean; name: string }>();
+    let photosWithFace = 0;
+    for (const photo of photos) {
+      const faces = assistanceByPath.get(photo.relativePath)?.faces ?? [];
+      if (faces.length > 0) photosWithFace += 1;
+      const seenInPhoto = new Set<number>();
+      for (const face of faces) {
+        if (face.personId !== undefined && !seenInPhoto.has(face.personId)) {
+          seenInPhoto.add(face.personId);
+          const prev = personFreq.get(face.personId);
+          personFreq.set(face.personId, {
+            count: (prev?.count ?? 0) + 1,
+            isVip: Boolean(prev?.isVip || face.isVip),
+            name: face.personName ?? prev?.name ?? `人物 ${face.personId}`,
+          });
+        }
+      }
+    }
+    let chosenPersonId: number | null = null;
+    let chosenName: string | null = null;
+    let bestScore = -1;
+    for (const [pid, meta] of personFreq.entries()) {
+      if (meta.count < 2) continue;
+      const score = (meta.isVip ? 1000 : 0) + meta.count;
+      if (score > bestScore) {
+        bestScore = score;
+        chosenPersonId = pid;
+        chosenName = meta.name;
+      }
+    }
+    const byPath = new Map<string, FaceFocusMetric>();
+    for (const photo of photos) {
+      const faces = assistanceByPath.get(photo.relativePath)?.faces ?? [];
+      if (faces.length === 0) continue;
+      const matched =
+        (chosenPersonId !== null ? faces.find((f) => f.personId === chosenPersonId) : undefined)
+        ?? faces.find((f) => f.isVip)
+        ?? faces[0];
+      if (matched) byPath.set(photo.relativePath, matched);
+    }
+    return {
+      available: photosWithFace >= 2,
+      targetPersonName: chosenName,
+      byPath,
+    };
+  }, [assistanceByPath, photos]);
 
   const nudgeForKey = (key: string) => {
     if (key === "ArrowLeft") return { x: 48, y: 0 };
@@ -62,6 +115,18 @@ export function CompareView({
           <span>放大預覽後，拖曳或用方向鍵同步平移</span>
         </div>
         <div>
+          {faceTargets.available && (
+            <button
+              type="button"
+              aria-pressed={faceAlignMode}
+              onClick={() => setFaceAlignMode((prev) => !prev)}
+              title="自動鎖定每張照片同一位主角（優先 VIP）的臉部裁切並列對比"
+            >
+              {faceAlignMode
+                ? `取消同臉並排${faceTargets.targetPersonName ? `（${faceTargets.targetPersonName}）` : ""}`
+                : `同臉並排${faceTargets.targetPersonName ? `（${faceTargets.targetPersonName}）` : ""}`}
+            </button>
+          )}
           <button type="button" aria-pressed={zoom} onClick={onToggleZoom}>
             {zoom ? "整張檢視" : "放大預覽 1.8×"}
           </button>
@@ -138,11 +203,37 @@ export function CompareView({
                 rawCacheOnly={rawCacheOnly}
                 alt={photo.name}
                 draggable={false}
-                style={{ transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom ? 1.8 : 1})` }}
+                style={(() => {
+                  if (faceAlignMode) {
+                    const face = faceTargets.byPath.get(photo.relativePath);
+                    if (face) {
+                      const cx = ((face.x1 + face.x2) / 2) * 100;
+                      const cy = ((face.y1 + face.y2) / 2) * 100;
+                      const faceSpan = Math.max(face.x2 - face.x1, face.y2 - face.y1, 0.08);
+                      const faceScale = Math.min(5.5, Math.max(1.8, 0.52 / faceSpan));
+                      return {
+                        transformOrigin: `${cx.toFixed(1)}% ${cy.toFixed(1)}%`,
+                        transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${faceScale.toFixed(2)})`,
+                      };
+                    }
+                  }
+                  return { transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom ? 1.8 : 1})` };
+                })()}
               />
             </div>
             <footer>
-              <span>{photo.extension} · {ratingLabel(photo.rating)}</span>
+              <span>
+                {photo.extension} · {ratingLabel(photo.rating)}
+                {faceAlignMode && faceTargets.byPath.get(photo.relativePath) && (
+                  <>
+                    {" · "}
+                    {faceTargets.byPath.get(photo.relativePath)!.isVip ? "★ " : ""}
+                    {faceTargets.byPath.get(photo.relativePath)!.personName ?? "人臉"} 清晰{" "}
+                    {faceTargets.byPath.get(photo.relativePath)!.sharpnessScore}
+                    {faceTargets.byPath.get(photo.relativePath)!.eyesClosed ? "（閉眼）" : ""}
+                  </>
+                )}
+              </span>
               <span className={`compare-decision ${photo.decision}`}>{labels[photo.decision]}</span>
             </footer>
           </article>

@@ -116,10 +116,10 @@ export function useDeliveryTools({
     [copyingPicks, libraryGenerationRef, notify, root, setStatus],
   );
 
-  const syncInplaceXmp = useCallback(async () => {
+  const syncInplaceXmp = useCallback(async (includeNamedPeople = false) => {
     if (!root) return;
     try {
-      const result = await tauriApi.syncXmpSidecars(root);
+      const result = await tauriApi.syncXmpSidecars(root, undefined, includeNamedPeople);
       const summary = `已安全寫入／合併 ${result.written} 個同目錄 .xmp（略過 ${result.skipped} 張未修改）`;
       setStatus(summary);
       notify(summary);

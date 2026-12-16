@@ -1,7 +1,11 @@
 use crate::{
     core::{
         color::detect_color_space_from_head,
-        db::{index_photos, read_decision_extras, read_decisions, read_indexed_photos, DbState},
+        db::{
+            index_photos, read_decision_extras, read_decisions, read_indexed_photos, DbState,
+            DecisionMetadata,
+        },
+        makernotes::parse_makernotes,
         paths::{collect_photo_candidates, worker_count},
         sync::flush_native_sync_queue_detached,
         thumbnails::{
@@ -109,14 +113,46 @@ fn extract_photo_exif(exif: exif::Exif) -> PhotoExif {
         ],
         " × ",
     );
+    let image_w = exif
+        .get_field(exif::Tag::PixelXDimension, exif::In::PRIMARY)
+        .or_else(|| exif.get_field(exif::Tag::ImageWidth, exif::In::PRIMARY))
+        .and_then(|field| field.value.get_uint(0));
+    let image_h = exif
+        .get_field(exif::Tag::PixelYDimension, exif::In::PRIMARY)
+        .or_else(|| exif.get_field(exif::Tag::ImageLength, exif::In::PRIMARY))
+        .and_then(|field| field.value.get_uint(0));
+    let image_dims = match (image_w, image_h) {
+        (Some(w), Some(h)) if w > 0 && h > 0 => Some((w, h)),
+        _ => None,
+    };
+    let orientation_num = exif
+        .get_field(exif::Tag::Orientation, exif::In::PRIMARY)
+        .and_then(|field| field.value.get_uint(0))
+        .and_then(|value| u16::try_from(value).ok())
+        .unwrap_or(1);
+    let make_raw = metadata_value(&exif, exif::Tag::Make);
+    let maker_note_bytes = exif
+        .get_field(exif::Tag::MakerNote, exif::In::PRIMARY)
+        .and_then(|field| match &field.value {
+            exif::Value::Undefined(bytes, _) | exif::Value::Byte(bytes) => Some(bytes.as_slice()),
+            _ => None,
+        });
+    let subject_area_vals: Option<Vec<u32>> = exif
+        .get_field(exif::Tag::SubjectArea, exif::In::PRIMARY)
+        .and_then(|field| match &field.value {
+            exif::Value::Short(vals) => Some(vals.iter().map(|&v| u32::from(v)).collect()),
+            exif::Value::Long(vals) => Some(vals.clone()),
+            _ => None,
+        });
+    let maker_info = parse_makernotes(
+        make_raw.as_deref(),
+        maker_note_bytes,
+        subject_area_vals.as_deref(),
+        image_dims,
+        orientation_num,
+    );
     PhotoExif {
-        camera: join_metadata_values(
-            vec![
-                metadata_value(&exif, exif::Tag::Make),
-                metadata_value(&exif, exif::Tag::Model),
-            ],
-            " ",
-        ),
+        camera: join_metadata_values(vec![make_raw, metadata_value(&exif, exif::Tag::Model)], " "),
         lens: join_metadata_values(
             vec![
                 metadata_value(&exif, exif::Tag::LensMake),
@@ -160,6 +196,10 @@ fn extract_photo_exif(exif: exif::Exif) -> PhotoExif {
         ),
         orientation: metadata_value(&exif, exif::Tag::Orientation),
         color_space: None,
+        af_points: maker_info.af_points,
+        focus_mode: maker_info.focus_mode,
+        shutter_count: maker_info.shutter_count,
+        film_simulation: maker_info.film_simulation,
     }
 }
 
@@ -205,16 +245,16 @@ fn photo_from_exif(
     candidate: &ScanCandidate,
     exif: PhotoExif,
     decisions: &HashMap<String, (String, u8)>,
-    extras: &HashMap<String, (String, String)>,
+    extras: &HashMap<String, DecisionMetadata>,
 ) -> Photo {
     let (decision, rating) = decisions
         .get(&candidate.relative_path)
         .cloned()
         .unwrap_or_else(|| ("unreviewed".into(), 0));
-    let (color_label, note) = extras
+    let meta = extras
         .get(&candidate.relative_path)
         .cloned()
-        .unwrap_or_else(|| ("none".into(), String::new()));
+        .unwrap_or_default();
     Photo {
         name: candidate
             .path
@@ -244,10 +284,16 @@ fn photo_from_exif(
         shooting: exif.shooting,
         orientation: exif.orientation,
         color_space: exif.color_space,
+        af_points: exif.af_points,
+        focus_mode: exif.focus_mode,
+        shutter_count: exif.shutter_count,
+        film_simulation: exif.film_simulation,
         decision,
         rating,
-        color_label,
-        note,
+        color_label: meta.color_label,
+        note: meta.note,
+        keywords: meta.keywords,
+        iptc: meta.iptc,
     }
 }
 
@@ -256,16 +302,16 @@ fn photo_from_index(
     candidate: &ScanCandidate,
     indexed: &IndexedPhoto,
     decisions: &HashMap<String, (String, u8)>,
-    extras: &HashMap<String, (String, String)>,
+    extras: &HashMap<String, DecisionMetadata>,
 ) -> Photo {
     let (decision, rating) = decisions
         .get(&candidate.relative_path)
         .cloned()
         .unwrap_or_else(|| ("unreviewed".into(), 0));
-    let (color_label, note) = extras
+    let meta = extras
         .get(&candidate.relative_path)
         .cloned()
-        .unwrap_or_else(|| ("none".into(), String::new()));
+        .unwrap_or_default();
     Photo {
         path: root.join(&candidate.relative_path).to_string_lossy().into(),
         relative_path: candidate.relative_path.clone(),
@@ -285,10 +331,16 @@ fn photo_from_index(
         shooting: indexed.shooting.clone(),
         orientation: indexed.orientation.clone(),
         color_space: indexed.color_space.clone(),
+        af_points: indexed.af_points.clone(),
+        focus_mode: indexed.focus_mode.clone(),
+        shutter_count: indexed.shutter_count,
+        film_simulation: indexed.film_simulation.clone(),
         decision,
         rating,
-        color_label,
-        note,
+        color_label: meta.color_label,
+        note: meta.note,
+        keywords: meta.keywords,
+        iptc: meta.iptc,
     }
 }
 

@@ -6,6 +6,14 @@
 
 ## 2026-12-16
 
+### 任務 34　Phase 2 專業選片殺手功能組（`v0.12.0`）
+
+- **B1：VIP 人物識別聚類與同臉並排**：新增獨立選配離線人物辨識模型包（`immich-app/buffalo_s` `w600k_mbf.onnx` ~13 MB，鎖定不可變 Commit SHA 與 BLAKE3 校驗）；於 `ai.rs` 保留 SCRFD-10G 完整 5 點關鍵點、新增 `core/faces.rs` 實作精準 2D Umeyama 相似變換 112×112 對齊（Standard 自動退回臉框裁切）、SQLite Schema v14（`person_clusters` + `face_embeddings` `f16` 向量）增量聚類、VIP 主角權重（背景路人閉眼／失焦不影響 VIP 評分、`E` 鍵優先跳 VIP、`AiBatchApplyDialog` 加權 VIP）；新增延遲載入 `PeopleDialog.tsx`（改名、設 VIP、合併與人物篩選）、`LoupeView` 人物名稱與 VIP 星標，以及 `CompareView`「同臉並排」自動臉部鎖定對比。
+- **B2：純 Rust 相機 AF 對焦點疊層與深度 MakerNotes**：新增 `core/makernotes.rs` 零外部相依解析 Fujifilm、Sony、Canon、Nikon 主流機身 MakerNotes 與標準 EXIF `SubjectArea`，完整處理 EXIF Orientation `1`–`8` 座標旋轉校正並持久化於 Schema v14；單張檢視新增快捷鍵 `A`（整合於「輔助」選單與自訂快捷鍵）疊層繪製精準向量 AF 對焦框，側欄呈現對焦模式、快門數與軟片模擬。
+- **B3：IPTC 關鍵字範本、Code Replacement 與離線自動標籤**：擴充 `decisions`（`keywords_json`、`iptc_json`）與 `export.rs` `quick-xml` 管線，安全合併寫入與匯入 `dc:subject`、`lr:hierarchicalSubject`、`dc:creator`、`dc:rights`、`photoshop:City`/`Country`（可選併入 B1 已命名人物名稱，完整保留 ACR／Lightroom 調色參數）；新增 `codeReplacement.ts`（`Object.create(null)` 防原型鏈污染，於單張備註／關鍵字與彈窗支援 `\代碼\` 即時展開）、`semantic.rs` `suggest_semantic_tags_for_photos` 零樣本離線自動標籤，以及延遲載入 `IptcDialog.tsx` 三頁籤編目介面。
+- **B4：雙平台實體硬體控制器（Gamepad + 原生 MIDI）**：前端 `useHardwareController.ts` 以 Web Gamepad API 支援藍牙手把（8BitDo Micro／Joy-Con／Xbox／DualSense 預設、防連發與類比搖桿 1:1 平移）；後端新增 `core/midi.rs` 透過目標平台條件相依 `midir = "0.10"`（macOS CoreMIDI + Windows WinMM，Linux CI 零額外相依）推播節流 `cadris://midi-input` 事件，並於 `SettingsPage` 新增「硬體控制器」分區支援互動按鍵／旋鈕錄製。
+- **安全審查與驗證**：執行 `security-audit` Diff 審查並修補 3 項防護（`parseCodeReplacementTable` `Object.create(null)` 防 CWE-1321、`faces.rs` 控制字元過濾與合併上限、`semantic.rs` 請求路徑上限），另修正 E2E 未模擬 IPC 回應之陣列型別防禦；主題對比 `64/64`、TypeScript 建置、Vitest `41/41`、Playwright E2E `53/53`、`pnpm audit` 0 漏洞、`cargo fmt`、`cargo clippy --all-targets -- -D warnings` 0 警告與 Rust `53/53`（含真實 `w600k_mbf.onnx` BLAKE3 與推論驗證）全數通過。
+
 ### 任務 33　全面校對並同步專案文件至 `v0.11.0` 與統一 CI 狀態
 
 - 全面盤點並更新 `README.md`、`docs/architecture.md`、`docs/release-smoke-test.md`、`docs/performance-ui-review.md`、`docs/product.md` 與 `HANDOFF.md`。

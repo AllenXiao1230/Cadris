@@ -34,6 +34,7 @@ export const defaultShortcuts: ShortcutMap = {
   "toggle-filmstrip": "F",
   "toggle-clipping": "J",
   "toggle-focus-peaking": "P",
+  "toggle-af-overlay": "A",
   "cycle-face-focus": "E",
   grid: "G",
   "compare-toggle": "C",
@@ -75,6 +76,7 @@ export const shortcutGroups: { title: string; actions: { action: ShortcutAction;
       { action: "toggle-filmstrip", label: "切換單張底片帶" },
       { action: "toggle-clipping", label: "切換過曝／死黑警示" },
       { action: "toggle-focus-peaking", label: "切換對焦峰值" },
+      { action: "toggle-af-overlay", label: "切換相機 AF 對焦點" },
       { action: "cycle-face-focus", label: "人臉 1:1 巡檢" },
       { action: "grid", label: "圖庫檢視" },
       { action: "compare-toggle", label: "加入／移出比較" },
@@ -119,4 +121,6 @@ export const emptyAdvancedFilter: AdvancedFilter = {
   colorLabel: "all",
   preview: "all",
   assistance: "all",
+  keyword: "",
+  personId: null,
 };
