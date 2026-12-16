@@ -1,7 +1,7 @@
 import { useCallback, useLayoutEffect, useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent, type RefObject } from "react";
 import { expandCodeReplacements } from "../../lib/codeReplacement";
 import { colorLabels, defaultShortcuts, labels, LOUPE_MIN_SCALE } from "../../lib/constants";
-import { bytes, isMacPlatform, isRawExtension, photoFormats, ratingLabel, shortcutLabel } from "../../lib/format";
+import { bytes, isMacPlatform, isRawExtension, isVideoExtension, photoFormats, ratingLabel, shortcutLabel } from "../../lib/format";
 import { tauriApi } from "../../lib/tauriApi";
 import {
   clampExposureEv,
@@ -175,7 +175,11 @@ export function LoupeView({
   const [rawHistogram, setRawHistogram] = useState<RawHistogramData | null>(null);
   const [rawHistogramLoading, setRawHistogramLoading] = useState(false);
   const [rawHistogramError, setRawHistogramError] = useState<string | null>(null);
+  const [livePhotoPlaying, setLivePhotoPlaying] = useState(false);
+  const [livePhotoUrl, setLivePhotoUrl] = useState<string | null>(null);
   const isCurrentRaw = isRawExtension(current.extension);
+  const isCurrentVideo = isVideoExtension(current.extension);
+  const livePhotoCompanion = currentItem?.livePhotoVideo ?? null;
   const [exposureEv, setExposureEv] = useState(0);
   const [shadowBoost, setShadowBoost] = useState(0);
   const [channelMode, setChannelMode] = useState<ChannelInspectionMode>("rgb");
@@ -227,6 +231,8 @@ export function LoupeView({
     setRawHistogram(null);
     setRawHistogramError(null);
     setRawHistogramLoading(false);
+    setLivePhotoPlaying(false);
+    setLivePhotoUrl(null);
     onMetricsChangeRef.current?.(null);
     sampleCacheRef.current = null;
     histogramKeyRef.current = null;
@@ -302,6 +308,34 @@ export function LoupeView({
     if (key === "ArrowDown") return { x: 0, y: -48 };
     return null;
   };
+
+  useEffect(() => {
+    if (!livePhotoPlaying || !livePhotoCompanion || !root) {
+      setLivePhotoUrl(null);
+      return;
+    }
+    let cancelled = false;
+    void tauriApi
+      .thumbnailFor({
+        root,
+        relativePath: livePhotoCompanion.relativePath,
+        variant: "original",
+        profile: previewProfile,
+        cacheOnly: false,
+      })
+      .then((url) => {
+        if (!cancelled) setLivePhotoUrl(url ?? null);
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setLivePhotoUrl(null);
+          setLivePhotoPlaying(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [livePhotoPlaying, livePhotoCompanion, root, previewProfile]);
 
   useEffect(() => {
     if (!isCurrentRaw || histogramMode !== "raw" || !root) {
@@ -477,7 +511,34 @@ export function LoupeView({
           onLoad={(event) => handleImageLoad(event.currentTarget)}
           style={imageStyle}
         />
-        {useGpuPipeline && (
+        {livePhotoPlaying && livePhotoUrl && (
+          <video
+            className="loupe-live-photo-video"
+            src={livePhotoUrl}
+            autoPlay
+            playsInline
+            controls
+            style={frame}
+            onPointerDown={(event) => event.stopPropagation()}
+            onEnded={() => setLivePhotoPlaying(false)}
+          />
+        )}
+        {livePhotoCompanion && (
+          <button
+            type="button"
+            className={livePhotoPlaying ? "loupe-live-badge active" : "loupe-live-badge"}
+            aria-pressed={livePhotoPlaying}
+            onPointerDown={(event) => event.stopPropagation()}
+            onClick={(event) => {
+              event.stopPropagation();
+              setLivePhotoPlaying((playing) => !playing);
+            }}
+            title="播放 Apple Live Photo 動態影片"
+          >
+            LIVE
+          </button>
+        )}
+        {!isCurrentVideo && useGpuPipeline && (
           <GpuLoupeCanvas
             image={loadedImage}
             imageKey={gpuImageKey}
@@ -726,6 +787,14 @@ export function LoupeView({
             <>
               <dt>快門數</dt>
               <dd>{current.shutterCount.toLocaleString()}</dd>
+            </>
+          )}
+          {(current.gpsPlace || (current.gpsLat !== undefined && current.gpsLon !== undefined)) && (
+            <>
+              <dt>拍攝地點</dt>
+              <dd title={current.gpsLat !== undefined && current.gpsLon !== undefined ? `${current.gpsLat.toFixed(5)}, ${current.gpsLon.toFixed(5)}` : undefined}>
+                {current.gpsPlace ?? `${current.gpsLat?.toFixed(4)}, ${current.gpsLon?.toFixed(4)}`}
+              </dd>
             </>
           )}
           <dt>星等</dt><dd>{ratingLabel(current.rating)}</dd>

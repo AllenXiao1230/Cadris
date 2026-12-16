@@ -12,11 +12,12 @@ type Props = {
   onSmartCollection: (value: string) => void;
 };
 
-const values = (photos: Photo[], key: "camera" | "lens") => [...new Set(photos.map((photo) => photo[key]).filter((value): value is string => Boolean(value)))].sort();
+const values = (photos: Photo[], key: "camera" | "lens" | "gpsPlace") => [...new Set(photos.map((photo) => photo[key]).filter((value): value is string => Boolean(value)))].sort();
 
 export const activeFilterChips = (value: AdvancedFilter) => [
   value.camera && { key: "camera", label: `相機：${value.camera}` },
   value.lens && { key: "lens", label: `鏡頭：${value.lens}` },
+  value.location && { key: "location", label: `地點：${value.location}` },
   value.focal && { key: "focal", label: `焦段：${value.focal}` },
   value.iso && { key: "iso", label: `ISO：${value.iso}` },
   value.aperture && { key: "aperture", label: `光圈：${value.aperture}` },
@@ -27,6 +28,7 @@ export const activeFilterChips = (value: AdvancedFilter) => [
   value.maxSize && { key: "maxSize", label: `最大 ${value.maxSize} MB` },
   value.burstOnly && { key: "burstOnly", label: "連拍" },
   value.pairedOnly && { key: "pairedOnly", label: "RAW 配對" },
+  value.gpsOnly && { key: "gpsOnly", label: "含 GPS" },
   value.colorLabel !== "all" && { key: "colorLabel", label: `色標：${colorLabels[value.colorLabel]}` },
   value.preview !== "all" && { key: "preview", label: `預覽：${value.preview === "ready" ? "可用" : "失敗"}` },
   value.assistance !== "all" && {
@@ -41,6 +43,7 @@ export function AdvancedFilters({ value, photos, onChange, onReset, onClose, onS
   const clear = (key: keyof AdvancedFilter) => update(key, emptyAdvancedFilter[key]);
   const cameras = useMemo(() => values(photos, "camera"), [photos]);
   const lenses = useMemo(() => values(photos, "lens"), [photos]);
+  const locations = useMemo(() => values(photos, "gpsPlace"), [photos]);
   return (
     <section id="advanced-filters" className="advanced-filters" aria-label="進階篩選">
       <div className="advanced-filter-heading">
@@ -119,6 +122,7 @@ export function AdvancedFilters({ value, photos, onChange, onReset, onClose, onS
         <div className="advanced-filter-toggles">
           <label className="compact-toggle"><input type="checkbox" checked={value.burstOnly} onChange={(event) => update("burstOnly", event.target.checked)} />連拍</label>
           <label className="compact-toggle"><input type="checkbox" checked={value.pairedOnly} onChange={(event) => update("pairedOnly", event.target.checked)} />RAW 配對</label>
+          <label className="compact-toggle"><input type="checkbox" checked={Boolean(value.gpsOnly)} onChange={(event) => update("gpsOnly", event.target.checked)} />含 GPS</label>
         </div>
       </div>
       <details className="advanced-filter-disclosure">
@@ -126,6 +130,7 @@ export function AdvancedFilters({ value, photos, onChange, onReset, onClose, onS
         <div className="advanced-filter-grid">
           <label>相機<select value={value.camera} onChange={(event) => update("camera", event.target.value)}><option value="">全部</option>{cameras.map((camera) => <option key={camera}>{camera}</option>)}</select></label>
           <label>鏡頭<select value={value.lens} onChange={(event) => update("lens", event.target.value)}><option value="">全部</option>{lenses.map((lens) => <option key={lens}>{lens}</option>)}</select></label>
+          <label>地點（離線 GPS）<select value={value.location ?? ""} onChange={(event) => update("location", event.target.value)}><option value="">全部</option>{locations.map((place) => <option key={place}>{place}</option>)}</select></label>
           <label>焦段<input value={value.focal} onChange={(event) => update("focal", event.target.value)} placeholder="例如 35" /></label>
           <label>光圈<input value={value.aperture} onChange={(event) => update("aperture", event.target.value)} placeholder="例如 F2" /></label>
           <label>ISO<input value={value.iso} onChange={(event) => update("iso", event.target.value)} placeholder="例如 800" /></label>

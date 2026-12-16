@@ -6,6 +6,14 @@
 
 ## 2026-12-16
 
+### 任務 36　Phase 3B 生態延伸與三平台正式發行里程碑（`v1.0.0`）
+
+- **C4A：輕量短片（`.mp4`/`.mov`）與 Apple Live Photo（`HEIC+MOV`）HTTP Range 串流**：於 `protocol.rs` 實作 RFC 7233 HTTP `Range`（`206 Partial Content`、`416` 邊界檢查、`Accept-Ranges: bytes`、`Content-Range` 與單段 `4 MiB` 記憶體上限），於 `tauri.conf.json` 補齊 `media-src` CSP；擴充 `paths.rs`／`thumbnails/mod.rs`／`commands/library.rs` 直串影片（零 FFmpeg 依賴，並於 `ingest/planner.rs` 保持影片分類與 `scan.rs` 略過縮圖預熱）；前端 `library.ts` 自動配對同目錄同名 `HEIC`/`JPG` + `MOV` 為 Apple Live Photo，`CachedPhotoImage.tsx` 與 `LoupeView.tsx` 支援短片原生首幀／播映與 **`LIVE`** 互動播映切換。
+- **C4B：EXIF GPS 與 100% 離線全球城市篩選**：新增純 Rust `src-tauri/src/core/geo.rs` 解析 EXIF `GPSLatitude`/`GPSLongitude`（含 N/S/E/W 符號、`denom == 0` 與 Null Island `(0,0)` 過濾）並內建全球百餘主要城市與台灣縣市座標庫進行零連網反向地理編碼；SQLite 升級至 **Schema v15**（`gps_lat`、`gps_lon`、`gps_place`）；於 `AdvancedFilters.tsx`、搜尋列與 `LoupeView.tsx` EXIF 欄支援離線地點篩選、「僅含 GPS」開關與座標檢視。
+- **C4C：離線浮水印客戶挑片包（HTML → JSON 閉環）**：新增純 Rust `src-tauri/src/core/proofing.rs` 與 `export_proofing_pack` 指令（內建 5×7 像素字型純 Rust 浮水印壓印、純 Rust Base64 編碼、XSS 安全 `<script>` JSON 跳脫、`≤150` 張自動單檔 HTML / `>150` 張自動 `index.html + images/` 目錄包、路徑穿越／副檔名／符號連結防護）與延遲載入 `ProofingPackDialog.tsx`；客戶於任何瀏覽器完全離線挑選、給星與留言並匯出 `.json`，可直接以既有 `import_external_decisions(source: "json")` 回匯 Cadris。
+- **C5：`tauri-plugin-updater` 條件式簽章自動更新與官方 Linux 建置**：整合 `tauri-plugin-updater = "2"` 與 `install_app_update` 指令（編譯期注入 `CADRIS_UPDATER_PUBKEY` 時於設定頁提供一鍵簽章安裝，未簽章時無縫降級至 GitHub Releases 檢查，且 `SettingsPage` 動態讀取 `package.json` 版本號）；升級 `.github/workflows/ci.yml` 新增 `ubuntu-22.04`（`.AppImage` + `.deb`）三平台正式打包與條件式簽章 `latest.json` 產出。
+- **安全審查與驗證**：執行 Diff 安全審查並修補 `proofing.rs` 輸出路徑穿越／副檔名／`images` 子目錄符號連結檢核；`pnpm audit:dependencies` 0 漏洞、`pnpm test:contrast` 64/64、`pnpm build` 0 錯誤、Vitest `54/54`、Playwright E2E `56/56`、`cargo fmt --check`、`cargo clippy --all-targets -- -D warnings` 0 警告與 `cargo test` `66/66` 全數通過，正式升版發佈 **`v1.0.0`**。
+
 ### 任務 35　Phase 3A GPU 診斷、次世代格式／真 RAW 引擎與棚拍 Live Ingest（`v0.13.0`）
 
 - **C1：WebGL2 GPU Loupe 即時診斷管線**：新增 `src/lib/gpuLoupe.ts` 與 `src/components/review/GpuLoupeCanvas.tsx`，以單一 WebGL2 Fragment Shader 直接上傳 `HTMLImageElement` 紋理（零 CPU `getImageData` 複製），即時合成線性空間暫時 `±2 EV` 曝光模擬、亮部保護暗部提亮（`+1`–`+3`）、`R / G / B / 灰階` 單通道檢視、溢位警示（`J`）與全解析度 3×3 Sobel 對焦峰值（`P`），不支援 WebGL2 時自動退回 2D Canvas Worker 與 CSS 退路；於 `LoupeView.tsx` 整合「曝光／通道檢視」收合卡片與預設開啟的「切圖時自動歸零」（嚴守非破壞，絕不寫入原檔或 XMP）。

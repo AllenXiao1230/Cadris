@@ -2330,3 +2330,95 @@ dd { margin: 0; color: var(--ink); overflow-wrap: anywhere; }
   font-weight: 650;
   cursor: pointer;
 }
+
+/* Phase 3B (v1.0.0): Short Video / Live Photo, Offline GPS & Client Proofing Pack */
+.media-video-preview {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  border-radius: inherit;
+  background: var(--stage);
+}
+.stage video.loupe-image {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  max-width: 100%;
+  max-height: 100%;
+  width: auto;
+  height: auto;
+  border-radius: 14px;
+  box-shadow: 0 16px 45px var(--shadow);
+  z-index: 3;
+}
+.loupe-live-photo-video {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  border-radius: 14px;
+  object-fit: contain;
+  z-index: 5;
+  background: var(--black);
+}
+.loupe-live-badge {
+  position: absolute;
+  inset-block-start: 16px;
+  inset-inline-start: 16px;
+  z-index: 6;
+  padding: 4px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: var(--badge);
+  color: var(--ink);
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  cursor: pointer;
+}
+.loupe-live-badge.active {
+  border-color: var(--warning);
+  background: color-mix(in srgb, var(--warning) 22%, var(--badge));
+  color: var(--warning);
+}
+.proofing-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.proofing-form-grid label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.proofing-form-grid input,
+.proofing-form-grid select {
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--field);
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+}
+.proofing-status {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.proofing-status.success {
+  border-color: var(--success);
+  background: color-mix(in srgb, var(--success) 14%, var(--field));
+  color: var(--ink);
+}
+.proofing-status.error {
+  border-color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 14%, var(--field));
+  color: var(--ink);
+}

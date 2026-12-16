@@ -89,11 +89,11 @@ pub struct CachedScan {
 }
 
 pub fn classify_extension(ext_lower: &str) -> Option<(IngestMediaKind, bool)> {
-    if IMAGE_EXTENSIONS.contains(&ext_lower) || EXTRA_PHOTO_EXTENSIONS.contains(&ext_lower) {
-        return Some((IngestMediaKind::Photo, RAW_EXTENSIONS.contains(&ext_lower)));
-    }
     if VIDEO_EXTENSIONS.contains(&ext_lower) {
         return Some((IngestMediaKind::Video, false));
+    }
+    if IMAGE_EXTENSIONS.contains(&ext_lower) || EXTRA_PHOTO_EXTENSIONS.contains(&ext_lower) {
+        return Some((IngestMediaKind::Photo, RAW_EXTENSIONS.contains(&ext_lower)));
     }
     if SIDECAR_EXTENSIONS.contains(&ext_lower) {
         return Some((IngestMediaKind::Sidecar, false));

@@ -21,6 +21,8 @@ import type {
   Photo,
   PhotoIptc,
   PreviewProfile,
+  ProofingPackRequest,
+  ProofingPackResult,
   RawHistogramData,
   ReviewSession,
   ReviewSnapshot,
@@ -124,6 +126,8 @@ export const tauriApi = {
 
   exportDecisions: (root: string, format: "csv" | "json" | "xmp", destination: string) =>
     invoke<void>("export_decisions", { root, request: { format, destination } }),
+  exportProofingPack: (root: string, request: ProofingPackRequest) =>
+    invoke<ProofingPackResult>("export_proofing_pack", { root, request }),
   copyPicksToFolder: (
     root: string,
     request: { destination: string; relativePaths: string[]; preserveStructure: boolean },
@@ -225,6 +229,7 @@ export const tauriApi = {
   exportReportFile: (destination: string, content: string) =>
     invoke<void>("export_report_file", { destination, content }),
   checkAppUpdate: () => invoke<AppUpdateInfo>("check_app_update"),
+  installAppUpdate: () => invoke<string>("install_app_update"),
   openReleaseUrl: (url: string) => invoke<void>("open_release_url", { url }),
 
   openSecondaryDisplay: (initialState?: SecondaryDisplayState | null) =>

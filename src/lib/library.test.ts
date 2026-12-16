@@ -190,4 +190,19 @@ describe("photo library model", () => {
     expect(fallbackResult.groups).toHaveLength(1);
     expect(fallbackResult.groups[0].photos.map((p) => p.relativePath)).toEqual(["scene/a.JPG", "scene/b.JPG"]);
   });
+
+  it("pairs same-stem HEIC and MOV files as an Apple Live Photo while keeping standalone MP4 separate", () => {
+    const photos = [
+      photo("trip/IMG_001.HEIC", "HEIC"),
+      photo("trip/IMG_001.MOV", "MOV"),
+      photo("trip/CLIP_002.MP4", "MP4"),
+    ];
+    const items = buildLibraryItems(photos, indexPhotos(photos));
+    expect(items).toHaveLength(2);
+    expect(items[0].kind).toBe("pair");
+    expect(items[0].primary.relativePath).toBe("trip/IMG_001.HEIC");
+    expect(items[0].livePhotoVideo?.relativePath).toBe("trip/IMG_001.MOV");
+    expect(items[1].kind).toBe("photo");
+    expect(items[1].primary.relativePath).toBe("trip/CLIP_002.MP4");
+  });
 });

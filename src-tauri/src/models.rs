@@ -112,6 +112,12 @@ pub struct Photo {
     pub shutter_count: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub film_simulation: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gps_lat: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gps_lon: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gps_place: Option<String>,
     pub decision: String,
     pub rating: u8,
     pub color_label: String,
@@ -430,6 +436,9 @@ pub struct IndexedPhoto {
     pub focus_mode: Option<String>,
     pub shutter_count: Option<u32>,
     pub film_simulation: Option<String>,
+    pub gps_lat: Option<f64>,
+    pub gps_lon: Option<f64>,
+    pub gps_place: Option<String>,
     pub fingerprint: Option<String>,
 }
 
@@ -459,6 +468,9 @@ pub struct PhotoExif {
     pub focus_mode: Option<String>,
     pub shutter_count: Option<u32>,
     pub film_simulation: Option<String>,
+    pub gps_lat: Option<f64>,
+    pub gps_lon: Option<f64>,
+    pub gps_place: Option<String>,
 }
 
 #[derive(Clone, Serialize)]
@@ -467,6 +479,7 @@ pub struct AppUpdateInfo {
     pub current_version: String,
     pub latest_version: Option<String>,
     pub has_update: bool,
+    pub can_install_in_app: bool,
     pub release_url: String,
     pub release_notes: Option<String>,
     pub published_at: Option<String>,
@@ -611,4 +624,24 @@ pub struct RawHistogramData {
     pub width: u32,
     pub height: u32,
     pub camera_model: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProofingPackRequest {
+    pub relative_paths: Vec<String>,
+    pub destination: String,
+    pub title: String,
+    pub watermark_text: String,
+    pub max_edge: u32,
+    pub mode: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProofingPackResult {
+    pub output_path: String,
+    pub exported: usize,
+    pub skipped: usize,
+    pub mode: String,
 }

@@ -1,3 +1,4 @@
+import packageMeta from "../../../package.json";
 import {
   formatHardwareInputKey,
   HARDWARE_ACTION_LABELS,
@@ -123,8 +124,10 @@ type SettingsPageProps = {
   onDisconnectMidiPort?: () => void;
   updateInfo?: AppUpdateInfo | null;
   checkingUpdate?: boolean;
+  installingUpdate?: boolean;
   updateError?: string | null;
   onCheckUpdate?: () => void;
+  onInstallUpdate?: () => void;
   onOpenReleasePage?: (url: string) => void;
 };
 
@@ -219,8 +222,10 @@ export function SettingsPage({
   onDisconnectMidiPort,
   updateInfo = null,
   checkingUpdate = false,
+  installingUpdate = false,
   updateError = null,
   onCheckUpdate,
+  onInstallUpdate,
   onOpenReleasePage,
 }: SettingsPageProps) {
   return (
@@ -965,17 +970,26 @@ export function SettingsPage({
               <p>只有按下「檢查更新」時，Cadris 才會連線至 GitHub Releases 查詢版本。</p>
             </SettingsHelp>
             <div>
-              <button type="button" disabled={checkingUpdate} onClick={onCheckUpdate}>
+              <button type="button" disabled={checkingUpdate || installingUpdate} onClick={onCheckUpdate}>
                 {checkingUpdate ? "檢查中…" : "檢查更新"}
               </button>
+              {updateInfo?.hasUpdate && updateInfo.canInstallInApp && onInstallUpdate && (
+                <button type="button" className="primary" disabled={installingUpdate} onClick={onInstallUpdate}>
+                  {installingUpdate ? "下載驗證中…" : `立即安裝 v${updateInfo.latestVersion}`}
+                </button>
+              )}
               {updateInfo?.hasUpdate && onOpenReleasePage && (
-                <button type="button" className="primary" onClick={() => onOpenReleasePage(updateInfo.releaseUrl)}>
+                <button
+                  type="button"
+                  className={updateInfo.canInstallInApp ? "" : "primary"}
+                  onClick={() => onOpenReleasePage(updateInfo.releaseUrl)}
+                >
                   前往下載 v{updateInfo.latestVersion}
                 </button>
               )}
             </div>
           </div>
-          <p className="settings-note">目前版本：v{updateInfo?.currentVersion ?? "0.12.0"}</p>
+          <p className="settings-note">目前版本：v{updateInfo?.currentVersion ?? packageMeta.version}</p>
           {updateInfo && (
             <p className="settings-note" role="status">
               {updateInfo.message}

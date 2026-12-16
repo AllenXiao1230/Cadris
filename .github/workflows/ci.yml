@@ -137,9 +137,16 @@ jobs:
             os: windows-latest
             target: x86_64-pc-windows-msvc
             bundles: msi,nsis
+          - platform: linux-x64
+            os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            bundles: appimage,deb
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
+      - name: Install Linux desktop build dependencies
+        if: matrix.platform == 'linux-x64'
+        run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libfuse2
       - uses: pnpm/action-setup@v6
         with:
           version: 11
@@ -176,6 +183,7 @@ jobs:
           SECRET_APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           SECRET_TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           SECRET_TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          SECRET_TAURI_SIGNING_PUBLIC_KEY: ${{ secrets.TAURI_SIGNING_PUBLIC_KEY }}
         run: |
           set -euo pipefail
           if [[ -n "${SECRET_APPLE_CERTIFICATE:-}" ]]; then export APPLE_CERTIFICATE="$SECRET_APPLE_CERTIFICATE"; fi
@@ -192,9 +200,16 @@ jobs:
           if [[ -n "${SECRET_APPLE_ID:-}" ]]; then export APPLE_ID="$SECRET_APPLE_ID"; fi
           if [[ -n "${SECRET_APPLE_PASSWORD:-}" ]]; then export APPLE_PASSWORD="$SECRET_APPLE_PASSWORD"; fi
           if [[ -n "${SECRET_APPLE_TEAM_ID:-}" ]]; then export APPLE_TEAM_ID="$SECRET_APPLE_TEAM_ID"; fi
-          if [[ -n "${SECRET_TAURI_SIGNING_PRIVATE_KEY:-}" ]]; then export TAURI_SIGNING_PRIVATE_KEY="$SECRET_TAURI_SIGNING_PRIVATE_KEY"; fi
-          if [[ -n "${SECRET_TAURI_SIGNING_PRIVATE_KEY_PASSWORD:-}" ]]; then export TAURI_SIGNING_PRIVATE_KEY_PASSWORD="$SECRET_TAURI_SIGNING_PRIVATE_KEY_PASSWORD"; fi
-          pnpm tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}
+          EXTRA_ARGS=()
+          if [[ -n "${SECRET_TAURI_SIGNING_PRIVATE_KEY:-}" && -n "${SECRET_TAURI_SIGNING_PUBLIC_KEY:-}" ]]; then
+            export TAURI_SIGNING_PRIVATE_KEY="$SECRET_TAURI_SIGNING_PRIVATE_KEY"
+            export CADRIS_UPDATER_PUBKEY="$SECRET_TAURI_SIGNING_PUBLIC_KEY"
+            if [[ -n "${SECRET_TAURI_SIGNING_PRIVATE_KEY_PASSWORD:-}" ]]; then
+              export TAURI_SIGNING_PRIVATE_KEY_PASSWORD="$SECRET_TAURI_SIGNING_PRIVATE_KEY_PASSWORD"
+            fi
+            EXTRA_ARGS+=(--config '{"bundle":{"createUpdaterArtifacts":true}}')
+          fi
+          pnpm tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} "${EXTRA_ARGS[@]}"
           bash scripts/verify-macos-bundle.sh "src-tauri/target/${{ matrix.target }}/release/bundle"
       - name: Build Tauri binary (Windows, non-release)
         if: matrix.os == 'windows-latest' && needs.detect.outputs.should_release != 'true'
@@ -205,15 +220,42 @@ jobs:
         env:
           SECRET_TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           SECRET_TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          SECRET_TAURI_SIGNING_PUBLIC_KEY: ${{ secrets.TAURI_SIGNING_PUBLIC_KEY }}
         run: |
           $ErrorActionPreference = 'Stop'
-          if (-not [string]::IsNullOrEmpty($env:SECRET_TAURI_SIGNING_PRIVATE_KEY)) {
+          $extraArgs = @()
+          if (-not [string]::IsNullOrEmpty($env:SECRET_TAURI_SIGNING_PRIVATE_KEY) -and -not [string]::IsNullOrEmpty($env:SECRET_TAURI_SIGNING_PUBLIC_KEY)) {
             $env:TAURI_SIGNING_PRIVATE_KEY = $env:SECRET_TAURI_SIGNING_PRIVATE_KEY
+            $env:CADRIS_UPDATER_PUBKEY = $env:SECRET_TAURI_SIGNING_PUBLIC_KEY
+            if (-not [string]::IsNullOrEmpty($env:SECRET_TAURI_SIGNING_PRIVATE_KEY_PASSWORD)) {
+              $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = $env:SECRET_TAURI_SIGNING_PRIVATE_KEY_PASSWORD
+            }
+            $extraArgs += @('--config', '{"bundle":{"createUpdaterArtifacts":true}}')
           }
-          if (-not [string]::IsNullOrEmpty($env:SECRET_TAURI_SIGNING_PRIVATE_KEY_PASSWORD)) {
-            $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = $env:SECRET_TAURI_SIGNING_PRIVATE_KEY_PASSWORD
-          }
-          pnpm tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}
+          pnpm tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} @extraArgs
+      - name: Build Tauri binary (Linux, non-release)
+        if: matrix.platform == 'linux-x64' && needs.detect.outputs.should_release != 'true'
+        run: pnpm tauri build --no-bundle
+      - name: Build Tauri release bundles (Linux)
+        if: matrix.platform == 'linux-x64' && needs.detect.outputs.should_release == 'true'
+        shell: bash
+        env:
+          NO_STRIP: 'true'
+          SECRET_TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          SECRET_TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          SECRET_TAURI_SIGNING_PUBLIC_KEY: ${{ secrets.TAURI_SIGNING_PUBLIC_KEY }}
+        run: |
+          set -euo pipefail
+          EXTRA_ARGS=()
+          if [[ -n "${SECRET_TAURI_SIGNING_PRIVATE_KEY:-}" && -n "${SECRET_TAURI_SIGNING_PUBLIC_KEY:-}" ]]; then
+            export TAURI_SIGNING_PRIVATE_KEY="$SECRET_TAURI_SIGNING_PRIVATE_KEY"
+            export CADRIS_UPDATER_PUBKEY="$SECRET_TAURI_SIGNING_PUBLIC_KEY"
+            if [[ -n "${SECRET_TAURI_SIGNING_PRIVATE_KEY_PASSWORD:-}" ]]; then
+              export TAURI_SIGNING_PRIVATE_KEY_PASSWORD="$SECRET_TAURI_SIGNING_PRIVATE_KEY_PASSWORD"
+            fi
+            EXTRA_ARGS+=(--config '{"bundle":{"createUpdaterArtifacts":true}}')
+          fi
+          pnpm tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} "${EXTRA_ARGS[@]}"
       - name: Upload ad-hoc macOS test DMG (non-release)
         if: matrix.os == 'macos-latest' && github.event_name == 'push' && needs.detect.outputs.should_release != 'true'
         uses: actions/upload-artifact@v7
@@ -231,7 +273,12 @@ jobs:
           BUNDLE_DIR="src-tauri/target/${{ matrix.target }}/release/bundle"
           mkdir -p release-assets
           cp "$BUNDLE_DIR"/dmg/*.dmg release-assets/
-          tar -czf "release-assets/Cadris_${VERSION}_aarch64.app.tar.gz" -C "$BUNDLE_DIR/macos" Cadris.app
+          if ls "$BUNDLE_DIR"/macos/*.app.tar.gz >/dev/null 2>&1; then
+            cp "$BUNDLE_DIR"/macos/*.app.tar.gz release-assets/
+            cp "$BUNDLE_DIR"/macos/*.app.tar.gz.sig release-assets/ || true
+          else
+            tar -czf "release-assets/Cadris_${VERSION}_aarch64.app.tar.gz" -C "$BUNDLE_DIR/macos" Cadris.app
+          fi
           ls -lh release-assets
       - name: Stage Windows release assets
         if: matrix.os == 'windows-latest' && needs.detect.outputs.should_release == 'true'
@@ -242,7 +289,19 @@ jobs:
           New-Item -ItemType Directory -Force -Path release-assets | Out-Null
           Copy-Item "$bundleDir/msi/*.msi" -Destination release-assets/
           Copy-Item "$bundleDir/nsis/*.exe" -Destination release-assets/
+          Get-ChildItem "$bundleDir/nsis/*.sig" -ErrorAction SilentlyContinue | Copy-Item -Destination release-assets/
           Get-ChildItem release-assets
+      - name: Stage Linux release assets
+        if: matrix.platform == 'linux-x64' && needs.detect.outputs.should_release == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          BUNDLE_DIR="src-tauri/target/${{ matrix.target }}/release/bundle"
+          mkdir -p release-assets
+          cp "$BUNDLE_DIR"/appimage/*.AppImage release-assets/
+          cp "$BUNDLE_DIR"/appimage/*.AppImage.sig release-assets/ 2>/dev/null || true
+          cp "$BUNDLE_DIR"/deb/*.deb release-assets/
+          ls -lh release-assets
       - name: Upload release installer artifacts
         if: needs.detect.outputs.should_release == 'true'
         uses: actions/upload-artifact@v7
@@ -265,6 +324,50 @@ jobs:
           pattern: release-*
           path: release-assets
           merge-multiple: true
+      - name: Generate signed updater manifest (latest.json)
+        env:
+          VERSION: ${{ needs.detect.outputs.version }}
+          TAG: ${{ needs.detect.outputs.tag }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          node - <<'EOF'
+          const fs = require('fs');
+          const path = require('path');
+          const dir = 'release-assets';
+          const files = fs.readdirSync(dir);
+          const version = process.env.VERSION;
+          const tag = process.env.TAG;
+          const repo = process.env.GH_REPO;
+          const base = `https://github.com/${repo}/releases/download/${tag}`;
+          const platforms = {};
+          const addPlatform = (key, pattern) => {
+            const sig = files.find((f) => pattern.test(f));
+            if (!sig) return;
+            const bin = sig.slice(0, -4);
+            if (!files.includes(bin)) return;
+            platforms[key] = {
+              signature: fs.readFileSync(path.join(dir, sig), 'utf8').trim(),
+              url: `${base}/${encodeURIComponent(bin)}`,
+            };
+          };
+          addPlatform('darwin-aarch64', /\.app\.tar\.gz\.sig$/);
+          addPlatform('windows-x86_64', /-setup\.exe\.sig$/);
+          addPlatform('linux-x86_64', /\.AppImage\.sig$/);
+          if (Object.keys(platforms).length > 0) {
+            const manifest = {
+              version,
+              notes: `Cadris ${tag}`,
+              pub_date: new Date().toISOString(),
+              platforms,
+            };
+            fs.writeFileSync(path.join(dir, 'latest.json'), JSON.stringify(manifest, null, 2) + '\n');
+            console.log('Generated latest.json for platforms:', Object.keys(platforms).join(', '));
+          } else {
+            console.log('No updater .sig artifacts found; skipping latest.json generation.');
+          }
+          EOF
       - name: Generate SHA-256 checksums
         shell: bash
         run: |

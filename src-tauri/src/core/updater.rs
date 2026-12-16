@@ -1,12 +1,25 @@
 use crate::models::AppUpdateInfo;
 use std::time::Duration;
+use tauri_plugin_updater::UpdaterExt;
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 
 const CURRENT_APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 const GITHUB_LATEST_RELEASE_URL: &str =
     "https://api.github.com/repos/AllenXiao1230/Cadris/releases/latest";
+const GITHUB_UPDATER_ENDPOINT: &str =
+    "https://github.com/AllenXiao1230/Cadris/releases/latest/download/latest.json";
 const GITHUB_RELEASES_PAGE: &str = "https://github.com/AllenXiao1230/Cadris/releases";
 const ALLOWED_RELEASE_URL_PREFIX: &str = "https://github.com/AllenXiao1230/Cadris/";
+
+pub fn updater_pubkey() -> Option<&'static str> {
+    option_env!("CADRIS_UPDATER_PUBKEY")
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+}
+
+pub fn signed_updater_configured() -> bool {
+    updater_pubkey().is_some()
+}
 
 #[derive(serde::Deserialize)]
 struct GitHubReleaseResponse {
@@ -91,6 +104,7 @@ pub fn check_latest_release() -> Result<AppUpdateInfo, String> {
             current_version: CURRENT_APP_VERSION.into(),
             latest_version: None,
             has_update: false,
+            can_install_in_app: false,
             release_url: GITHUB_RELEASES_PAGE.into(),
             release_notes: None,
             published_at: None,
@@ -141,9 +155,40 @@ pub fn check_latest_release() -> Result<AppUpdateInfo, String> {
         current_version: CURRENT_APP_VERSION.into(),
         latest_version: Some(latest_clean),
         has_update,
+        can_install_in_app: has_update && signed_updater_configured(),
         release_url,
         release_notes,
         published_at: parsed.published_at,
         message,
     })
+}
+
+pub async fn install_signed_update(app: tauri::AppHandle) -> Result<String, String> {
+    let Some(pubkey) = updater_pubkey() else {
+        return Err(
+            "此版本未啟用應用程式內簽章更新金鑰，請點擊「前往下載」從 GitHub Releases 取得安裝檔。"
+                .into(),
+        );
+    };
+    let endpoint = tauri::Url::parse(GITHUB_UPDATER_ENDPOINT)
+        .map_err(|error| format!("更新端點設定無效：{error}"))?;
+    let updater = app
+        .updater_builder()
+        .pubkey(pubkey)
+        .endpoints(vec![endpoint])
+        .map_err(|error| format!("無法建立更新器端點：{error}"))?
+        .build()
+        .map_err(|error| format!("無法初始化簽章更新器：{error}"))?;
+    let Some(update) = updater
+        .check()
+        .await
+        .map_err(|error| format!("檢查簽章更新失敗：{error}"))?
+    else {
+        return Ok(format!("目前已是最新版本 v{CURRENT_APP_VERSION}"));
+    };
+    update
+        .download_and_install(|_, _| {}, || {})
+        .await
+        .map_err(|error| format!("下載或驗證簽章更新失敗：{error}"))?;
+    app.restart();
 }

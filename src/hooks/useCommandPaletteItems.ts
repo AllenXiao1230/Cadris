@@ -45,6 +45,7 @@ type UseCommandPaletteItemsOptions = {
   openPeopleDialog?: () => void;
   peopleCount?: number;
   openIptcDialog?: () => void;
+  openProofingPack?: () => void;
   openIngest?: () => void;
   ingestRunning?: boolean;
   liveIngest?: boolean;
@@ -111,6 +112,7 @@ export function useCommandPaletteItems({
   openPeopleDialog,
   peopleCount = 0,
   openIptcDialog,
+  openProofingPack,
   openIngest,
   ingestRunning = false,
   liveIngest = false,
@@ -327,6 +329,16 @@ export function useCommandPaletteItems({
         disabled: !root || !hasPhotos,
         onSelect: () => { setSettings(false); openCopyPicks(); },
       },
+      ...(openProofingPack
+        ? [{
+            id: "action:proofing-pack",
+            group: "交付",
+            label: "匯出離線客戶挑片包（浮水印 HTML）…",
+            keywords: "proofing client html watermark offline export 挑片 客戶 浮水印 離線",
+            disabled: !root || !hasPhotos,
+            onSelect: () => { setSettings(false); openProofingPack(); },
+          }]
+        : []),
       {
         id: "action:sync-xmp-inplace",
         group: "交付",
@@ -527,6 +539,7 @@ export function useCommandPaletteItems({
     toggleFilmstrip,
     visualGroupCount,
     openAnalyticsReport,
+    openProofingPack,
     secondaryOpen,
     toggleSecondaryDisplay,
     semanticIndexedCount,

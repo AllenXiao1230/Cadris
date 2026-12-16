@@ -23,7 +23,7 @@ use crate::{
         },
         thumbnails::{
             build_thumbnail_with_refresh, cache_mime_for_path, original_image_source,
-            ForegroundThumbnailGuard, THUMBNAIL_POOL,
+            original_video_source, ForegroundThumbnailGuard, THUMBNAIL_POOL,
         },
         watcher::{start_watching, LibraryWatchState},
     },
@@ -62,6 +62,9 @@ pub async fn thumbnail_for(
             let _foreground_guard = ForegroundThumbnailGuard::enter();
             let cache_only = cache_only.unwrap_or(false);
             let result = (|| -> Result<Option<String>, String> {
+                if let Some(video_source) = original_video_source(&root, &relative_path)? {
+                    return register_preview_source(&preview_state, video_source).map(Some);
+                }
                 if matches!(variant, ThumbnailVariant::Original) {
                     if let Some(source) = original_image_source(&root, &relative_path)? {
                         return register_preview_source(&preview_state, source).map(Some);

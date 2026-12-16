@@ -5,6 +5,7 @@ use crate::{
             index_photos, read_decision_extras, read_decisions, read_indexed_photos, DbState,
             DecisionMetadata,
         },
+        geo::{parse_exif_gps, reverse_geocode_offline},
         makernotes::parse_makernotes,
         paths::{collect_photo_candidates, worker_count},
         sync::flush_native_sync_queue_detached,
@@ -151,6 +152,8 @@ fn extract_photo_exif(exif: exif::Exif) -> PhotoExif {
         image_dims,
         orientation_num,
     );
+    let gps = parse_exif_gps(&exif);
+    let gps_place = gps.map(|(lat, lon)| reverse_geocode_offline(lat, lon));
     PhotoExif {
         camera: join_metadata_values(vec![make_raw, metadata_value(&exif, exif::Tag::Model)], " "),
         lens: join_metadata_values(
@@ -200,6 +203,9 @@ fn extract_photo_exif(exif: exif::Exif) -> PhotoExif {
         focus_mode: maker_info.focus_mode,
         shutter_count: maker_info.shutter_count,
         film_simulation: maker_info.film_simulation,
+        gps_lat: gps.map(|(lat, _)| lat),
+        gps_lon: gps.map(|(_, lon)| lon),
+        gps_place,
     }
 }
 
@@ -288,6 +294,9 @@ fn photo_from_exif(
         focus_mode: exif.focus_mode,
         shutter_count: exif.shutter_count,
         film_simulation: exif.film_simulation,
+        gps_lat: exif.gps_lat,
+        gps_lon: exif.gps_lon,
+        gps_place: exif.gps_place,
         decision,
         rating,
         color_label: meta.color_label,
@@ -335,6 +344,9 @@ fn photo_from_index(
         focus_mode: indexed.focus_mode.clone(),
         shutter_count: indexed.shutter_count,
         film_simulation: indexed.film_simulation.clone(),
+        gps_lat: indexed.gps_lat,
+        gps_lon: indexed.gps_lon,
+        gps_place: indexed.gps_place.clone(),
         decision,
         rating,
         color_label: meta.color_label,
@@ -898,6 +910,7 @@ pub fn scan_library_worker(
     // Warm missing grid thumbnails in library order on a dedicated low-priority pool.
     let warmup_items = photos
         .iter()
+        .filter(|photo| !crate::core::paths::is_video_extension(&photo.extension))
         .map(|photo| (photo.relative_path.clone(), photo.size, photo.modified_at))
         .collect::<Vec<_>>();
     spawn_background_thumbnail_warmup(app, root, root_display, warmup_items, profile, db);

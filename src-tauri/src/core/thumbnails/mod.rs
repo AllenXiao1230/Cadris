@@ -137,8 +137,29 @@ fn original_image_mime(extension: &str) -> Option<&'static str> {
         "png" => Some("image/png"),
         "webp" => Some("image/webp"),
         "avif" => Some("image/avif"),
+        "mp4" => Some("video/mp4"),
+        "mov" => Some("video/quicktime"),
         _ => None,
     }
+}
+
+pub fn original_video_source(
+    root: &Path,
+    relative_path: &str,
+) -> Result<Option<PreviewSource>, String> {
+    let photo_path = library_photo_path(root, relative_path)?;
+    let Some(extension) = image_extension(&photo_path) else {
+        return Ok(None);
+    };
+    let mime = match extension.as_str() {
+        "mp4" => "video/mp4",
+        "mov" => "video/quicktime",
+        _ => return Ok(None),
+    };
+    Ok(Some(PreviewSource {
+        path: photo_path,
+        mime,
+    }))
 }
 
 pub fn original_image_source(

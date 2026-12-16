@@ -11,7 +11,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-const MANIFEST_SCHEMA_VERSION: u32 = 14;
+const MANIFEST_SCHEMA_VERSION: u32 = 15;
 pub const MAX_FACE_EMBEDDINGS: usize = 200_000;
 static BATCH_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
@@ -302,6 +302,9 @@ pub fn open_manifest(root: &Path) -> Result<Connection, String> {
                     focus_mode TEXT,
                     shutter_count INTEGER,
                     film_simulation TEXT,
+                    gps_lat REAL,
+                    gps_lon REAL,
+                    gps_place TEXT,
                     fingerprint TEXT,
                     indexed_at INTEGER NOT NULL
                 );
@@ -441,6 +444,15 @@ pub fn open_manifest(root: &Path) -> Result<Connection, String> {
                 "TEXT NOT NULL DEFAULT '{}'",
             )?;
         }
+        if current_version < 15 {
+            for (column, definition) in [
+                ("gps_lat", "REAL"),
+                ("gps_lon", "REAL"),
+                ("gps_place", "TEXT"),
+            ] {
+                add_manifest_column(&connection, column, definition)?;
+            }
+        }
         connection
             .execute_batch(&format!("PRAGMA user_version = {MANIFEST_SCHEMA_VERSION};"))
             .map_err(|error| format!("無法升級 Cadris 圖庫資料：{error}"))?;
@@ -558,7 +570,8 @@ pub fn read_indexed_photos(
         .prepare_cached(
             "SELECT relative_path, name, extension, size, modified_at, camera, lens, captured_at,
                     exposure, aperture, iso, focal_length, exposure_compensation, dimensions, shooting,
-                    orientation, color_space, af_points_json, focus_mode, shutter_count, film_simulation, fingerprint
+                    orientation, color_space, af_points_json, focus_mode, shutter_count, film_simulation,
+                    gps_lat, gps_lon, gps_place, fingerprint
              FROM library_photos",
         )
         .map_err(|error| format!("無法讀取既有圖庫索引：{error}"))?;
@@ -596,7 +609,10 @@ pub fn read_indexed_photos(
                     focus_mode: row.get(18)?,
                     shutter_count,
                     film_simulation: row.get(20)?,
-                    fingerprint: row.get(21)?,
+                    gps_lat: row.get(21)?,
+                    gps_lon: row.get(22)?,
+                    gps_place: row.get(23)?,
+                    fingerprint: row.get(24)?,
                 },
             ))
         })
@@ -626,6 +642,9 @@ fn photo_matches_index(photo: &Photo, indexed: &IndexedPhoto, fingerprint: &str)
         && photo.focus_mode == indexed.focus_mode
         && photo.shutter_count == indexed.shutter_count
         && photo.film_simulation == indexed.film_simulation
+        && photo.gps_lat == indexed.gps_lat
+        && photo.gps_lon == indexed.gps_lon
+        && photo.gps_place == indexed.gps_place
         && indexed.fingerprint.as_deref() == Some(fingerprint)
 }
 
@@ -654,8 +673,8 @@ pub fn index_photos(
                 "INSERT INTO library_photos(
                     relative_path, name, extension, size, modified_at, camera, lens, captured_at, exposure, aperture, iso,
                     focal_length, exposure_compensation, dimensions, shooting, orientation, color_space,
-                    af_points_json, focus_mode, shutter_count, film_simulation, fingerprint, indexed_at
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, unixepoch())
+                    af_points_json, focus_mode, shutter_count, film_simulation, gps_lat, gps_lon, gps_place, fingerprint, indexed_at
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, unixepoch())
                 ON CONFLICT(relative_path) DO UPDATE SET
                     name = excluded.name, extension = excluded.extension, size = excluded.size,
                     modified_at = excluded.modified_at, camera = excluded.camera, lens = excluded.lens,
@@ -665,6 +684,7 @@ pub fn index_photos(
                     orientation = excluded.orientation, color_space = excluded.color_space,
                     af_points_json = excluded.af_points_json, focus_mode = excluded.focus_mode,
                     shutter_count = excluded.shutter_count, film_simulation = excluded.film_simulation,
+                    gps_lat = excluded.gps_lat, gps_lon = excluded.gps_lon, gps_place = excluded.gps_place,
                     fingerprint = excluded.fingerprint, indexed_at = excluded.indexed_at",
             )
             .map_err(|error| format!("無法準備圖庫索引寫入：{error}"))?;
@@ -751,6 +771,9 @@ pub fn index_photos(
                     &photo.focus_mode,
                     photo.shutter_count.map(i64::from),
                     &photo.film_simulation,
+                    photo.gps_lat,
+                    photo.gps_lon,
+                    &photo.gps_place,
                     fingerprint,
                 ])
                 .map_err(|error| format!("無法寫入圖庫索引：{error}"))?;

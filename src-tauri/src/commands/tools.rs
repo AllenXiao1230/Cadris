@@ -9,6 +9,7 @@ use crate::{
         },
         midi::MidiState,
         paths::{cache_directory, library_photo_path},
+        proofing::export_proofing_pack_impl,
         protocol::{clear_preview_sources, evict_preview_paths, PreviewState},
         secondary::{
             close_secondary_window, is_secondary_window_open, open_secondary_window,
@@ -18,12 +19,12 @@ use crate::{
         thumbnails::{
             cache_status_from_disk, prune_thumbnail_cache_to_limit, scan_cache_directory,
         },
-        updater::{check_latest_release, validate_release_url},
+        updater::{check_latest_release, install_signed_update, validate_release_url},
     },
     models::{
         AppUpdateInfo, CacheStatus, CopyPicksRequest, CopyPicksResult, ExportRequest,
-        ImportDecisionsResult, MidiPortInfo, NativeSyncStatus, SecondaryDisplayState,
-        XmpSyncResult,
+        ImportDecisionsResult, MidiPortInfo, NativeSyncStatus, ProofingPackRequest,
+        ProofingPackResult, SecondaryDisplayState, XmpSyncResult,
     },
 };
 use std::{
@@ -633,4 +634,19 @@ pub fn secondary_display_state(
 #[tauri::command]
 pub fn secondary_display_open(app: AppHandle) -> bool {
     is_secondary_window_open(&app)
+}
+
+#[tauri::command]
+pub async fn export_proofing_pack(
+    db: State<'_, DbState>,
+    root: String,
+    request: ProofingPackRequest,
+) -> Result<ProofingPackResult, String> {
+    let db = db.inner().clone();
+    run_blocking(move || export_proofing_pack_impl(Path::new(&root), request, &db)).await
+}
+
+#[tauri::command]
+pub async fn install_app_update(app: AppHandle) -> Result<String, String> {
+    install_signed_update(app).await
 }

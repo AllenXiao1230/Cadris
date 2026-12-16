@@ -85,7 +85,9 @@ Cadris/
 │       │   ├── raw_engine.rs          # 純 Rust jxl-oxide 解碼、rawler 跨平台 RAW 顯影退路與按需真 RAW 感測器直方圖（含 LRU 快取）
 │       │   ├── ingest/                # 多卡唯讀雙目的地備份、多機時差同步、RAW+JPG 同號配對、BLAKE3 回讀校驗與 MHL/Markdown 報告
 │       │   ├── image_budget.rs        # 跨預覽、縮圖及 AI 工作池的影像記憶體排程
-│       │   ├── protocol.rs            # 自訂 cadris-photo URI 協定與 token 映射
+│       │   ├── protocol.rs            # 自訂 cadris-photo URI 協定、token 映射與 RFC 7233 HTTP 206 Range 分段串流（4 MiB 上限）
+│       │   ├── geo.rs                 # EXIF GPS DMS 解析與內建 100% 離線全球城市反向地理編碼
+│       │   ├── proofing.rs            # 離線浮水印客戶挑片包產生器（純 Rust 像素浮水印、Base64、單檔 HTML／目錄包與 JSON 回匯）
 │       │   ├── sync.rs                # macOS Finder xattr 旗標／色標合併寫入與非同步重試佇列
 │       │   ├── watcher.rs             # 外部資料夾變更監看、寫入穩定性檢查（防半截破圖）與棚拍 Live Ingest 事件派發
 │       │   ├── ai.rs                  # ONNX Runtime（CoreML / DirectML / CPU）與離線模型管理（Standard / Pro 雙等級、Dynamic Batching 美學／閉眼批次推論、BLAKE3 校驗）
@@ -241,6 +243,6 @@ Cadris 採「前端管理檢視與互動狀態、Rust 負責檔案系統與持�
 | 前端型別與打包 | `pnpm build` | TypeScript strict 檢查與 Vite 正式建置 |
 | 前端單元測試 | `pnpm test` | Vitest（Node 與 jsdom 環境）驗證 RAW 配對、連拍分組、多選、快取鍵、影像診斷、縮圖排程器與關鍵元件 |
 | 瀏覽器流程測試 | `pnpm test:e2e`（另於 macOS CI 以 `CADRIS_WEBKIT=1` 執行 WebKit 檢核） | Playwright 模擬 Tauri IPC 驗證鍵盤工作流、單張 1:1 縮放與 Retina 截圖像素清晰度、曝光／峰值疊層、AI 批次預覽、交付對話框與響應式版面 |
-| Rust 靜態與單元測試 | `cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test` | SQLite Schema v14（含色彩空間、AF／MakerNotes、IPTC 關鍵字、AI 快取、`f16` 語意與人臉向量、VIP 人物聚類）、路徑與符號連結安全、快取修剪、`original-v3` JPEG 95＋ICC、純 Rust `jxl-oxide` 與 `rawler` 真 RAW 感測器直方圖、多卡雙備份 BLAKE3／配對保護與 `watcher.rs` 寫入穩定性檢查、四大家 MakerNotes 與旋轉校正、Canon CR3／RAF／TIFF 預覽、macOS `ImageIO`、Windows WIC、`quick-xml` 完整 IPTC XMP 合併、Copy Picks、ONNX 推論與 MIDI 訊息解析 |
-| CI 與雙平台發行統一管線 | `.github/workflows/ci.yml` | 單一工作流程僅於 `master` push、pull request 與手動觸發執行（不重複監聽 tag push），自動檢查三檔版本一致性與遠端標籤，通過前端、Rust、相依套件稽核、Windows 建置與 macOS WebKit Retina 檢查；偵測到新版本號時於同一輪直接產出 macOS（`.dmg`／`.app.tar.gz`）與 Windows（`.msi`／NSIS `.exe`）、`SHA256SUMS.txt` 並自動建立標籤與公開 GitHub Release |
+| Rust 靜態與單元測試 | `cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test` | SQLite Schema v15（含色彩空間、AF／MakerNotes、離線 GPS 座標／地點、IPTC 關鍵字、AI 快取、`f16` 語意與人臉向量、VIP 人物聚類）、HTTP `206 Range` 影片串流、離線 GPS 反向地理編碼、浮水印客戶挑片包（XSS 安全跳脫與單檔／目錄封裝）、路徑與符號連結安全、快取修剪、`original-v3` JPEG 95＋ICC、純 Rust `jxl-oxide` 與 `rawler` 真 RAW 感測器直方圖、多卡雙備份 BLAKE3／配對保護與 `watcher.rs` 寫入穩定性檢查、四大家 MakerNotes 與旋轉校正、Canon CR3／RAF／TIFF 預覽、macOS `ImageIO`、Windows WIC、`quick-xml` 完整 IPTC XMP 合併、Copy Picks、ONNX 推論與 MIDI 訊息解析 |
+| CI 與三平台發行統一管線 | `.github/workflows/ci.yml` | 單一工作流程僅於 `master` push、pull request 與手動觸發執行（不重複監聽 tag push），自動檢查三檔版本一致性與遠端標籤，通過前端、Rust、相依套件稽核與 macOS WebKit Retina 檢查；偵測到新版本號時於同一輪直接產出 macOS（`.dmg`／`.app.tar.gz`）、Windows（`.msi`／NSIS `.exe`）、Linux（`ubuntu-22.04` `.AppImage`／`.deb`）、條件式簽章 `latest.json` 與 `SHA256SUMS.txt`，並自動建立標籤與公開 GitHub Release |
 | 發行前實機驗收 | 見 [release-smoke-test.md](release-smoke-test.md) | 實體 macOS／Windows 封裝程式與真實 JPEG / HEIC / RAW 測試圖庫驗證 |

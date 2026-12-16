@@ -92,7 +92,8 @@ export const LOUPE_MIN_SCALE = 1;
 export const LOUPE_MAX_SCALE = 64;
 
 export const RAW_EXTENSIONS = new Set(["ARW", "CR3", "CR2", "DNG", "NEF", "RAF", "ORF", "RW2"]);
-export const RENDERED_EXTENSIONS = new Set(["JPG", "JPEG", "HEIC", "HEIF", "PNG", "TIFF", "TIF", "WEBP"]);
+export const RENDERED_EXTENSIONS = new Set(["JPG", "JPEG", "HEIC", "HEIF", "AVIF", "JXL", "PNG", "TIFF", "TIF", "WEBP"]);
+export const VIDEO_EXTENSIONS = new Set(["MP4", "MOV"]);
 
 export const themeLabels: Record<Theme, string> = {
   midnight: "午夜藍",
@@ -118,6 +119,8 @@ export const emptyAdvancedFilter: AdvancedFilter = {
   maxSize: "",
   burstOnly: false,
   pairedOnly: false,
+  gpsOnly: false,
+  location: "",
   colorLabel: "all",
   preview: "all",
   assistance: "all",

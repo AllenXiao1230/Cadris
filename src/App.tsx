@@ -133,6 +133,11 @@ const IngestDialog = lazy(() =>
     default: module.IngestDialog,
   })),
 );
+const ProofingPackDialog = lazy(() =>
+  import("./components/dialogs/ProofingPackDialog").then((module) => ({
+    default: module.ProofingPackDialog,
+  })),
+);
 
 export default function App() {
   const {
@@ -266,10 +271,12 @@ export default function App() {
   const [analyticsOpen, setAnalyticsOpen] = useState(false);
   const [peopleDialogOpen, setPeopleDialogOpen] = useState(false);
   const [iptcDialogOpen, setIptcDialogOpen] = useState(false);
+  const [proofingPackOpen, setProofingPackOpen] = useState(false);
   const [recordingHardwareAction, setRecordingHardwareAction] = useState<HardwareAction | null>(null);
   const [secondaryOpen, setSecondaryOpen] = useState(false);
   const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [installingUpdate, setInstallingUpdate] = useState(false);
   const [updateError, setUpdateError] = useState<string | null>(null);
   const [resumeOffer, setResumeOffer] = useState<{
     photoName: string;
@@ -464,6 +471,8 @@ export default function App() {
         if (advancedFilter.assistance === "exposure" && !assist?.exposureHint) return false;
         if (advancedFilter.assistance === "similar" && !assist?.similarGroup) return false;
       }
+      if (advancedFilter.gpsOnly && (photo.gpsLat === undefined || photo.gpsLon === undefined)) return false;
+      if (advancedFilter.location && photo.gpsPlace !== advancedFilter.location) return false;
       if (advancedFilter.preview === "failed" && !failedPreviewPaths.has(photo.relativePath)) return false;
       if (advancedFilter.preview === "ready" && failedPreviewPaths.has(photo.relativePath)) return false;
       if (similarSource && similarMatches && !similarScoreByPath.has(photo.relativePath)) return false;
@@ -472,11 +481,13 @@ export default function App() {
       if (semanticMode && semanticMatches) return semanticScoreByPath.has(photo.relativePath);
       if (searchResults) {
         return searchPaths.has(photo.relativePath)
+          || Boolean(photo.gpsPlace?.toLocaleLowerCase().includes(term))
           || Boolean(photo.keywords?.some((kw) => kw.toLocaleLowerCase().includes(term)));
       }
       return photo.name.toLocaleLowerCase().includes(term)
         || photo.camera?.toLocaleLowerCase().includes(term)
         || photo.lens?.toLocaleLowerCase().includes(term)
+        || Boolean(photo.gpsPlace?.toLocaleLowerCase().includes(term))
         || Boolean(photo.keywords?.some((kw) => kw.toLocaleLowerCase().includes(term)));
     }
     const matches: Photo[] = [];
@@ -1757,6 +1768,22 @@ export default function App() {
     }
   }, [checkingUpdate, notify]);
 
+  const installSignedUpdate = useCallback(async () => {
+    if (installingUpdate) return;
+    setInstallingUpdate(true);
+    setUpdateError(null);
+    try {
+      const msg = await tauriApi.installAppUpdate();
+      notify(msg);
+    } catch (error) {
+      const message = String(error);
+      setUpdateError(message);
+      notify(message);
+    } finally {
+      setInstallingUpdate(false);
+    }
+  }, [installingUpdate, notify]);
+
   const openReleasePage = useCallback(
     async (url: string) => {
       try {
@@ -1853,6 +1880,7 @@ export default function App() {
     openPeopleDialog: () => setPeopleDialogOpen(true),
     peopleCount: people.length,
     openIptcDialog: () => setIptcDialogOpen(true),
+    openProofingPack: () => setProofingPackOpen(true),
     openIngest: ingest.openIngestDialog,
     ingestRunning: ingest.running,
     liveIngest,
@@ -2011,7 +2039,7 @@ export default function App() {
   } = useHardwareController({
     enabled: hardwareEnabled,
     bindings: hardwareBindings,
-    suppressed: settings || commandPaletteOpen || aiBatchDialogOpen || copyPicksOpen || analyticsOpen || peopleDialogOpen || iptcDialogOpen || ingest.dialogOpen,
+    suppressed: settings || commandPaletteOpen || aiBatchDialogOpen || copyPicksOpen || analyticsOpen || peopleDialogOpen || iptcDialogOpen || proofingPackOpen || ingest.dialogOpen,
     onAction: handleHardwareAction,
     onAnalogPan: (dx, dy) => {
       if (view === "loupe" && loupeScale > 1) nudgeLoupePan({ x: dx, y: dy });
@@ -2053,7 +2081,7 @@ export default function App() {
     settings,
     onCloseSettings: closeSettings,
     commandPaletteOpen,
-    modalOpen: aiBatchDialogOpen || copyPicksOpen || analyticsOpen || peopleDialogOpen || iptcDialogOpen || ingest.dialogOpen,
+    modalOpen: aiBatchDialogOpen || copyPicksOpen || analyticsOpen || peopleDialogOpen || iptcDialogOpen || proofingPackOpen || ingest.dialogOpen,
     onToggleCommandPalette: () => setCommandPaletteOpen((openState) => !openState),
     onOpenIngest: ingest.openIngestDialog,
     onToggleFilmstrip: toggleFilmstrip,
@@ -2357,8 +2385,10 @@ export default function App() {
             onDisconnectMidiPort={() => void disconnectMidiPort()}
             updateInfo={updateInfo}
             checkingUpdate={checkingUpdate}
+            installingUpdate={installingUpdate}
             updateError={updateError}
             onCheckUpdate={() => void checkForUpdates()}
+            onInstallUpdate={() => void installSignedUpdate()}
             onOpenReleasePage={(url) => void openReleasePage(url)}
           />
         </Suspense>
@@ -2673,6 +2703,20 @@ export default function App() {
             onToggleVip={(id, isVip) => void togglePersonVip(id, isVip)}
             onMergePeople={(targetId, sourceIds) => void mergePeople(targetId, sourceIds)}
             onClose={() => setPeopleDialogOpen(false)}
+          />
+        </Suspense>
+      )}
+
+      {proofingPackOpen && root && (
+        <Suspense fallback={null}>
+          <ProofingPackDialog
+            open={proofingPackOpen}
+            root={root}
+            photos={photos}
+            selectedPaths={selection}
+            visiblePhotos={visible}
+            onNotify={notify}
+            onClose={() => setProofingPackOpen(false)}
           />
         </Suspense>
       )}

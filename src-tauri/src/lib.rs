@@ -10,7 +10,9 @@ use core::{
     faces::FaceIdState,
     ingest::IngestState,
     midi::MidiState,
-    protocol::{preview_source_for_token, read_preview_response, PreviewState, PROTOCOL_POOL},
+    protocol::{
+        preview_source_for_token, read_preview_response_with_range, PreviewState, PROTOCOL_POOL,
+    },
     secondary::{close_secondary_window, SecondaryDisplayManager},
     semantic::SemanticState,
     watcher::LibraryWatchState,
@@ -47,8 +49,13 @@ fn install_panic_report(dir: std::path::PathBuf) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let mut updater_plugin = tauri_plugin_updater::Builder::new();
+    if let Some(pubkey) = core::updater::updater_pubkey() {
+        updater_plugin = updater_plugin.pubkey(pubkey);
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(updater_plugin.build())
         .setup(|app| {
             if let Ok(dir) = app.path().app_log_dir() {
                 install_panic_report(dir);
@@ -81,12 +88,21 @@ pub fn run() {
                 .get(tauri::http::header::ORIGIN)
                 .and_then(|value| value.to_str().ok())
                 .map(str::to_owned);
+            let range = request
+                .headers()
+                .get(tauri::http::header::RANGE)
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_owned);
             let source = preview_source_for_token(
                 context.app_handle().state::<PreviewState>().inner(),
                 &token,
             );
             PROTOCOL_POOL.spawn(move || {
-                responder.respond(read_preview_response(source, origin.as_deref()));
+                responder.respond(read_preview_response_with_range(
+                    source,
+                    origin.as_deref(),
+                    range.as_deref(),
+                ));
             });
         })
         .invoke_handler(tauri::generate_handler![
@@ -136,6 +152,7 @@ pub fn run() {
             commands::sessions::decision_migration_conflicts,
             commands::sessions::resolve_decision_migration,
             commands::tools::export_decisions,
+            commands::tools::export_proofing_pack,
             commands::tools::copy_picks_to_folder,
             commands::tools::sync_xmp_sidecars,
             commands::tools::import_external_decisions,
@@ -149,6 +166,7 @@ pub fn run() {
             commands::tools::clear_thumbnail_cache,
             commands::tools::export_report_file,
             commands::tools::check_app_update,
+            commands::tools::install_app_update,
             commands::tools::open_release_url,
             commands::tools::open_secondary_display,
             commands::tools::close_secondary_display,

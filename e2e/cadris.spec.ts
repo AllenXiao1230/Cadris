@@ -1192,3 +1192,17 @@ test("toggles studio live ingest auto-follow mode from library toolbar", async (
   await liveButton.click();
   await expect(liveButton).toHaveAttribute("aria-pressed", "false");
 });
+
+test("opens offline client proofing pack dialog from delivery menu", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "開啟照片資料夾" }).click();
+  await page.getByRole("button", { name: "交付", exact: true }).click();
+  await page.getByRole("menuitem", { name: /匯出離線客戶挑片包/ }).click();
+
+  const dialog = page.getByRole("dialog", { name: "匯出離線客戶挑片包（HTML）" });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByLabel(/浮水印文字/)).toHaveValue("PROOF · DO NOT PRINT");
+  await expect(dialog.getByLabel(/輸出封裝模式/)).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+});

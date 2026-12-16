@@ -1,5 +1,6 @@
 import { useEffect, useState, type ImgHTMLAttributes, type SyntheticEvent } from "react";
 import { Icon } from "./Icon";
+import { isVideoExtension } from "../../lib/format";
 import { previewFailure, refreshedUrl } from "../../lib/previewFailure";
 import { thumbnailCacheKeys } from "../../lib/library";
 import { tauriApi } from "../../lib/tauriApi";
@@ -138,6 +139,30 @@ export function CachedPhotoImage({
           <small>首次開啟 RAW／HEIC 會建立本機快取，下次開啟將大幅加速</small>
         </div>
       </div>
+    );
+  }
+
+  if (isVideoExtension(photo.extension)) {
+    return (
+      <video
+        className={`${className ?? ""} media-video-preview${source ? "" : " is-loading"}`}
+        data-preview-variant={variant}
+        src={source ?? undefined}
+        preload="metadata"
+        muted={variant !== "original"}
+        playsInline
+        controls={variant === "original"}
+        style={props.style}
+        aria-label={props.alt ?? photo.name}
+        onClick={variant === "original" ? (event) => event.stopPropagation() : undefined}
+        onPointerDown={variant === "original" ? (event) => event.stopPropagation() : undefined}
+        onError={() => {
+          evictThumbnailSource(variant, cacheKey);
+          setFailure(previewFailure(photo.extension, "display"));
+          setIsLoading(false);
+          setSource(null);
+        }}
+      />
     );
   }
 

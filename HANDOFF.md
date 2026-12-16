@@ -1,37 +1,41 @@
 # Cadris Handoff
 
-> Written at: 2026-12-16 16:36 (UTC+8)
+> Written at: 2026-12-16 18:22 (UTC+8)
 > Note to next agent: Every claim below was verified at the timestamp above, but repository state (branches, CI runs, tags, releases, issues) may have moved on. Verify `git status`, `git log -n 5`, and GitHub Actions before acting.
 
 ## Current State
 
-- **Branch / Release**: `master` — **Phase 3A (`v0.13.0`)** implemented, security-reviewed, verified locally, version-bumped to `0.13.0` (`package.json`, `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`), and pushed to trigger unified CI & Release (`.github/workflows/ci.yml`).
-- **SQLite Schema**: Remains at **Schema v14** (100% forward-compatible with `v0.12.0` libraries; zero migration risk).
-- **What Shipped in `v0.13.0` (Phase 3A: C1 + C2 + C3)**:
-  - **C1 — WebGL2 GPU Loupe Diagnostics**: Added `src/lib/gpuLoupe.ts`, `src/components/review/GpuLoupeCanvas.tsx`, and `src/lib/gpuLoupe.test.ts`; integrated into `src/components/review/LoupeView.tsx` with single-pass GPU clipping (`J`), full-resolution Sobel focus peaking (`P`), linear-space temporary `±2 EV` exposure simulation, highlight-preserving Shadow Boost (`+1`–`+3`), `R / G / B / Luma` channel inspection, auto-reset on photo switch, and graceful 2D Canvas Worker / CSS fallback when WebGL2 is unavailable.
-  - **C2 — Next-Gen Formats (`.jxl` / `.avif`) & Pure-Rust `rawler` Engine**: Extended `src-tauri/src/core/paths.rs` (`IMAGE_EXTENSIONS`) and `src-tauri/src/core/thumbnails/mod.rs` (`image/avif` direct original serving). Added `src-tauri/src/core/raw_engine.rs` integrating pure-Rust `jxl-oxide = "0.12.6"` (`rayon` + `moxcms`) and `rawler = "0.8.0"` for both cross-platform RAW decode fallback (Windows without Raw Image Extension / Linux / missing embedded JPEG) and on-demand True RAW Sensor Histogram (`compute_raw_histogram` Tauri command with 64-entry memory LRU cache). Upgraded `src/components/review/LoupeHistogram.tsx` with `預覽 JPG` / `真 RAW` toggle, bit-depth badge, and per-channel R/G/B raw highlight clip percentages.
-  - **C3 — Multi-Card Dual-Destination Ingest & Studio Live Ingest**: Included and hardened the multi-card read-only Ingest workbench (`src-tauri/src/core/ingest/`, `src-tauri/src/commands/ingest.rs`, `src/hooks/useIngest.ts`, `src/components/ingest/IngestDialog.tsx`, `src/lib/ingestPresets.ts`, `src/types/ingest.ts`) with nested primary/secondary overlap rejection and non-Tauri mock safety; upgraded `src-tauri/src/core/watcher.rs` with two-sample size + file-lock write-stability probing; added `src/lib/liveIngest.ts` + Studio Live Ingest (`即時追隨`) toggle in `LibraryToolbar.tsx`, `useCommandPaletteItems.ts`, and `src/App.tsx` (flicker-free background incremental scan, auto-follow latest + secondary monitor sync, auto-pause on manual older-photo navigation with one-click resume).
-  - **Security Diff Review Fixes**: Hardened Linux `eject_volume` mount depth validation (`src-tauri/src/core/ingest/volumes.rs`), sanitized Markdown handover report cells against table breakout/control chars (`src-tauri/src/core/ingest/engine.rs`), and added color-matrix length pre-checks in `raw_engine.rs` (`can_safely_develop`) to prevent `rawler` `unimplemented!()` release aborts.
+- **Branch / Release**: `master` — **Phase 3B (`v1.0.0`)** implemented, security-reviewed, verified locally, version-bumped to **`1.0.0`** (`package.json`, `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`), and pushed to trigger unified three-platform CI & Release (`.github/workflows/ci.yml`).
+- **SQLite Schema**: Upgraded to **Schema v15** (`library_photos` adds `gps_lat REAL`, `gps_lon REAL`, `gps_place TEXT`, automatically migrated forward from earlier schemas).
+- **What Shipped in `v1.0.0` (Phase 3B: C4 + C5)**:
+  - **C4A — Lightweight Video (`.mp4`/`.mov`) & Apple Live Photo (`HEIC+MOV`)**:
+    - Implemented RFC 7233 HTTP `Range` (`206 Partial Content`, `416`, `Accept-Ranges: bytes`, `Content-Range`, bounded 4 MiB chunks) in `src-tauri/src/core/protocol.rs` and wired `Range` headers in `src-tauri/src/lib.rs`.
+    - Added `.mp4`/`.mov` media support in `src-tauri/src/core/paths.rs`, `src-tauri/src/core/thumbnails/mod.rs`, `src-tauri/src/commands/library.rs`, and `media-src` CSP in `src-tauri/tauri.conf.json` (zero FFmpeg dependency; video skipped during image thumbnail warmup; `ingest/planner.rs` preserves video classification).
+    - Paired same-folder, same-stem `HEIC`/`JPG` + `MOV` as Apple Live Photos in `src/lib/library.ts`, with native `<video>` preview in `CachedPhotoImage.tsx` and interactive **`LIVE`** playback toggle in `LoupeView.tsx`.
+  - **C4B — Offline EXIF GPS & Embedded World Cities Filter**:
+    - Added `src-tauri/src/core/geo.rs` parsing EXIF GPS DMS coordinates (rejecting zero denominators & `(0, 0)` null-island placeholders) with a 100% offline embedded world cities & Taiwan counties dataset (`reverse_geocode_offline`).
+    - Persisted `gps_lat`, `gps_lon`, `gps_place` in SQLite Schema v15 (`db.rs`, `scan.rs`, `models.rs`) and exposed offline location filtering, "含 GPS" toggle, search matching, and Loupe EXIF location readout.
+  - **C4C — Offline Watermarked Client Proofing Pack (HTML → JSON Round-Trip)**:
+    - Added `src-tauri/src/core/proofing.rs` and `export_proofing_pack` Tauri command: pure-Rust pixel watermark stamping (embedded 5×7 font), pure-Rust Base64 encoder, XSS-safe `<script>` JSON escaping, single-file HTML (`<=150` photos) / folder bundle (`index.html` + `images/`) auto-selection, and traversal/extension/symlink guards.
+    - Added lazy-loaded `src/components/dialogs/ProofingPackDialog.tsx` in Delivery menu & Command Palette. Client JSON exports match `import_external_decisions(source: "json")` natively.
+  - **C5 — Conditional Signed Auto-Updater & Official Linux Desktop Builds**:
+    - Integrated `tauri-plugin-updater = "2"` (`src-tauri/Cargo.toml`, `capabilities/default.json`, `src-tauri/src/lib.rs`, `src-tauri/src/core/updater.rs`, `commands/tools.rs`, `SettingsPage.tsx`). When `CADRIS_UPDATER_PUBKEY` is provided at build time, in-app one-click signed updates activate; otherwise it gracefully falls back to GitHub Releases checking.
+    - Upgraded `.github/workflows/ci.yml` to build official **`linux-x64`** (`ubuntu-22.04`, `.AppImage` + `.deb`) alongside macOS (`aarch64`) and Windows (`x64`), and conditionally generate & publish signed `latest.json` when `TAURI_SIGNING_PRIVATE_KEY` + `TAURI_SIGNING_PUBLIC_KEY` secrets are configured.
 - **Verification Status (Local before push)**:
   - `pnpm audit:dependencies`: 0 vulnerabilities
   - `pnpm test:contrast`: 64/64 passed
   - `pnpm build`: 0 errors
-  - `pnpm test` (Vitest): 14 files, 53/53 passed
-  - Playwright E2E: 55/55 passed
+  - `pnpm test` (Vitest): 14 files, 54/54 passed
+  - Playwright E2E: 56/56 passed
   - `cargo fmt --check`: 0 diffs
   - `cargo clippy --all-targets -- -D warnings`: 0 warnings
-  - `cargo test`: 60/60 passed (1 ignored memory probe)
+  - `cargo test`: 66/66 passed (1 ignored memory probe)
 
-## Next Planned Work — Phase 3B (`v1.0.0`: C4 + C5)
+## Next Suggested Follow-Ups
 
-The user already approved the Phase 3B scope during the `/grill-me` interview (recorded in the Phase 3A blueprint appendix). After confirming `v0.13.0` CI & Release passes cleanly on GitHub Actions, execute **Phase 3B (`v1.0.0`)**:
-1. **C4 — Offline Ecosystem Extensions**:
-   - Lightweight short video (`.mp4`/`.mov`) & Apple Live Photo (`HEIC+MOV` same-stem pairing badge) via chunked HTTP `Range` (`206 Partial Content`) streaming in `src-tauri/src/core/protocol.rs` and `media-src` CSP update in `src-tauri/tauri.conf.json` (no editing, zero FFmpeg dependency).
-   - EXIF GPS lat/lon parsing into SQLite (Schema v15) + embedded compact offline world cities reverse-geocoding dataset for 100% offline country/city filtering.
-   - Offline watermarked Client Proofing Pack exporter (self-contained single-file HTML for <=150 photos, optional folder bundle above 150) whose client selections export JSON re-importable directly via Cadris's existing `import_external_decisions`.
-2. **C5 — `v1.0.0` Release Engineering**:
-   - `tauri-plugin-updater` signed in-app auto-updater with conditional `latest.json` generation in `.github/workflows/ci.yml` (graceful fallback to GitHub Releases check when signing secrets are not configured).
-   - Official `ubuntu-22.04` Linux `.AppImage` / `.deb` desktop bundle job in `.github/workflows/ci.yml`.
+1. Monitor GitHub Actions run for `v1.0.0` across all 3 platforms (macOS `aarch64`, Windows `x64`, Linux `ubuntu-22.04` `.AppImage`/`.deb`) and verify public release assets + `SHA256SUMS.txt`.
+2. Optional signing setup for in-app auto-updater: generate a Tauri updater keypair (`pnpm tauri signer generate`) and add `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, and `TAURI_SIGNING_PUBLIC_KEY` to GitHub repository secrets so future releases automatically publish signed `latest.json`.
+3. Real-device smoke verification using `docs/release-smoke-test.md` on macOS, Windows, and Linux.
 
 ## Environment & Workflow Reminders
 

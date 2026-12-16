@@ -6,7 +6,7 @@
 
 > Find the frames worth keeping.
 
-Cadris 是以鍵盤為中心的本機照片篩選工具，使用同一套 React／Rust 核心支援 macOS 與 Windows。透過圖庫、單張與多張比較檢視，搭配 Lightroom CC 風格的旗標與星等快捷鍵，快速完成拍攝後的第一輪選片。
+Cadris 是以鍵盤為中心的本機照片篩選工具，使用同一套 React／Rust 核心支援 **macOS、Windows 與 Linux（`.AppImage`／`.deb`）**。透過圖庫、單張與多張比較檢視，搭配 Lightroom CC 風格的旗標與星等快捷鍵，快速完成拍攝後的第一輪選片。
 
 篩圖操作不需要匯入照片，也不會移動或刪除原始檔案。決定與星等保存在照片資料夾內；macOS 另外會將保留／淘汰旗標寫入 Finder 標籤。照片檢視與本機分析不需要帳號、API 金鑰或雲端服務。
 
@@ -36,7 +36,7 @@ Cadris 是以鍵盤為中心的本機照片篩選工具，使用同一套 React�
 - 卡片上方顯示旗標、星等、色標和實際配對格式，下方顯示連拍與 AI 提示。小卡片會精簡資訊，例如「+1」代表另有一個配對檔案。滑鼠停留可查看完整說明。
 - 正方形與依照片比例排列的圖庫；正方形格點完整呈現照片，不裁切畫面。可調整縮圖大小，並只渲染可視範圍附近的卡片。
 - 搜尋檔名、相機與鏡頭；依檔名、拍攝時間或星等排序。
-- 依旗標、最低星等、相機、鏡頭、日期、焦段、ISO、光圈、檔案大小、連拍、RAW 配對與預覽失敗紀錄篩選。
+- 依旗標、最低星等、相機、鏡頭、**離線 GPS 拍攝地點（國家／城市）與「僅含 GPS」**、日期、焦段、ISO、光圈、檔案大小、連拍、RAW／Live Photo 配對與預覽失敗紀錄篩選。
 - 內建待審、保留、淘汰、連拍、RAW 配對、已評等與需要人工確認等智慧集合；這些是篩選預設，不會搬動檔案。
 - 支援單張選取、範圍選取、加選與批次設定旗標／星等。
 
@@ -44,7 +44,7 @@ Cadris 是以鍵盤為中心的本機照片篩選工具，使用同一套 React�
 
 - 單張檢視完整保留無遮擋畫面，初次開啟呈現完整構圖；底部評等欄旁整合「1:1」原始像素檢查與縮放控制，「輔助」彈出選單整合 **WebGL2 GPU 著色器即時診斷**（零 CPU `getImageData` 複製，全解析度計算曝光溢位 `J` 與 Sobel 對焦峰值 `P`，不支援 WebGL2 時自動退回 2D Canvas Worker）、側欄「曝光／通道檢視」提供非破壞暫時 `±2 EV` 曝光模擬、暗部提亮 (`+1`–`+3`) 與 `R / G / B / 灰階` 單通道檢視（可選切圖自動歸零，絕不寫入原檔或 XMP），以及相機主動 AF 對焦點疊層（`A`，純 Rust 解析 Sony／Canon／Nikon／Fujifilm MakerNotes 與標準 EXIF SubjectArea 並自動校正 EXIF 旋轉）、底部底片帶（`F`）與 **按需「真 RAW 感測器直方圖」切換**（`預覽 JPG`／`真 RAW`，直接以 `rawler` 讀取原始感測器位元深度與 R/G/B 通道溢位比例）。缺少的拍攝時間、相機、鏡頭或曝光資料會顯示為 `—`。
 - 最多 8 張同步比較，支援「同臉並排」一鍵鎖定比較照片中同一位人物（優先 VIP）的臉部裁切並列對比，並可同步縮放、拖曳或方向鍵平移，以及切換中央或四角檢查區域。
-- 同一資料夾內，同主檔名的 RAW 與 JPEG／HEIC 等已算圖格式會合併為配對項目；配對操作會一起更新其旗標與星等。
+- 同一資料夾內，同主檔名的 RAW 與 JPEG／HEIC 等已算圖格式會合併為配對項目；同目錄同主檔名的 Apple Live Photo（`HEIC`/`JPG` + `MOV`）亦自動合併並於單張檢視提供 **`LIVE`** 動態播映鈕；亦支援混合拍攝的輕量短片（`.mp4`/`.mov`，透過 HTTP `206 Range` 4 MiB 分段串流播映與旗標／複製精選）。配對操作會一起更新其旗標與星等。
 - 依拍攝時間將同一資料夾內至少 3 張相鄰照片歸為連拍組（預設間隔 1.5 秒，可於設定調整為 0.5–5 秒），並可透過圖庫堆疊切換「不折疊／時間連拍／視覺場景」以即時相似度滑桿（75%–95%）收合相似畫面（未建語意索引時自動退回本機 pHash），亦可從命令面板執行「找相似照片」以圖找圖、加入比較並手動指定最佳照片。
 
 單張檢視的縮放百分比表示目前顯示像素相對於預覽來源像素的比例；在 macOS 上，按「1:1」會依目前螢幕的像素密度，將一個預覽像素對應到一個顯示像素。Retina 螢幕上相同照片占用的視窗面積可能比舊版小。比較檢視的「放大預覽 1.8×」會同步放大各張衍生預覽。若需檢查 1:1 像素，請切換至單張檢視。
@@ -60,7 +60,7 @@ Cadris 是以鍵盤為中心的本機照片篩選工具，使用同一套 React�
 - 離線多語語意搜尋、視覺場景分群與零樣本自動標籤（選配獨立下載，Apache 2.0 授權 **SigLIP 2 Base INT8**，合計 ~393 MB）：於設定頁下載並將 768 維向量以精簡 `f16` 格式快取於圖庫 SQLite（Schema v14）搭配 Rust 記憶體快取與 Rayon 平行檢索。支援離線以繁簡中文、日文或英文自然語言描述搜尋畫面內容、**「視覺相似場景堆疊」即時相似度滑桿（75%–95%）**、**「找相似照片（Find Similar）」**，以及依自訂詞表預覽套用的離線自動標籤。
 - 廣色域色彩管理（ICC / EXIF）：掃描時自動識別內嵌 ICC Profile（Display P3、Adobe RGB、ProPhoto RGB、Rec. 2020、sRGB）並於單張資訊顯示；生成 JPEG / PNG 縮圖與 RAW 內嵌預覽時完整保留原檔 ICC Profile，確保廣色域螢幕精準呈現色調。
 - 雙螢幕審片模式與審片統計報告：從「檢視」開啟獨立雙螢幕預覽視窗（自動定位至第二顯示器、即時同步選取照片／主題／旗標與 1:1 切換）。「交付」選單與命令面板提供「審片統計與交片報告」，按機身、鏡頭、焦段、光圈、ISO、色彩空間、拍攝日期與 AI 品質分佈產出圖表，並支援一鍵複製或匯出 Markdown／JSON 交片報告。
-- 後期軟體串接、IPTC 編目與硬體控制器：提供非破壞「複製精選檔至資料夾」、原地標準 `.xmp` Sidecar 安全合併（寫入旗標、星等、色標、備註、`dc:subject`／`lr:hierarchicalSubject` 階層關鍵字與 `dc:creator`／`dc:rights`／`photoshop:City`／`Country` IPTC 欄位，可選自動併入已命名人物名稱並完整保留 Lightroom／Capture One 調色參數）、Photo Mechanic 風格 **Code Replacement**（匯入 Tab 分隔 `.txt`，於備註與關鍵字輸入 `\代碼\` 即時展開）、外部決定匯入（`.xmp`／Finder／JSON）、色彩標籤（`6`–`9`）、Finder／外部修圖軟體直開（`⌘R`／`⌘E`），以及雙平台實體硬體控制器支援（Web Gamepad API 支援 8BitDo Micro／Joy-Con／Xbox／DualSense 與搖桿 1:1 平移；Rust `midir` 原生支援 macOS CoreMIDI 與 Windows WinMM 旋鈕／按鍵盤互動錄製映射）。
+- 後期軟體串接、IPTC 編目、離線客戶挑片包與硬體控制器：提供非破壞「複製精選檔至資料夾」、**「匯出離線客戶挑片包（浮水印 HTML）」**（零帳號、100% 離線壓印像素浮水印並輸出單檔 HTML 或資料夾套件，客戶於瀏覽器精選／評等／留言後匯出 JSON 即可透過「匯入外部決定」直接回匯 Cadris）、原地標準 `.xmp` Sidecar 安全合併（寫入旗標、星等、色標、備註、`dc:subject`／`lr:hierarchicalSubject` 階層關鍵字與 `dc:creator`／`dc:rights`／`photoshop:City`／`Country` IPTC 欄位，可選自動併入已命名人物名稱並完整保留 Lightroom／Capture One 調色參數）、Photo Mechanic 風格 **Code Replacement**（匯入 Tab 分隔 `.txt`，於備註與關鍵字輸入 `\代碼\` 即時展開）、外部決定匯入（`.xmp`／Finder／JSON）、色彩標籤（`6`–`9`）、Finder／外部修圖軟體直開（`⌘R`／`⌘E`），以及實體硬體控制器支援（Web Gamepad API 支援 8BitDo Micro／Joy-Con／Xbox／DualSense 與搖桿 1:1 平移；Rust `midir` 原生支援 macOS CoreMIDI 與 Windows WinMM 旋鈕／按鍵盤互動錄製映射）。內建 `tauri-plugin-updater` 條件式簽章應用程式內更新（設定簽章金鑰時啟用一鍵安裝，未設定時自動降級至 GitHub Releases 下載檢查）。
 - 頂端工具列將指令分為「圖庫」、「檢視」、「篩選」、「AI 工具」（含「AI 最佳加入比較」）、「交付」與「外觀」。展開選單後用左右鍵換類別、上下鍵選指令、Enter 執行、Esc 收合。設定頁左側可切換區段，窄視窗改用頂端選單。點選區段標題旁的資訊按鈕可閱讀詳細說明。
 - 品牌識別採用 Cadris 09.1 純粹單線單色系統（Pure Single-Line Monochrome，支援光學線寬補償與 macOS 觀景窗角標／Windows 深色方形圖示），零色彩干擾攝影校色；介面提供午夜藍、石墨、暖灰、深海、梅影、琥珀、銀墨與純黑八套主題，命令面板（`⌘K`／`Ctrl+K`），單張底部底片帶（`F`），即時 RGB 直方圖／過曝警示（`J`）／對焦峰值（`P`），以及可自訂、檢查衝突與還原預設值的快捷鍵。
 
@@ -71,7 +71,7 @@ Cadris 是以鍵盤為中心的本機照片篩選工具，使用同一套 React�
 | JPEG、PNG、TIFF、WebP、JPEG XL (`.jxl`) 預覽 | Rust 影像解碼（含純 Rust `jxl-oxide`＋ICC）與本機快取 | 相同 Rust 解碼流程 |
 | HEIC／HEIF、AVIF 預覽 | 原生 macOS `ImageIO` FFI 硬體解碼（`/usr/bin/sips` 為退路；AVIF 原圖直讀） | 原生 Windows WIC（需系統對應延伸模組；AVIF 原圖由 WebView2 原生直讀） |
 | RAW 預覽與真 RAW 直方圖 | 純 Rust 內嵌預覽 ＋ 原生 `ImageIO` ＋ 純 Rust `rawler` 解碼退路與按需感測器直方圖 | 純 Rust 內嵌預覽 ＋ 原生 Windows WIC ＋ 純 Rust `rawler` 完整解碼退路（無須 Raw Image Extension 亦可檢視）與按需感測器直方圖 |
-| 旗標、星等、色標與 AI 快取 | 圖庫內的 SQLite（Schema v14，含 AI 評分、`f16` SigLIP 2 語意向量、人臉聚類與 VIP、AF／MakerNotes 與 IPTC 關鍵字） | 相同 SQLite 資料格式 |
+| 旗標、星等、色標與 AI 快取 | 圖庫內的 SQLite（Schema v15，含 AI 評分、`f16` SigLIP 2 語意向量、人臉聚類與 VIP、AF／MakerNotes、離線 GPS 地點與 IPTC 關鍵字） | 相同 SQLite 資料格式 |
 | 原生檔案標籤／中繼資料互通 | 非同步佇列單次合併寫入 Finder 旗標與色彩標籤（`xattr` 不動原檔像素） | 不寫入原檔 EXIF／`IPropertyStore`（嚴守非破壞原則），改採標準同目錄 `.xmp` Sidecar 互通 |
 
 掃描接受的副檔名（不分大小寫）：
@@ -79,11 +79,12 @@ Cadris 是以鍵盤為中心的本機照片篩選工具，使用同一套 React�
 ```text
 jpg jpeg png heic heif avif jxl tif tiff webp
 dng raf cr3 cr2 nef arw orf rw2
+mp4 mov
 ```
 
-「可掃描」不代表「一定能顯示預覽」。單張檢視會優先取得完整尺寸預覽：JPEG、PNG、WebP 直接讀取原始影像；TIFF、HEIC／HEIF 與 RAW 則依平台解碼出最高可用解析度的衍生預覽（不透明影像以高品質 JPEG 95＋完整 ICC 快取為 `original-v3`，僅具實質 Alpha 透明通道時使用 PNG，大幅加快 1:1 開圖速度並減少磁碟佔用）。RAW 配對通常以已算圖檔案作為主要畫面，不代表兩種格式都已成功解碼。
+「可掃描」不代表「一定能顯示預覽」。單張檢視會優先取得完整尺寸預覽：JPEG、PNG、WebP、AVIF 直接讀取原始影像；`.mp4`/`.mov` 透過自訂協定 HTTP `206 Range` 串流播映；TIFF、HEIC／HEIF、JXL 與 RAW 則依平台與純 Rust 引擎解碼出最高可用解析度的衍生預覽（不透明影像以高品質 JPEG 95＋完整 ICC 快取為 `original-v3`，僅具實質 Alpha 透明通道時使用 PNG，大幅加快 1:1 開圖速度並減少磁碟佔用）。RAW／Live Photo 配對通常以靜態已算圖檔案作為主要畫面。
 
-Linux 目前用於部分 CI 檢查，尚未列入桌面交付平台。
+Linux（`x86_64`）自 `v1.0.0` 起已納入正式桌面交付平台，由統一 CI 產出 `.AppImage` 與 `.deb` 安裝包。
 
 ## 快捷鍵
 

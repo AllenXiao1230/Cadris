@@ -10,8 +10,15 @@ use walkdir::{DirEntry, WalkDir};
 
 pub const IMAGE_EXTENSIONS: &[&str] = &[
     "jpg", "jpeg", "png", "heic", "heif", "avif", "jxl", "tif", "tiff", "webp", "dng", "raf",
-    "cr3", "cr2", "nef", "arw", "orf", "rw2",
+    "cr3", "cr2", "nef", "arw", "orf", "rw2", "mp4", "mov",
 ];
+
+pub const VIDEO_EXTENSIONS: &[&str] = &["mp4", "mov"];
+
+pub fn is_video_extension(extension: &str) -> bool {
+    let lower = extension.to_ascii_lowercase();
+    VIDEO_EXTENSIONS.contains(&lower.as_str())
+}
 
 pub fn worker_count(maximum: usize) -> usize {
     let cap = maximum.max(1);

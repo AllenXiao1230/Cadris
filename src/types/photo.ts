@@ -71,6 +71,9 @@ export type Photo = {
   focusMode?: string;
   shutterCount?: number;
   filmSimulation?: string;
+  gpsLat?: number;
+  gpsLon?: number;
+  gpsPlace?: string;
   decision: Decision;
   rating: number;
   colorLabel?: ColorLabel;
@@ -93,6 +96,8 @@ export type AdvancedFilter = {
   maxSize: string;
   burstOnly: boolean;
   pairedOnly: boolean;
+  gpsOnly?: boolean;
+  location?: string;
   colorLabel: "all" | ColorLabel;
   preview: "all" | "ready" | "failed";
   assistance: "all" | "best" | "blur" | "blink" | "exposure" | "similar";
@@ -112,6 +117,7 @@ export type LibraryItem = {
   kind: "photo" | "pair";
   primary: Photo;
   photos: Photo[];
+  livePhotoVideo?: Photo;
   stackGroupId?: string;
   stackKind?: "burst" | "visual";
   stackCount?: number;
@@ -275,6 +281,7 @@ export type AppUpdateInfo = {
   currentVersion: string;
   latestVersion?: string | null;
   hasUpdate: boolean;
+  canInstallInApp?: boolean;
   releaseUrl: string;
   releaseNotes?: string | null;
   publishedAt?: string | null;
@@ -421,4 +428,20 @@ export type RawHistogramData = {
   width: number;
   height: number;
   cameraModel?: string | null;
+};
+
+export type ProofingPackRequest = {
+  relativePaths: string[];
+  destination: string;
+  title: string;
+  watermarkText: string;
+  maxEdge: number;
+  mode: "single-html" | "folder";
+};
+
+export type ProofingPackResult = {
+  outputPath: string;
+  exported: number;
+  skipped: number;
+  mode: string;
 };

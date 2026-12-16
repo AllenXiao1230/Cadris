@@ -11,7 +11,7 @@ import type {
   ThumbnailVariant,
   VisualSimilarityCluster,
 } from "../types/photo";
-import { RAW_EXTENSIONS, RENDERED_EXTENSIONS } from "./constants";
+import { RAW_EXTENSIONS, RENDERED_EXTENSIONS, VIDEO_EXTENSIONS } from "./constants";
 import { captureTime, comparePhotoNames, comparePhotoNamesNumeric } from "./format";
 
 export function thumbnailCacheKeys(
@@ -57,11 +57,16 @@ const photoPairKey = (photo: Photo) => {
 
 type PhotoIndex = Map<string, { position: number; name: string; timestamp: number; pairKey?: string }>;
 
+const LIVE_PHOTO_STILL_EXTENSIONS = new Set(["HEIC", "HEIF", "JPG", "JPEG"]);
+
 // Only a scan changes paths, EXIF or positions. Review edits reuse the same index.
 export function indexPhotos(photos: Photo[]): PhotoIndex {
   const index: PhotoIndex = new Map();
-  const mixed = photos.some((photo) => RAW_EXTENSIONS.has(photo.extension))
+  const hasRawPair = photos.some((photo) => RAW_EXTENSIONS.has(photo.extension))
     && photos.some((photo) => RENDERED_EXTENSIONS.has(photo.extension));
+  const hasLivePhotoPair = photos.some((photo) => photo.extension === "MOV")
+    && photos.some((photo) => LIVE_PHOTO_STILL_EXTENSIONS.has(photo.extension));
+  const mixed = hasRawPair || hasLivePhotoPair;
   photos.forEach((photo, position) => {
     index.set(photo.relativePath, {
       position,
@@ -102,8 +107,11 @@ export function buildLibraryItems(photos: Photo[], index?: PhotoIndex): LibraryI
   const single = (photo: Photo): LibraryItem => ({
     key: photo.relativePath, kind: "photo", primary: photo, photos: [photo],
   });
-  if (!photos.some((photo) => RAW_EXTENSIONS.has(photo.extension))
-    || !photos.some((photo) => RENDERED_EXTENSIONS.has(photo.extension))) return photos.map(single);
+  const hasRawPair = photos.some((photo) => RAW_EXTENSIONS.has(photo.extension))
+    && photos.some((photo) => RENDERED_EXTENSIONS.has(photo.extension));
+  const hasLivePhotoPair = photos.some((photo) => VIDEO_EXTENSIONS.has(photo.extension) && photo.extension === "MOV")
+    && photos.some((photo) => LIVE_PHOTO_STILL_EXTENSIONS.has(photo.extension));
+  if (!hasRawPair && !hasLivePhotoPair) return photos.map(single);
 
   const candidates = new Map<string, Photo[]>();
   const keys = photos.map((photo) => {
@@ -118,10 +126,18 @@ export function buildLibraryItems(photos: Photo[], index?: PhotoIndex): LibraryI
     const key = keys[position];
     const members = candidates.get(key);
     if (!members) return;
-    if (members.length > 1 && members.some((member) => RAW_EXTENSIONS.has(member.extension))) {
-      const primary = members.find((member) => RENDERED_EXTENSIONS.has(member.extension));
-      if (primary) {
-        items.push({ key: `pair:${key}`, kind: "pair", primary, photos: members });
+    if (members.length > 1) {
+      const hasRaw = members.some((member) => RAW_EXTENSIONS.has(member.extension));
+      const liveVideo = members.find((member) => member.extension === "MOV");
+      const stillPrimary = members.find((member) => RENDERED_EXTENSIONS.has(member.extension));
+      if (stillPrimary && (hasRaw || (liveVideo && LIVE_PHOTO_STILL_EXTENSIONS.has(stillPrimary.extension)))) {
+        items.push({
+          key: `pair:${key}`,
+          kind: "pair",
+          primary: stillPrimary,
+          photos: members,
+          livePhotoVideo: liveVideo && LIVE_PHOTO_STILL_EXTENSIONS.has(stillPrimary.extension) ? liveVideo : undefined,
+        });
         candidates.delete(key);
         return;
       }

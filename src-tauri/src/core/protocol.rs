@@ -70,8 +70,13 @@ pub fn register_preview_source(
     source: PreviewSource,
 ) -> Result<String, String> {
     let metadata = fs::metadata(&source.path).map_err(|_| "預覽影像已不存在")?;
-    if metadata.len() > MAX_PREVIEW_BYTES {
-        return Err("影像過大，無法載入預覽".into());
+    let max_bytes = if source.mime.starts_with("video/") {
+        MAX_VIDEO_PREVIEW_BYTES
+    } else {
+        MAX_PREVIEW_BYTES
+    };
+    if metadata.len() > max_bytes {
+        return Err("媒體檔案過大，無法載入預覽".into());
     }
     if !metadata.is_file() {
         return Err("預覽影像已不存在".into());
@@ -168,28 +173,107 @@ pub fn preview_response(
     body: Vec<u8>,
     origin: Option<&str>,
 ) -> http::Response<Vec<u8>> {
-    let cache_control = if status == http::StatusCode::OK {
-        "private, max-age=300"
-    } else {
-        "no-store"
-    };
+    let cache_control =
+        if status == http::StatusCode::OK || status == http::StatusCode::PARTIAL_CONTENT {
+            "private, max-age=300"
+        } else {
+            "no-store"
+        };
     let mut builder = http::Response::builder()
         .status(status)
         .header(http::header::CONTENT_TYPE, mime)
         .header(http::header::CACHE_CONTROL, cache_control)
+        .header(http::header::ACCEPT_RANGES, "bytes")
         .header(http::header::X_CONTENT_TYPE_OPTIONS, "nosniff")
         .header(http::header::VARY, "Origin");
     if let Some(allowed) = allowed_preview_origin(origin) {
-        builder = builder.header(http::header::ACCESS_CONTROL_ALLOW_ORIGIN, allowed);
+        builder = builder
+            .header(http::header::ACCESS_CONTROL_ALLOW_ORIGIN, allowed)
+            .header(
+                http::header::ACCESS_CONTROL_EXPOSE_HEADERS,
+                "Content-Range, Accept-Ranges, Content-Length",
+            );
     }
     builder
         .body(body)
         .unwrap_or_else(|_| http::Response::new(Vec::new()))
 }
 
-/// Largest preview body served through the custom protocol; larger files would risk
+/// Largest full-body image preview served through the custom protocol; larger files would risk
 /// allocation failure, which aborts the whole process in release builds (`panic = "abort"`).
 const MAX_PREVIEW_BYTES: u64 = 768 * 1024 * 1024;
+/// Largest video file allowed for chunked HTTP Range streaming (never read all at once).
+const MAX_VIDEO_PREVIEW_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+/// Maximum byte span returned per HTTP 206 Range chunk to keep memory flat during 4K playback.
+const MAX_RANGE_CHUNK_BYTES: u64 = 4 * 1024 * 1024;
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum ParsedByteRange {
+    Range(u64, u64),
+    Unsatisfiable,
+}
+
+/// Parses single HTTP `Range: bytes=...` headers per RFC 7233, clamping each chunk to `MAX_RANGE_CHUNK_BYTES`.
+pub fn parse_byte_range(header: &str, total_len: u64) -> Option<ParsedByteRange> {
+    let trimmed = header.trim();
+    let spec = trimmed
+        .strip_prefix("bytes=")
+        .or_else(|| trimmed.strip_prefix("BYTES="))?;
+    // Multi-range requests are ignored (fall back to first range if valid).
+    let first = spec.split(',').next()?.trim();
+    let (start_str, end_str) = first.split_once('-')?;
+    if total_len == 0 {
+        return Some(ParsedByteRange::Unsatisfiable);
+    }
+    let (start, raw_end) = if start_str.is_empty() {
+        // Suffix range: bytes=-N
+        let suffix: u64 = end_str.trim().parse().ok()?;
+        if suffix == 0 {
+            return Some(ParsedByteRange::Unsatisfiable);
+        }
+        let start = total_len.saturating_sub(suffix);
+        (start, total_len - 1)
+    } else {
+        let start: u64 = start_str.trim().parse().ok()?;
+        if start >= total_len {
+            return Some(ParsedByteRange::Unsatisfiable);
+        }
+        let end = if end_str.trim().is_empty() {
+            total_len - 1
+        } else {
+            let parsed_end: u64 = end_str.trim().parse().ok()?;
+            if parsed_end < start {
+                return Some(ParsedByteRange::Unsatisfiable);
+            }
+            parsed_end.min(total_len - 1)
+        };
+        (start, end)
+    };
+    let clamped_end = raw_end.min(start.saturating_add(MAX_RANGE_CHUNK_BYTES - 1));
+    Some(ParsedByteRange::Range(start, clamped_end))
+}
+
+fn read_preview_range(
+    path: &Path,
+    start: u64,
+    end: u64,
+) -> std::io::Result<(Vec<u8>, crate::core::image_budget::ImagePermit<'static>)> {
+    use std::io::{Error, ErrorKind, Read, Seek, SeekFrom};
+    let mut file = fs::File::open(path)?;
+    let chunk_len = end.saturating_sub(start).saturating_add(1);
+    if chunk_len > MAX_RANGE_CHUNK_BYTES {
+        return Err(Error::new(ErrorKind::OutOfMemory, "range chunk too large"));
+    }
+    let permit = crate::core::image_budget::reserve(chunk_len);
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(chunk_len as usize)
+        .map_err(|_| Error::new(ErrorKind::OutOfMemory, "preview allocation failed"))?;
+    bytes.resize(chunk_len as usize, 0);
+    file.seek(SeekFrom::Start(start))?;
+    file.read_exact(&mut bytes)?;
+    Ok((bytes, permit))
+}
 
 fn read_preview_bytes(
     path: &Path,
@@ -211,37 +295,202 @@ fn read_preview_bytes(
     Ok((bytes, permit))
 }
 
+#[cfg(test)]
 pub fn read_preview_response(
     source: Option<PreviewSource>,
     origin: Option<&str>,
 ) -> http::Response<Vec<u8>> {
+    read_preview_response_with_range(source, origin, None)
+}
+
+pub fn read_preview_response_with_range(
+    source: Option<PreviewSource>,
+    origin: Option<&str>,
+    range_header: Option<&str>,
+) -> http::Response<Vec<u8>> {
     match source {
-        Some(source) => match read_preview_bytes(&source.path) {
-            Ok((bytes, permit)) => {
-                let mut response =
-                    preview_response(http::StatusCode::OK, source.mime, bytes, origin);
-                // Keep the reservation until the response leaves the protocol handler.
-                response.extensions_mut().insert(Arc::new(permit));
-                response
+        Some(source) => {
+            let Ok(meta) = fs::metadata(&source.path) else {
+                return preview_response(
+                    http::StatusCode::NOT_FOUND,
+                    "text/plain; charset=utf-8",
+                    "影像已不存在".as_bytes().to_vec(),
+                    origin,
+                );
+            };
+            let total_len = meta.len();
+            let is_video = source.mime.starts_with("video/");
+
+            // Serve explicit Range requests (and large videos > 8 MiB even on initial probe) via 206.
+            let effective_range = range_header
+                .and_then(|header| parse_byte_range(header, total_len))
+                .or_else(|| {
+                    if is_video && total_len > MAX_RANGE_CHUNK_BYTES * 2 {
+                        Some(ParsedByteRange::Range(
+                            0,
+                            (MAX_RANGE_CHUNK_BYTES - 1).min(total_len.saturating_sub(1)),
+                        ))
+                    } else {
+                        None
+                    }
+                });
+
+            if let Some(parsed) = effective_range {
+                return match parsed {
+                    ParsedByteRange::Unsatisfiable => {
+                        let mut response = preview_response(
+                            http::StatusCode::RANGE_NOT_SATISFIABLE,
+                            "text/plain; charset=utf-8",
+                            Vec::new(),
+                            origin,
+                        );
+                        if let Ok(val) =
+                            http::HeaderValue::from_str(&format!("bytes */{total_len}"))
+                        {
+                            response
+                                .headers_mut()
+                                .insert(http::header::CONTENT_RANGE, val);
+                        }
+                        response
+                    }
+                    ParsedByteRange::Range(start, end) => {
+                        match read_preview_range(&source.path, start, end) {
+                            Ok((bytes, permit)) => {
+                                let len = bytes.len();
+                                let mut response = preview_response(
+                                    http::StatusCode::PARTIAL_CONTENT,
+                                    source.mime,
+                                    bytes,
+                                    origin,
+                                );
+                                if let Ok(val) = http::HeaderValue::from_str(&format!(
+                                    "bytes {start}-{end}/{total_len}"
+                                )) {
+                                    response
+                                        .headers_mut()
+                                        .insert(http::header::CONTENT_RANGE, val);
+                                }
+                                if let Ok(val) = http::HeaderValue::from_str(&len.to_string()) {
+                                    response
+                                        .headers_mut()
+                                        .insert(http::header::CONTENT_LENGTH, val);
+                                }
+                                response.extensions_mut().insert(Arc::new(permit));
+                                response
+                            }
+                            Err(_) => preview_response(
+                                http::StatusCode::NOT_FOUND,
+                                "text/plain; charset=utf-8",
+                                "媒體檔案無法讀取".as_bytes().to_vec(),
+                                origin,
+                            ),
+                        }
+                    }
+                };
             }
-            Err(error) if error.kind() == std::io::ErrorKind::OutOfMemory => preview_response(
-                http::StatusCode::PAYLOAD_TOO_LARGE,
-                "text/plain; charset=utf-8",
-                "影像過大，無法載入預覽".as_bytes().to_vec(),
-                origin,
-            ),
-            Err(_) => preview_response(
-                http::StatusCode::NOT_FOUND,
-                "text/plain; charset=utf-8",
-                "影像已不存在".as_bytes().to_vec(),
-                origin,
-            ),
-        },
+
+            match read_preview_bytes(&source.path) {
+                Ok((bytes, permit)) => {
+                    let mut response =
+                        preview_response(http::StatusCode::OK, source.mime, bytes, origin);
+                    // Keep the reservation until the response leaves the protocol handler.
+                    response.extensions_mut().insert(Arc::new(permit));
+                    response
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::OutOfMemory => preview_response(
+                    http::StatusCode::PAYLOAD_TOO_LARGE,
+                    "text/plain; charset=utf-8",
+                    "影像過大，無法載入預覽".as_bytes().to_vec(),
+                    origin,
+                ),
+                Err(_) => preview_response(
+                    http::StatusCode::NOT_FOUND,
+                    "text/plain; charset=utf-8",
+                    "影像已不存在".as_bytes().to_vec(),
+                    origin,
+                ),
+            }
+        }
         None => preview_response(
             http::StatusCode::NOT_FOUND,
             "text/plain; charset=utf-8",
             "找不到受控預覽來源".as_bytes().to_vec(),
             origin,
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_standard_open_suffix_and_invalid_byte_ranges() {
+        assert_eq!(
+            parse_byte_range("bytes=0-1023", 10_000),
+            Some(ParsedByteRange::Range(0, 1023))
+        );
+        assert_eq!(
+            parse_byte_range("bytes=1000-", 10_000),
+            Some(ParsedByteRange::Range(1000, 9_999))
+        );
+        assert_eq!(
+            parse_byte_range("bytes=-500", 10_000),
+            Some(ParsedByteRange::Range(9_500, 9_999))
+        );
+        assert_eq!(
+            parse_byte_range("bytes=10000-", 10_000),
+            Some(ParsedByteRange::Unsatisfiable)
+        );
+        assert_eq!(
+            parse_byte_range("bytes=500-100", 10_000),
+            Some(ParsedByteRange::Unsatisfiable)
+        );
+        // Clamps huge open range to MAX_RANGE_CHUNK_BYTES.
+        assert_eq!(
+            parse_byte_range("bytes=0-", 100_000_000),
+            Some(ParsedByteRange::Range(0, MAX_RANGE_CHUNK_BYTES - 1))
+        );
+    }
+
+    #[test]
+    fn returns_206_partial_content_with_content_range() {
+        let dir = std::env::temp_dir().join(format!(
+            "cadris-range-test-{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).expect("create temp dir");
+        let path = dir.join("clip.mp4");
+        fs::write(&path, b"0123456789ABCDEF").expect("write clip");
+
+        let response = read_preview_response_with_range(
+            Some(PreviewSource {
+                path: path.clone(),
+                mime: "video/mp4",
+            }),
+            Some("tauri://localhost"),
+            Some("bytes=4-9"),
+        );
+        let _ = fs::remove_dir_all(&dir);
+
+        assert_eq!(response.status(), http::StatusCode::PARTIAL_CONTENT);
+        assert_eq!(response.body().as_slice(), b"456789");
+        assert_eq!(
+            response
+                .headers()
+                .get(http::header::CONTENT_RANGE)
+                .and_then(|v| v.to_str().ok()),
+            Some("bytes 4-9/16")
+        );
+        assert_eq!(
+            response
+                .headers()
+                .get(http::header::ACCEPT_RANGES)
+                .and_then(|v| v.to_str().ok()),
+            Some("bytes")
+        );
     }
 }
