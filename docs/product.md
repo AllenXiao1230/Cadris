@@ -25,7 +25,7 @@ Users open a photo folder, inspect a grid or a single image, and use Z, X, U, 0â
 ## Capabilities and Constraints
 
 - React and TypeScript interface packaged in Tauri 2 for macOS and Windows.
-- Grid and loupe views, folder scanning, filename search, decision filters, ratings, EXIF metadata, image zoom, settings, and shortcut feedback.
+- Grid, loupe, multi-photo compare, and secondary-display views; folder scanning, filename/metadata search, decision/EXIF filters, color labels, ratings, notes, EXIF & ICC color-space metadata, 1:1 pixel zoom & diagnostics (histogram/clipping/focus peaking), optional local ONNX AI culling & SigLIP 2 multilingual semantic search / visual similarity stacking / Find Similar, non-destructive delivery (Copy Picks & in-place XMP merge), settings, and shortcut feedback.
 - Z = keep (green Finder tag), X = reject (red Finder tag), U = clear decision; preserving this functional meaning is mandatory.
 - Cadris does not move or delete original images.
 - User-requested restyle: iOS 27 Liquid Glass direction; green must not be used as the interface emphasis color.

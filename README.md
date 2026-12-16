@@ -45,7 +45,7 @@ Cadris 是以鍵盤為中心的本機照片篩選工具，使用同一套 React�
 - 單張檢視完整保留無遮擋畫面，初次開啟呈現完整構圖；底部評等欄旁整合「1:1」原始像素檢查與縮放控制，「輔助」彈出選單整合曝光溢位（`J`）、對焦峰值（`P`）與底部底片帶（`F`），並支援滑桿／滾輪縮放、拖曳或方向鍵平移與 EXIF 資訊。缺少的拍攝時間、相機、鏡頭或曝光資料會顯示為 `—`。
 - 最多 8 張同步比較，可同步縮放、拖曳或方向鍵平移，以及切換中央或四角檢查區域。
 - 同一資料夾內，同主檔名的 RAW 與 JPEG／HEIC 等已算圖格式會合併為配對項目；配對操作會一起更新其旗標與星等。
-- 依拍攝時間將同一資料夾內至少 3 張相鄰照片歸為連拍組。預設間隔為 1.5 秒，可在設定中調整為 0.5–5 秒；可加入比較並手動指定最佳照片。
+- 依拍攝時間將同一資料夾內至少 3 張相鄰照片歸為連拍組（預設間隔 1.5 秒，可於設定調整為 0.5–5 秒），並可透過圖庫堆疊切換「不折疊／時間連拍／視覺場景」以即時相似度滑桿（75%–95%）收合相似畫面（未建語意索引時自動退回本機 pHash），亦可從命令面板執行「找相似照片」以圖找圖、加入比較並手動指定最佳照片。
 
 單張檢視的縮放百分比表示目前顯示像素相對於預覽來源像素的比例；在 macOS 上，按「1:1」會依目前螢幕的像素密度，將一個預覽像素對應到一個顯示像素。Retina 螢幕上相同照片占用的視窗面積可能比舊版小。比較檢視的「放大預覽 1.8×」會同步放大各張衍生預覽。若需檢查 1:1 像素，請切換至單張檢視。
 
@@ -80,7 +80,7 @@ jpg jpeg png heic heif tif tiff webp
 dng raf cr3 cr2 nef arw orf rw2
 ```
 
-「可掃描」不代表「一定能顯示預覽」。單張檢視會優先取得完整尺寸預覽：JPEG、PNG、WebP 直接讀取原始影像；TIFF、HEIC／HEIF 與 RAW 則取決於目前平台能否解碼出可用的最高解析度預覽。RAW 配對通常以已算圖檔案作為主要畫面，不代表兩種格式都已成功解碼。
+「可掃描」不代表「一定能顯示預覽」。單張檢視會優先取得完整尺寸預覽：JPEG、PNG、WebP 直接讀取原始影像；TIFF、HEIC／HEIF 與 RAW 則依平台解碼出最高可用解析度的衍生預覽（不透明影像以高品質 JPEG 95＋完整 ICC 快取為 `original-v3`，僅具實質 Alpha 透明通道時使用 PNG，大幅加快 1:1 開圖速度並減少磁碟佔用）。RAW 配對通常以已算圖檔案作為主要畫面，不代表兩種格式都已成功解碼。
 
 Linux 目前用於部分 CI 檢查，尚未列入桌面交付平台。
 
@@ -106,13 +106,13 @@ Linux 目前用於部分 CI 檢查，尚未列入桌面交付平台。
 | `J` | 切換過曝／死黑曝光溢位警示（單張檢視） |
 | `P` | 切換對焦峰值疊層（單張檢視） |
 | `E` | 人臉 1:1 自動巡檢（多人連按依序跳臉） |
-| `Enter` | 展開目前折疊的連拍堆疊 |
+| `Enter` | 展開目前折疊的連拍或視覺相似堆疊 |
 | `-`／`=`（圖庫） | 縮小／放大縮圖 |
 | `⌘K`／`Ctrl+K` | 開啟液態玻璃命令面板（搜尋所有操作、篩選、主題與最近圖庫） |
 | `⌘R`／`Ctrl+R` | 在 Finder／檔案總管顯示目前照片 |
 | `⌘E`／`Ctrl+E` | 以外部修圖軟體開啟目前照片 |
 | `⌘A`／`Ctrl+A` | 全選目前可見照片 |
-| `Esc` | 清除目前選取；開啟彈窗、星等選單或設定頁時則關閉／取消 |
+| `Esc` | 清除目前選取或「找相似照片」篩選橫幅；開啟彈窗、星等選單或設定頁時則關閉／取消 |
 | `⌘Z`／`Ctrl+Z` | 復原上一步旗標、星等或色彩標籤操作（最多 50 步，含批次操作） |
 
 點選照片可選取單張，`Shift` + 點選可選取範圍，`⌘`／`Ctrl` + 點選可加選或取消選取；搭配 `Shift` 可將範圍加入既有選取。雙擊照片可開啟單張檢視。
@@ -232,7 +232,7 @@ cargo test --manifest-path src-tauri/Cargo.toml
 pnpm audit:dependencies
 ```
 
-> 選配實機測試環境變數：設定 `CADRIS_TEST_ONNX_MODELS_DIR=<模型目錄>` 可加測本機 CoreML／DirectML 3 模型端對端推論；設定 `CADRIS_TEST_LIVE_DOWNLOAD=1` 可加測真實 HTTPS 模型下載與 BLAKE3 驗證。
+> 選配實機測試環境變數：設定 `CADRIS_TEST_ONNX_MODELS_DIR=<標準模型目錄>`、`CADRIS_TEST_PRO_MODELS_DIR=<Pro 模型目錄>` 或 `CADRIS_TEST_SEMANTIC_MODELS_DIR=<SigLIP 2 模型目錄>` 可加測本機 CoreML／DirectML 端對端推論與單次解碼合併管線；設定 `CADRIS_TEST_LIVE_DOWNLOAD=1` 可加測真實 HTTPS 模型下載與 BLAKE3 驗證。
 
 [CI & Release 統一工作流程](.github/workflows/ci.yml) 於 `master` 分支 push、pull request 與手動觸發時執行單一管線（透過 `concurrency` 避免 PR 重複排隊，且不再監聽獨立 tag push 事件，確保每次推送只觸發一次 Actions）：先驗證 `package.json`、`tauri.conf.json` 與 `Cargo.toml` 版本一致並偵測遠端是否已存在對應 `v<version>` 標籤，再通過前端、Rust、相依套件稽核，以及 Windows 原生建置、macOS WebKit Retina 1:1 像素檢查與簽章驗證；若 `master` 推送包含尚未發布的新版本號（或手動勾選強制發行），同一條管線會直接產出 macOS（`.dmg`、`.app.tar.gz`）與 Windows（`.msi`、NSIS `.exe`）安裝包、`SHA256SUMS.txt` 並自動建立標籤與公開 GitHub Release（支援選配 Apple／Tauri 簽署與公證 secrets，未設定 Apple 憑證時，macOS 僅產出臨時簽署的測試包）。最新執行結果可查看 [GitHub Actions](https://github.com/AllenXiao1230/Cadris/actions)。
 

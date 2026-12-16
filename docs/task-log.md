@@ -6,6 +6,12 @@
 
 ## 2026-12-16
 
+### 任務 33　全面校對並同步專案文件至 `v0.11.0` 與統一 CI 狀態
+
+- 全面盤點並更新 `README.md`、`docs/architecture.md`、`docs/release-smoke-test.md`、`docs/performance-ui-review.md`、`docs/product.md` 與 `HANDOFF.md`。
+- 修正殘留的過期描述：將 `docs/architecture.md` 中 `useSemanticSearch.ts`、`cadris://semantic-download-progress` 與 Rust 測試表由舊版 `CLIP`／`Schema v12` 更新為 `SigLIP 2`／`Schema v13`／`original-v3` JPEG 95＋ICC，並將 `cadris-photo://` 協定說明由舊版 `Access-Control-Allow-Origin: *` 同步為白名單 Tauri 來源＋`Vary: Origin`＋`X-Content-Type-Options: nosniff` 與 CSPRNG nonce，同時補齊符號連結與安全邊界說明。
+- 補齊 `README.md` 視覺相似場景堆疊／找相似操作與快捷鍵（`Enter`/`Esc`）、`original-v3` 預覽快取說明與 `CADRIS_TEST_PRO_MODELS_DIR`／`CADRIS_TEST_SEMANTIC_MODELS_DIR` 實機測試環境變數；更新 `docs/release-smoke-test.md` 涵蓋 `v0.11.0`（`original-v3` JPEG 95＋ICC、背景自動分析開關、Magic Number、SigLIP 2 語意搜尋、視覺相似滑桿與找相似）實機驗收項目，並更新 `docs/performance-ui-review.md` 與 `docs/product.md` 摘要。
+
 ### 任務 32　整併 GitHub Actions 為單一統一管線（`ci.yml`）
 
 - 將原先分開監聽 `push: branches: [master]` 與 `push: tags: ["v*.*.*"]` 的 `.github/workflows/quality.yml` 與 `.github/workflows/release.yml` 整併為單一 `.github/workflows/ci.yml`（`CI & Release`），消除推送新版本與標籤時一次觸發兩條 Actions、重複建置 Linux／macOS／Windows 的問題。

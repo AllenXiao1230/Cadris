@@ -22,7 +22,7 @@ Cadris/
 │   │   ├── glassOptics.ts             # WebGL2 液態玻璃暗色光學預設參數（折射／高光／色散）
 │   │   ├── tauriApi.ts                # 強型別 Tauri IPC 命令封裝層
 │   │   ├── preferences.ts             # localStorage 偏好讀寫與範圍驗證
-│   │   ├── library.ts                 # RAW 配對、連拍分組、多選、快取鍵與格點導覽
+│   │   ├── library.ts                 # RAW 配對、連拍與視覺相似場景堆疊（collapsePhotoStacks）、多選、快取鍵與格點導覽
 │   │   ├── library.test.ts            # 圖庫規則 Node 單元測試
 │   │   ├── thumbnailCache.ts          # 預覽來源 LRU 快取、世代防護與優先權排程佇列
 │   │   ├── thumbnailCache.test.ts     # 排程佇列、世代競爭與併發上限測試
@@ -39,7 +39,7 @@ Cadris/
 │   │   └── diagnostics.worker.ts      # 單張直方圖與疊層計算背景 Worker（Transferable）
 │   ├── hooks/
 │   │   ├── useAiAssistance.ts         # 離線 AI 模型狀態、快取還原、下載與分析進度管理
-│   │   ├── useSemanticSearch.ts       # 選配離線 CLIP 語意模型下載、向量索引與語意搜尋管理
+│   │   ├── useSemanticSearch.ts       # 選配離線 SigLIP 2 多語模型下載、f16 向量索引、語意搜尋、找相似與視覺場景分群管理
 │   │   ├── useReviewActions.ts        # 旗標、星等、色彩標籤、備註、復原與批次套用邏輯
 │   │   ├── useDeliveryTools.ts        # 複製精選、XMP 合併、匯入決定與外部編輯器整合
 │   │   ├── useCommandPaletteItems.ts  # 分類選單和命令面板共用的指令、可用狀態與快捷鍵
@@ -120,7 +120,7 @@ Cadris 採「前端管理檢視與互動狀態、Rust 負責檔案系統與持�
 - **後端（Rust / Tauri 2）**
   - 所有檔案 I/O、SQLite 讀寫、影像解碼與分析都透過 `commands::run_blocking` 移交至背景執行緒，避免阻塞 UI 執行緒。
   - 透過 `core::paths::library_photo_path` 嚴格驗證相對路徑，防止路徑穿越（`..`）與指向圖庫外部的符號連結。
-  - 透過自訂非同步 URI 協定 `cadris-photo://`（Windows 為 `http://cadris-photo.localhost/`）串流本機影像，並附帶 `Access-Control-Allow-Origin: *` 標頭，搭配前端 `CachedPhotoImage` 預設 `crossOrigin="anonymous"` 與 `diagnosticsRunner.ts`（Web Worker 失敗時自動降級主執行緒），確保單張直方圖、曝光溢位與對焦峰值於桌面 WebView 中可安全讀取畫布像素，且避免將大量二進位圖片轉成 Base64 `data:` URL。
+  - 透過自訂非同步 URI 協定 `cadris-photo://`（Windows 為 `http://cadris-photo.localhost/`）串流本機影像，採用系統 CSPRNG 隨機 nonce、僅對白名單 Tauri 來源回傳 `Access-Control-Allow-Origin`（搭配 `Vary: Origin` 與 `X-Content-Type-Options: nosniff`），並配合前端 `CachedPhotoImage` 預設 `crossOrigin="anonymous"` 與 `diagnosticsRunner.ts`（Web Worker 失敗時自動降級主執行緒），確保單張直方圖、曝光溢位與對焦峰值於桌面 WebView 中可安全讀取畫布像素，且避免將大量二進位圖片轉成 Base64 `data:` URL。
 
 ## Tauri IPC 介面
 
@@ -189,7 +189,7 @@ Cadris 採「前端管理檢視與互動狀態、Rust 負責檔案系統與持�
 - `cadris://thumbnail-progress`：首次開啟或有未快取照片時，回報背景縮圖預熱的已完成張數、總數與完成狀態。
 - `cadris://ai-download-progress`：下載離線 ONNX 模型時的即時位元組進度與完成狀態。
 - `cadris://ai-analysis-progress`：執行 AI 品質分析時的逐張進度、使用引擎與完成狀態。
-- `cadris://semantic-download-progress`：下載離線 CLIP 語意模型時的即時位元組進度與完成狀態。
+- `cadris://semantic-download-progress`：下載離線 SigLIP 2 多語語意模型時的即時位元組進度與完成狀態。
 - `cadris://semantic-index-progress`：建立圖庫語意向量索引時的逐張進度與完成狀態。
 - `cadris://copy-picks-progress`：複製精選照片至目的地時的逐檔進度與完成狀態。
 - `cadris://secondary-sync`：同步主視窗選取照片、主題、旗標、色標與 1:1 狀態至副螢幕預覽視窗。
@@ -204,7 +204,7 @@ Cadris 採「前端管理檢視與互動狀態、Rust 負責檔案系統與持�
 - **執行緒池隔離與前景優先**：掃描（`SCAN_POOL`，最多 8 執行緒）、前景縮圖（`THUMBNAIL_POOL`，最多 6 執行緒）、背景預熱（`WARMUP_POOL`，最多 2 執行緒）與協定回應（`PROTOCOL_POOL`，最多 4 執行緒）各自獨立；只要前景有可視縮圖或單張請求進行中，背景預熱會自動禮讓，並依圖庫順序預熱。
 - **單一快取路徑去重**：同一個快取路徑同時被前景與背景請求時，透過 in-flight 鎖避免重複解碼同一張影像。
 - **RAW 內嵌預覽加速與平台原生解碼**：Fujifilm `.RAF`、Canon `.CR3`（ISOBMFF `PRVW`／JPEG 軌道）與 TIFF 結構 RAW（`.DNG`、`.NEF`、`.ARW`、`.CR2`、`.ORF`、`.RW2`）在生成 `grid`／`detail` 縮圖時，會優先擷取檔案內嵌 JPEG 預覽並依模式選用 `Bilinear`／`CatmullRom`／`Lanczos3` 縮放，避免為小縮圖呼叫完整 RAW 解馬賽克。對於 HEIC／HEIF、RAW `original` 或純 Rust 無法直接解碼的格式，macOS 走行程內 `ImageIO` FFI（`/usr/bin/sips` 為退路），Windows 走 COM `IWICImagingFactory`（WIC，含 `System.Photo.Orientation` 旋轉、`IWICBitmapScaler` 縮放與 `IWICFormatConverter` 格式轉換）。
-- **快取鍵**：以 `BLAKE3(relative_path, size, modified_at, variant, profile)` 產生固定長度檔名存於 `.cadris/thumbnails/`，檔案異動時自然失效；快取命中時透過檔頭魔術位元組快速驗證，且 60 秒內不重複寫入檔案修改時間。
+- **快取鍵與安全邊界**：以 `BLAKE3(relative_path, size, modified_at, variant, profile)` 產生固定長度檔名存於 `.cadris/thumbnails/`（`Original` 衍生預覽版本鍵為 `original-v3`），檔案異動時自然失效；寫入與讀取前皆透過 `ensure_safe_cache_directory` 驗證目錄與快取檔非符號連結，快取命中時以檔頭魔術位元組快速驗證，且 60 秒內不重複寫入檔案修改時間。
 - **三種預覽規格**：
   - `grid`：圖庫格點縮圖（依速度／平衡／品質模式調整長邊尺寸）。
   - `detail`：比較檢視用中大型衍生預覽。
@@ -215,7 +215,7 @@ Cadris 採「前端管理檢視與互動狀態、Rust 負責檔案系統與持�
 
 - 每個照片資料夾內的 `.cadris/manifest.sqlite` 使用 SQLite WAL 模式（目前 schema 版本為 13），保存照片索引（含 `color_space`）、全文搜尋表、旗標、星等、色彩標籤與單張備註、決策歷程、工作階段（含上次篩選條件 `active_filter`）、快照、連拍最佳照片、AI 分析結果快取（`ai_assistance_cache`）、選配離線 `f16` SigLIP 2 語意向量（`ai_semantic_embeddings`）、路徑遷移衝突、預覽失敗紀錄與原生同步佇列（含 `color_label`）。
 - **廣色域 ICC 完整保留**：`thumbnails/decode.rs` 在透過 Rust 解碼或 RAW 內嵌預覽重編 JPEG／PNG 縮圖時，會讀取來源 `icc_profile` 並原樣寫入輸出編碼器（`set_icc_profile`），讓 macOS WKWebView（ColorSync）與 Windows WebView2 精準呈現 Display P3／Adobe RGB 照片。
-- **非破壞性保證**：核心流程永不移動、重新命名或刪除原始照片檔案；清除快取只會移除 `.cadris/thumbnails/`，不會動到 `manifest.sqlite` 或原始照片。
+- **非破壞性與安全防護**：核心流程永不移動、重新命名或刪除原始照片檔案；清除快取只會移除 `.cadris/thumbnails/`，不會動到 `manifest.sqlite` 或原始照片。所有外部開啟與資料夾定位在 Windows 採原生 Win32 API（`ShellExecuteW`／`SHOpenFolderAndSelectItems`）避免命令注入；`.cadris/thumbnails`、XMP 合併、Copy Picks 與報表匯出皆檢查符號連結逃逸；語意向量載入設 100,000 筆上限、驗證有限浮點數，超大圖庫分群改採線性滑動視窗並限制查詢長度（512 字元）。
 - **macOS Finder 標籤同步**：透過 `xattr` 讀寫 `com.apple.metadata:_kMDItemUserTags`（binary plist），透過 `native_sync_queue` 非同步單次合併寫入 `Cadris: Keep/Reject` 與 `Cadris: Red/Yellow/Blue/Purple` 標籤並完整保留其他既有標籤。失敗項目留在佇列供重試或修復。
 
 ## 測試與品質把關
@@ -226,6 +226,6 @@ Cadris 採「前端管理檢視與互動狀態、Rust 負責檔案系統與持�
 | 前端型別與打包 | `pnpm build` | TypeScript strict 檢查與 Vite 正式建置 |
 | 前端單元測試 | `pnpm test` | Vitest（Node 與 jsdom 環境）驗證 RAW 配對、連拍分組、多選、快取鍵、影像診斷、縮圖排程器與關鍵元件 |
 | 瀏覽器流程測試 | `pnpm test:e2e`（另於 macOS CI 以 `CADRIS_WEBKIT=1` 執行 WebKit 檢核） | Playwright 模擬 Tauri IPC 驗證鍵盤工作流、單張 1:1 縮放與 Retina 截圖像素清晰度、曝光／峰值疊層、AI 批次預覽、交付對話框與響應式版面 |
-| Rust 靜態與單元測試 | `cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test` | SQLite Schema v12（含色彩空間、AI 快取、語意向量與色標佇列）、路徑安全、快取修剪、Canon CR3／RAF／TIFF 預覽、macOS `ImageIO`、Windows WIC（含 EXIF 旋轉）、`quick-xml` XMP 合併、Copy Picks、CoreML ONNX 與 Finder 標籤同步 |
+| Rust 靜態與單元測試 | `cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test` | SQLite Schema v13（含色彩空間、AI 快取、`f16` SigLIP 2 語意向量與色標佇列）、路徑與符號連結安全、快取修剪、`original-v3` JPEG 95＋ICC、Canon CR3／RAF／TIFF 預覽、macOS `ImageIO`、Windows WIC（含 EXIF 旋轉）、`quick-xml` XMP 合併、Copy Picks、ONNX 動態批次／單次解碼管線與 Finder 標籤同步 |
 | CI 與雙平台發行統一管線 | `.github/workflows/ci.yml` | 單一工作流程僅於 `master` push、pull request 與手動觸發執行（不重複監聽 tag push），自動檢查三檔版本一致性與遠端標籤，通過前端、Rust、相依套件稽核、Windows 建置與 macOS WebKit Retina 檢查；偵測到新版本號時於同一輪直接產出 macOS（`.dmg`／`.app.tar.gz`）與 Windows（`.msi`／NSIS `.exe`）、`SHA256SUMS.txt` 並自動建立標籤與公開 GitHub Release |
 | 發行前實機驗收 | 見 [release-smoke-test.md](release-smoke-test.md) | 實體 macOS／Windows 封裝程式與真實 JPEG / HEIC / RAW 測試圖庫驗證 |
