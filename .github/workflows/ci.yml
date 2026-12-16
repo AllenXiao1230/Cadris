@@ -176,6 +176,7 @@ jobs:
         if: matrix.os == 'macos-latest'
         shell: bash
         env:
+          GH_REPO: ${{ github.repository }}
           SECRET_APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           SECRET_APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           SECRET_APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
@@ -206,7 +207,8 @@ jobs:
             export TAURI_SIGNING_PRIVATE_KEY="$SECRET_TAURI_SIGNING_PRIVATE_KEY"
             export CADRIS_UPDATER_PUBKEY="$SECRET_TAURI_SIGNING_PUBLIC_KEY"
             export TAURI_SIGNING_PRIVATE_KEY_PASSWORD="${SECRET_TAURI_SIGNING_PRIVATE_KEY_PASSWORD:-}"
-            EXTRA_ARGS+=(--config '{"bundle":{"createUpdaterArtifacts":true}}')
+            node -e 'const fs=require("fs");fs.writeFileSync("src-tauri/tauri.updater.conf.json",JSON.stringify({bundle:{createUpdaterArtifacts:true},plugins:{updater:{pubkey:process.env.CADRIS_UPDATER_PUBKEY.trim(),endpoints:[`https://github.com/${process.env.GH_REPO}/releases/latest/download/latest.json`]}}},null,2)+"\n");'
+            EXTRA_ARGS+=(--config src-tauri/tauri.updater.conf.json)
           fi
           if [[ ${#EXTRA_ARGS[@]} -gt 0 ]]; then
             pnpm tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} "${EXTRA_ARGS[@]}"
@@ -221,6 +223,7 @@ jobs:
         if: matrix.os == 'windows-latest' && needs.detect.outputs.should_release == 'true'
         shell: pwsh
         env:
+          GH_REPO: ${{ github.repository }}
           SECRET_TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           SECRET_TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           SECRET_TAURI_SIGNING_PUBLIC_KEY: ${{ secrets.TAURI_SIGNING_PUBLIC_KEY }}
@@ -233,7 +236,8 @@ jobs:
             if (-not [string]::IsNullOrEmpty($env:SECRET_TAURI_SIGNING_PRIVATE_KEY_PASSWORD)) {
               $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = $env:SECRET_TAURI_SIGNING_PRIVATE_KEY_PASSWORD
             }
-            $extraArgs += @('--config', '{"bundle":{"createUpdaterArtifacts":true}}')
+            @{ bundle = @{ createUpdaterArtifacts = $true }; plugins = @{ updater = @{ pubkey = $env:CADRIS_UPDATER_PUBKEY.Trim(); endpoints = @("https://github.com/$($env:GH_REPO)/releases/latest/download/latest.json") } } } | ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8 src-tauri/tauri.updater.conf.json
+            $extraArgs += @('--config', 'src-tauri/tauri.updater.conf.json')
           }
           pnpm tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} @extraArgs
       - name: Build Tauri binary (Linux, non-release)
@@ -243,6 +247,7 @@ jobs:
         if: matrix.platform == 'linux-x64' && needs.detect.outputs.should_release == 'true'
         shell: bash
         env:
+          GH_REPO: ${{ github.repository }}
           NO_STRIP: 'true'
           SECRET_TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           SECRET_TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
@@ -254,7 +259,8 @@ jobs:
             export TAURI_SIGNING_PRIVATE_KEY="$SECRET_TAURI_SIGNING_PRIVATE_KEY"
             export CADRIS_UPDATER_PUBKEY="$SECRET_TAURI_SIGNING_PUBLIC_KEY"
             export TAURI_SIGNING_PRIVATE_KEY_PASSWORD="${SECRET_TAURI_SIGNING_PRIVATE_KEY_PASSWORD:-}"
-            EXTRA_ARGS+=(--config '{"bundle":{"createUpdaterArtifacts":true}}')
+            node -e 'const fs=require("fs");fs.writeFileSync("src-tauri/tauri.updater.conf.json",JSON.stringify({bundle:{createUpdaterArtifacts:true},plugins:{updater:{pubkey:process.env.CADRIS_UPDATER_PUBKEY.trim(),endpoints:[`https://github.com/${process.env.GH_REPO}/releases/latest/download/latest.json`]}}},null,2)+"\n");'
+            EXTRA_ARGS+=(--config src-tauri/tauri.updater.conf.json)
           fi
           if [[ ${#EXTRA_ARGS[@]} -gt 0 ]]; then
             pnpm tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} "${EXTRA_ARGS[@]}"
