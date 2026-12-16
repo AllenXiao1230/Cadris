@@ -227,6 +227,5 @@ Cadris 採「前端管理檢視與互動狀態、Rust 負責檔案系統與持�
 | 前端單元測試 | `pnpm test` | Vitest（Node 與 jsdom 環境）驗證 RAW 配對、連拍分組、多選、快取鍵、影像診斷、縮圖排程器與關鍵元件 |
 | 瀏覽器流程測試 | `pnpm test:e2e`（另於 macOS CI 以 `CADRIS_WEBKIT=1` 執行 WebKit 檢核） | Playwright 模擬 Tauri IPC 驗證鍵盤工作流、單張 1:1 縮放與 Retina 截圖像素清晰度、曝光／峰值疊層、AI 批次預覽、交付對話框與響應式版面 |
 | Rust 靜態與單元測試 | `cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test` | SQLite Schema v12（含色彩空間、AI 快取、語意向量與色標佇列）、路徑安全、快取修剪、Canon CR3／RAF／TIFF 預覽、macOS `ImageIO`、Windows WIC（含 EXIF 旋轉）、`quick-xml` XMP 合併、Copy Picks、CoreML ONNX 與 Finder 標籤同步 |
-| 品質檢查管線 | `.github/workflows/quality.yml` | 僅於 `master` push 與 pull request 觸發，啟用同分支 `concurrency` 自動取消舊執行，驗證前端、Rust、相依套件稽核、Windows 建置、macOS WebKit Retina 與臨時簽署 DMG |
-| 雙平台發行管線 | `.github/workflows/release.yml` | 標籤 `v*.*.*` 觸發版本一致性與全套品質關卡、原生建置 macOS（`.dmg`／`.app.tar.gz`）與 Windows（`.msi`／NSIS `.exe`）、產出 `SHA256SUMS.txt` 與草稿 GitHub Release |
+| CI 與雙平台發行統一管線 | `.github/workflows/ci.yml` | 單一工作流程僅於 `master` push、pull request 與手動觸發執行（不重複監聽 tag push），自動檢查三檔版本一致性與遠端標籤，通過前端、Rust、相依套件稽核、Windows 建置與 macOS WebKit Retina 檢查；偵測到新版本號時於同一輪直接產出 macOS（`.dmg`／`.app.tar.gz`）與 Windows（`.msi`／NSIS `.exe`）、`SHA256SUMS.txt` 並自動建立標籤與公開 GitHub Release |
 | 發行前實機驗收 | 見 [release-smoke-test.md](release-smoke-test.md) | 實體 macOS／Windows 封裝程式與真實 JPEG / HEIC / RAW 測試圖庫驗證 |

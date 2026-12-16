@@ -234,7 +234,7 @@ pnpm audit:dependencies
 
 > 選配實機測試環境變數：設定 `CADRIS_TEST_ONNX_MODELS_DIR=<模型目錄>` 可加測本機 CoreML／DirectML 3 模型端對端推論；設定 `CADRIS_TEST_LIVE_DOWNLOAD=1` 可加測真實 HTTPS 模型下載與 BLAKE3 驗證。
 
-[Quality 工作流程](.github/workflows/quality.yml) 設定於 `master` 分支 push 與 pull request 執行前端、Rust、相依套件稽核，以及 Windows 原生建置、macOS WebKit Retina 1:1 像素檢查與臨時簽署 DMG 驗證（並啟用同分支 `concurrency` 自動取消舊排隊執行，避免與標籤發行重複觸發）；[Release 工作流程](.github/workflows/release.yml) 則於推送語意化版本標籤 `v*.*.*`（或手動觸發）時先通過全套品質與版本一致性關卡，再產出 macOS（`.dmg`、`.app.tar.gz`）與 Windows（`.msi`、NSIS `.exe`）安裝包、`SHA256SUMS.txt` 與草稿 GitHub Release（支援選配 Apple／Tauri 簽署與公證 secrets，未設定 Apple 憑證時，macOS 僅產出臨時簽署的測試包）。最新執行結果可查看 [GitHub Actions](https://github.com/AllenXiao1230/Cadris/actions)。
+[CI & Release 統一工作流程](.github/workflows/ci.yml) 於 `master` 分支 push、pull request 與手動觸發時執行單一管線（透過 `concurrency` 避免 PR 重複排隊，且不再監聽獨立 tag push 事件，確保每次推送只觸發一次 Actions）：先驗證 `package.json`、`tauri.conf.json` 與 `Cargo.toml` 版本一致並偵測遠端是否已存在對應 `v<version>` 標籤，再通過前端、Rust、相依套件稽核，以及 Windows 原生建置、macOS WebKit Retina 1:1 像素檢查與簽章驗證；若 `master` 推送包含尚未發布的新版本號（或手動勾選強制發行），同一條管線會直接產出 macOS（`.dmg`、`.app.tar.gz`）與 Windows（`.msi`、NSIS `.exe`）安裝包、`SHA256SUMS.txt` 並自動建立標籤與公開 GitHub Release（支援選配 Apple／Tauri 簽署與公證 secrets，未設定 Apple 憑證時，macOS 僅產出臨時簽署的測試包）。最新執行結果可查看 [GitHub Actions](https://github.com/AllenXiao1230/Cadris/actions)。
 
 Playwright 流程使用模擬的 Tauri 回應，不能取代真實桌面環境的照片預覽、Finder 標籤與格式相容性測試。原生驗證應使用測試用照片副本，確認開啟、預覽、批次決定、重新開啟後保留資料，以及平台標籤同步。每個候選版依照[發行前實機驗收清單](docs/release-smoke-test.md)記錄 JPEG、HEIC、RAW 與封裝程式的結果。
 
@@ -303,7 +303,7 @@ docs/
 public/                     靜態資源（Concept 09.1 介面標誌 `cadris-logo.svg` 與光學補償 `favicon.svg`）
 e2e/                        Playwright 瀏覽器流程測試（Chromium 與 WebKit Retina）
 scripts/                    主題對比檢查與 macOS 封裝簽章驗證（check-theme-contrast.mjs、verify-macos-bundle.sh）
-.github/workflows/          CI 品質檢查（quality.yml）與雙平台自動發行管線（release.yml）
+.github/workflows/          CI 品質檢查與雙平台自動發行統一管線（ci.yml）
 ```
 
 前端透過 Tauri 命令與 Rust 核心互動，影像經由本機 `cadris-photo` 自訂協定提供給介面。更完整的分層與 IPC 命令清單請見 [docs/architecture.md](docs/architecture.md)；產品定位與互動原則見 [docs/product.md](docs/product.md)。

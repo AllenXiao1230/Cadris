@@ -6,6 +6,12 @@
 
 ## 2026-12-16
 
+### 任務 32　整併 GitHub Actions 為單一統一管線（`ci.yml`）
+
+- 將原先分開監聽 `push: branches: [master]` 與 `push: tags: ["v*.*.*"]` 的 `.github/workflows/quality.yml` 與 `.github/workflows/release.yml` 整併為單一 `.github/workflows/ci.yml`（`CI & Release`），消除推送新版本與標籤時一次觸發兩條 Actions、重複建置 Linux／macOS／Windows 的問題。
+- 新增前置 `detect` 關卡：驗證 `package.json`、`src-tauri/tauri.conf.json` 與 `src-tauri/Cargo.toml` 版本號一致，並以 `git ls-remote --exit-code --tags origin "refs/tags/v<version>"` 即時判斷遠端是否已存在對應標籤；往後僅需升版並推送 `master`（不再需要另外 `git push` 標籤），即可於同一條管線自動完成品質驗證、雙平台打包、產生 `SHA256SUMS.txt` 並透過 `gh release create --target "$TARGET_SHA"` 建立標籤與公開 GitHub Release（亦保留 `workflow_dispatch` 手動 `force_release` / `draft` 選項）。
+- 同步更新 `README.md`、`docs/architecture.md` 與 `HANDOFF.md`。
+
 ### 任務 31　AI 選片大腦與極速核心升級與安全強化（v0.11.0）
 
 - **A1：Original（1:1）衍生快取去 PNG 化**：更新 `models.rs`、`thumbnails/{cache.rs, decode.rs, mod.rs}` 與 `commands/library.rs`，不透明 RAW / HEIC / TIFF 之 `Original` 衍生預覽改存高品質 JPEG（Quality 95＋完整保留 ICC，快取鍵升級 `original-v3`），僅來源具實質 Alpha 透明像素時存 PNG；macOS `ImageIO` 透過 `CGImageGetAlphaInfo` 分流、Windows WIC 對已知不透明相機格式略過 32bpp RGBA 轉換。
