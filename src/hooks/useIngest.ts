@@ -44,34 +44,32 @@ export function useIngest({
   const [presets, setPresets] = useState<IngestPreset[]>(() => loadIngestPresets());
 
   const [scanningSources, setScanningSources] = useState(false);
-  const [scanResult, setScanResult] = useState<IngestScanResult | null>(null);
+  const [scan, setScan] = useState<{ key: string; result: IngestScanResult } | null>(null);
   const [planning, setPlanning] = useState(false);
-  const [planSummary, setPlanSummary] = useState<IngestPlanSummary | null>(null);
+  const [preview, setPreview] = useState<{ request: IngestPlanRequest; summary: IngestPlanSummary } | null>(null);
   const [planError, setPlanError] = useState<string | null>(null);
 
+  const [viewMode, setViewMode] = useState<"setup" | "activity">("setup");
   const [running, setRunning] = useState(false);
   const [progress, setProgress] = useState<IngestProgressEvent | null>(null);
   const [lastResult, setLastResult] = useState<IngestJobResult | null>(null);
   const [ejectedIds, setEjectedIds] = useState<string[]>([]);
 
-  const previewTimerRef = useRef<number | null>(null);
-  const previewGenRef = useRef(0);
+  const showingActivity = running || (lastResult !== null && viewMode === "activity");
+  const volumeGen = useRef(0);
 
   // Persist last used config automatically.
   useEffect(() => {
     saveLastIngestConfig(config);
   }, [config]);
 
-  // Listen to backend ingest progress events globally (works even when dialog is minimized to BackgroundActivity).
+  // Keep progress across workspaces. Only the final IPC response unlocks the next job.
   useEffect(() => {
     let active = true;
     let unlisten: (() => void) | undefined;
     void listen<IngestProgressEvent>("cadris://ingest-progress", (event) => {
       if (!active) return;
       setProgress(event.payload);
-      if (event.payload.done) {
-        setRunning(false);
-      }
     }).then((fn) => {
       if (active) unlisten = fn;
       else fn();
@@ -85,16 +83,18 @@ export function useIngest({
   }, []);
 
   const refreshVolumes = useCallback(async () => {
+    const generation = ++volumeGen.current;
     setLoadingVolumes(true);
     try {
       const raw = await tauriApi.listIngestVolumes();
+      if (volumeGen.current !== generation) return;
       const detected = Array.isArray(raw) ? raw : [];
       setVolumes(detected);
       setSources((prev) => {
-        const existingByPath = new Map(prev.map((item) => [item.path, item]));
+        const existingById = new Map(prev.map((item) => [item.id, item]));
         const manualSources = prev.filter((item) => item.id.startsWith("manual:"));
         const detectedSources: IngestSourceInput[] = detected.map((vol) => {
-          const prevMatch = existingByPath.get(vol.path);
+          const prevMatch = existingById.get(vol.id);
           return {
             id: vol.id,
             label: prevMatch?.label || vol.name,
@@ -116,9 +116,10 @@ export function useIngest({
         return dcimCards.length > 0 ? dcimCards : detected.map((v) => v.id);
       });
     } catch (error) {
+      if (!("__TAURI_INTERNALS__" in window)) return;
       notify(`偵測記憶卡失敗：${String(error)}`);
     } finally {
-      setLoadingVolumes(false);
+      if (volumeGen.current === generation) setLoadingVolumes(false);
     }
   }, [notify]);
 
@@ -151,31 +152,17 @@ export function useIngest({
       });
       if (!picked) return;
       const paths = Array.isArray(picked) ? picked : [picked];
-      const addedIds: string[] = [];
-      setSources((prev) => {
-        const next = [...prev];
-        for (const path of paths) {
-          if (!path || next.some((item) => item.path === path)) continue;
-          const baseName = path.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || path;
-          const id = `manual:${path}`;
-          addedIds.push(id);
-          next.push({
-            id,
-            label: baseName,
-            path,
-            removable: false,
-            offsetSeconds: 0,
-          });
-        }
-        return next;
-      });
-      if (addedIds.length > 0) {
-        setSelectedSourceIds((prev) => Array.from(new Set([...prev, ...addedIds])));
-      }
-    } catch {
-      /* Dialog cancelled */
+      const added = Array.from(new Set(paths)).filter(path => path && !sources.some(s => s.path === path)).map(path => ({
+        id: 'manual:' + path,
+        label: path.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || path,
+        path, removable: false, offsetSeconds: 0,
+      }));
+      setSources(prev => [...prev, ...added.filter(item => !prev.some(s => s.path === item.path))]);
+      setSelectedSourceIds(prev => Array.from(new Set([...prev, ...added.map(s => s.id)])));
+    } catch (error) {
+      notify('加入來源失敗：' + String(error));
     }
-  }, []);
+  }, [sources, notify]);
 
   const removeManualSource = useCallback((id: string) => {
     setSources((prev) => prev.filter((item) => item.id !== id));
@@ -200,101 +187,75 @@ export function useIngest({
     });
   }, []);
 
-  const scanActiveSources = useCallback(async () => {
-    if (activeSources.length === 0) {
-      setScanResult(null);
-      setPlanSummary(null);
-      setPlanError(null);
-      return;
-    }
-    setScanningSources(true);
+  // Clock offsets affect the plan only, so they must not trigger another full card scan.
+  const sourceKey = JSON.stringify(activeSources.map(({ id, path, label, removable }) =>
+    ({ id, path, label, removable, offsetSeconds: 0 })));
+  const scanResult = scan?.key === sourceKey ? scan.result : null;
+  useEffect(() => {
+    if (!active || showingActivity || loadingVolumes) return;
+    let current = true;
+    setScan(null);
     setPlanError(null);
-    try {
-      const res = await tauriApi.scanIngestSources(activeSources);
-      setScanResult(res);
-    } catch (error) {
-      setScanResult(null);
-      setPlanSummary(null);
-      setPlanError(String(error));
-    } finally {
-      setScanningSources(false);
-    }
-  }, [activeSources]);
+    setScanningSources(sourceKey !== "[]");
+    if (sourceKey === "[]") return;
+    void tauriApi.scanIngestSources(JSON.parse(sourceKey)).then(result => {
+      if (current) setScan({ key: sourceKey, result });
+    }).catch(error => {
+      if (current) setPlanError(String(error));
+    }).finally(() => {
+      if (current) setScanningSources(false);
+    });
+    return () => { current = false; };
+  }, [active, showingActivity, loadingVolumes, sourceKey]);
 
-  // Auto-rescan whenever active source paths change while Backup workspace is active & idle.
-  const activeSourceSignature = useMemo(
-    () => activeSources.map((s) => s.path).join("|"),
-    [activeSources],
-  );
-  useEffect(() => {
-    if (!active || running) return;
-    if (!activeSourceSignature) {
-      setScanResult(null);
-      setPlanSummary(null);
-      return;
-    }
-    void scanActiveSources();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeSourceSignature, active]);
-
-  // Debounced live Dry-Run plan preview whenever config, offsets, or scan result changes.
-  useEffect(() => {
-    if (!active || running || !scanResult || !config.primaryDestination.trim()) {
-      if (!config.primaryDestination.trim()) {
-        setPlanSummary(null);
-      }
-      return;
-    }
-    if (previewTimerRef.current) {
-      window.clearTimeout(previewTimerRef.current);
-    }
-    const gen = ++previewGenRef.current;
-    previewTimerRef.current = window.setTimeout(() => {
-      const req: IngestPlanRequest = {
-        scanId: scanResult.scanId,
-        sources: activeSources,
-        cameraOffsets,
-        primaryDestination: config.primaryDestination.trim(),
-        secondaryDestination: config.secondaryDestination.trim() || null,
-        includeVideos: config.includeVideos,
-        includeSidecars: config.includeSidecars,
-        renameMode: config.renameMode,
-        customTemplate: config.customTemplate,
-        prefix: config.prefix,
-        jobName: config.jobName,
-        seqDigits: config.seqDigits,
-        startSeq: config.startSeq,
-        continueSeqFromLedger: config.continueSeqFromLedger,
-        extCase: config.extCase,
-        folderMode: config.folderMode,
-        customFolderTemplate: config.customFolderTemplate,
-        skipDuplicates: config.skipDuplicates,
-        verifyMode: config.verifyMode,
-        hddSerialWrite: config.hddSerialWrite,
-        autoEject: config.autoEject,
-      };
-      setPlanning(true);
-      setPlanError(null);
-      void tauriApi
-        .previewIngestPlan(req)
-        .then((summary) => {
-          if (previewGenRef.current !== gen) return;
-          setPlanSummary(summary);
-        })
-        .catch((error) => {
-          if (previewGenRef.current !== gen) return;
-          setPlanSummary(null);
-          setPlanError(String(error));
-        })
-        .finally(() => {
-          if (previewGenRef.current === gen) setPlanning(false);
-        });
-    }, 180);
-
-    return () => {
-      if (previewTimerRef.current) window.clearTimeout(previewTimerRef.current);
+  const request = useMemo<IngestPlanRequest | null>(() => {
+    if (!active || showingActivity || loadingVolumes || scanningSources || !scanResult || !config.primaryDestination.trim()) return null;
+    return {
+      scanId: scanResult.scanId,
+      sources: activeSources,
+      cameraOffsets,
+      primaryDestination: config.primaryDestination.trim(),
+      secondaryDestination: config.secondaryDestination.trim() || null,
+      includeVideos: config.includeVideos,
+      includeSidecars: config.includeSidecars,
+      renameMode: config.renameMode,
+      customTemplate: config.customTemplate,
+      prefix: config.prefix,
+      jobName: config.jobName,
+      seqDigits: config.seqDigits,
+      startSeq: config.startSeq,
+      continueSeqFromLedger: config.continueSeqFromLedger,
+      extCase: config.extCase,
+      folderMode: config.folderMode,
+      customFolderTemplate: config.customFolderTemplate,
+      skipDuplicates: config.skipDuplicates,
+      verifyMode: config.verifyMode,
+      hddSerialWrite: config.hddSerialWrite,
+      autoEject: config.verifyMode === "readBack" && config.autoEject,
     };
-  }, [active, activeSources, cameraOffsets, config, running, scanResult]);
+  }, [active, showingActivity, loadingVolumes, scanningSources, scanResult, activeSources, cameraOffsets, config]);
+
+  // A preview is valid only for the exact inputs that produced it, including during debounce.
+  const planSummary = preview?.request === request ? preview.summary : null;
+  useEffect(() => {
+    setPlanning(Boolean(request));
+    if (!request) return;
+    let current = true;
+    setPlanError(null);
+    const timer = window.setTimeout(() => {
+      void tauriApi.previewIngestPlan(request).then(summary => {
+        if (current) setPreview({ request, summary });
+      }).catch(error => {
+        if (current) setPlanError(String(error));
+      }).finally(() => {
+        if (current) setPlanning(false);
+      });
+    }, 180);
+    return () => {
+      current = false;
+      window.clearTimeout(timer);
+    };
+  }, [request]);
 
   const chooseDestination = useCallback(async (role: "primary" | "secondary") => {
     try {
@@ -350,6 +311,8 @@ export function useIngest({
       return;
     }
     setRunning(true);
+    setViewMode("activity");
+    setScan(null);
     setLastResult(null);
     setEjectedIds([]);
     setProgress(null);
@@ -357,15 +320,18 @@ export function useIngest({
       const result = await tauriApi.startIngestJob(planSummary.planId);
       setLastResult(result);
       setEjectedIds(result.autoEjectedSources);
+      if (result.autoEjectedSources.length) void refreshVolumes();
       if (result.cancelled) {
         notify("已取消多卡備份並清理未完成暫存檔");
+      } else if (result.warnings.length) {
+        notify(result.warnings.join("、"));
       } else if (result.failedEntries.length > 0) {
         notify(
           `備份完成，但有 ${result.failedEntries.length} 筆目的地寫入失敗，請檢查或補傳`,
         );
       } else {
         notify(
-          `多卡備份完成：已校驗 ${result.verifiedFiles} 檔` +
+          `多卡備份完成：已回讀校驗 ${result.verifiedFiles} 檔` +
             (result.autoEjectedSources.length > 0
               ? `，並已安全退出 ${result.autoEjectedSources.length} 張卡`
               : ""),
@@ -376,16 +342,16 @@ export function useIngest({
     } finally {
       setRunning(false);
     }
-  }, [notify, planSummary]);
+  }, [notify, planSummary, refreshVolumes]);
 
   const retryFailed = useCallback(async () => {
-    if (!lastResult || lastResult.failedEntries.length === 0) return;
+    if (running || !lastResult || lastResult.cancelled || lastResult.failedEntries.length === 0) return;
     setRunning(true);
     try {
       const updated = await tauriApi.retryFailedIngest(lastResult.jobId);
       setLastResult(updated);
       if (updated.failedEntries.length === 0) {
-        notify("失敗目的地已全數補傳並校驗通過！");
+        notify(updated.warnings.join("、") || "已補傳，請查看各目的地的校驗結果");
       } else {
         notify(`補傳完成，仍有 ${updated.failedEntries.length} 筆失敗項目`);
       }
@@ -394,7 +360,7 @@ export function useIngest({
     } finally {
       setRunning(false);
     }
-  }, [lastResult, notify]);
+  }, [lastResult, notify, running]);
 
   const cancelIngest = useCallback(async () => {
     try {
@@ -408,9 +374,9 @@ export function useIngest({
   const ejectCard = useCallback(
     async (sourceId: string) => {
       const target = sources.find((s) => s.id === sourceId);
-      if (!target) return;
+      if (!target || !lastResult?.safeToEjectSources.includes(sourceId)) return;
       try {
-        const message = await tauriApi.ejectIngestVolume(target.path);
+        const message = await tauriApi.ejectIngestVolume(lastResult.jobId, sourceId);
         setEjectedIds((prev) => Array.from(new Set([...prev, sourceId])));
         notify(message);
         void refreshVolumes();
@@ -418,7 +384,7 @@ export function useIngest({
         notify(String(error));
       }
     },
-    [notify, refreshVolumes, sources],
+    [lastResult, notify, refreshVolumes, sources],
   );
 
   const exportReport = useCallback(
@@ -516,11 +482,12 @@ export function useIngest({
     deletePreset,
     scanningSources,
     scanResult,
-    scanActiveSources,
     planning,
     planSummary,
     planError,
     running,
+    showingActivity,
+    setViewMode,
     progress,
     lastResult,
     ejectedIds,

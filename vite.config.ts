@@ -7,6 +7,15 @@ const host = process.env.TAURI_DEV_HOST;
 // https://vite.dev/config/
 export default defineConfig(() => ({
   plugins: [react()],
+  build: {
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [{ name: "react-runtime", test: /[\\/]node_modules[\\/](react|react-dom|scheduler)[\\/]/ }],
+        },
+      },
+    },
+  },
   // The generated Graphify report is also HTML, but is not an app entry point.
   optimizeDeps: { entries: ["index.html"] },
   // Vite options tailored for Tauri development and only applied in `tauri dev` or `tauri build`

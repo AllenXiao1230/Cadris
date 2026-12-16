@@ -200,21 +200,7 @@ pub(crate) fn build_download_agent() -> ureq::Agent {
         .new_agent()
 }
 
-pub(crate) fn file_blake3_hex(path: &Path) -> Result<String, String> {
-    let mut file = fs::File::open(path).map_err(|error| format!("無法讀取模型檔：{error}"))?;
-    let mut hasher = blake3::Hasher::new();
-    let mut buffer = [0u8; 64 * 1024];
-    loop {
-        let read = file
-            .read(&mut buffer)
-            .map_err(|error| format!("無法驗證模型檔：{error}"))?;
-        if read == 0 {
-            break;
-        }
-        hasher.update(&buffer[..read]);
-    }
-    Ok(hasher.finalize().to_hex().to_string())
-}
+pub(crate) use crate::core::paths::file_blake3_hex;
 
 static ORT_ENV: LazyLock<Result<Environment, String>> = LazyLock::new(|| {
     ort::init()

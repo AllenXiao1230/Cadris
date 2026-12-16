@@ -63,11 +63,12 @@ pub fn list_removable_volumes() -> Vec<IngestVolume> {
         }
 
         let mut name_buf = [0u16; 261];
+        let mut serial = 0;
         let label = unsafe {
             GetVolumeInformationW(
                 PCWSTR(wide.as_ptr()),
                 Some(&mut name_buf),
-                None,
+                Some(&mut serial),
                 None,
                 None,
                 None,
@@ -90,10 +91,10 @@ pub fn list_removable_volumes() -> Vec<IngestVolume> {
         };
 
         volumes.push(IngestVolume {
-            id: format!("vol:{drive_prefix}"),
+            id: format!("vol:{drive_prefix}:{serial}"),
             name: display_name,
             path: root_str,
-            removable: is_removable,
+            removable: is_removable && serial != 0,
             has_dcim,
             total_bytes,
             free_bytes,
@@ -136,7 +137,11 @@ pub fn list_removable_volumes() -> Vec<IngestVolume> {
         let has_dcim = has_camera_folder(&path);
         let path_str = path.to_string_lossy().into_owned();
         volumes.push(IngestVolume {
-            id: format!("vol:{path_str}"),
+            id: format!(
+                "vol:{path_str}:{}:{}",
+                std::os::unix::fs::MetadataExt::dev(&meta),
+                std::os::unix::fs::MetadataExt::ino(&meta)
+            ),
             name,
             path: path_str,
             removable: true,
@@ -183,7 +188,11 @@ pub fn list_removable_volumes() -> Vec<IngestVolume> {
             let name = entry.file_name().to_string_lossy().into_owned();
             let path_str = path.to_string_lossy().into_owned();
             volumes.push(IngestVolume {
-                id: format!("vol:{path_str}"),
+                id: format!(
+                    "vol:{path_str}:{}:{}",
+                    std::os::unix::fs::MetadataExt::dev(&meta),
+                    std::os::unix::fs::MetadataExt::ino(&meta)
+                ),
                 name,
                 path: path_str,
                 removable: true,
@@ -369,4 +378,15 @@ pub fn eject_volume(volume_path: &str) -> Result<String, String> {
         return Err(format!("安全卸載失敗：{stderr}"));
     }
     Ok("已安全退出記憶卡".into())
+}
+
+pub fn check_volume(id: &str, path: &Path) -> Result<(), String> {
+    if id.starts_with("vol:")
+        && !list_removable_volumes()
+            .iter()
+            .any(|v| v.id == id && Path::new(&v.path) == path)
+    {
+        return Err("記憶卡已移除或更換，請重新掃描".into());
+    }
+    Ok(())
 }

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Cadris 發行檢查"
+  short_description: "核對 Cadris 三平台版本、工作流程、安裝包與校驗摘要"
+  default_prompt: "使用 $cadris-release-check 唯讀檢查目前版本的發行狀態及三平台附件。"

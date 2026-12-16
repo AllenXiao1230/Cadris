@@ -499,9 +499,13 @@ export function useCommandPaletteItems({
       disabled: scanning,
       subtitle: `${entry.reviewedCount} / ${entry.totalCount} · ${entry.path}`,
       keywords: `recent library folder ${entry.name} ${entry.path} 最近`,
-      onSelect: () => { setSettings(false); void scan(entry.path); },
+      onSelect: () => { onSwitchWorkspace("cull"); void scan(entry.path); },
     }));
 
+    if (workspace === "ingest") {
+      return [...actions.filter(item => item.group === "工作區" || item.id === "action:open-folder" ||
+        item.id === "action:settings" || item.id === "action:check-updates"), ...themeCommands, ...recentCommands];
+    }
     return [...actions, ...filters, ...themeCommands, ...recentCommands];
   }, [
     aiAnalyzedCount,

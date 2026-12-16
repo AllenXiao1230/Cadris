@@ -87,7 +87,7 @@ export const VERIFY_MODE_OPTIONS: Array<{ value: IngestVerifyMode; label: string
   {
     value: "readBack",
     label: "BLAKE3 寫後回讀校驗（推薦）",
-    detail: "寫入完畢後從目的地硬碟重新讀回比對雜湊，徹底防範線材與磁碟靜默損毀",
+    detail: "寫入完畢後從目的地硬碟重新讀回比對雜湊，全批通過後才可在程式內退卡",
   },
   {
     value: "streamHash",
@@ -97,7 +97,7 @@ export const VERIFY_MODE_OPTIONS: Array<{ value: IngestVerifyMode; label: string
   {
     value: "sizeOnly",
     label: "快速大小比對",
-    detail: "僅比對寫入位元組長度（適合臨時快速傳輸）",
+    detail: "目的地僅確認長度，不進行內容回讀或自動退卡",
   },
 ];
 

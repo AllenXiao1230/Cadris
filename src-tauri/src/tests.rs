@@ -1362,7 +1362,18 @@ fn copy_picks_skips_matching_files_and_suffixes_conflicts_without_touching_origi
     assert_eq!(second.skipped, 2);
     assert_eq!(second.renamed, 0);
 
-    fs::write(dest.join("a.jpg"), b"different-existing-content-12345").unwrap();
+    fs::write(dest.join("a.jpg"), b"photo-omega-bytes").unwrap();
+    fs::File::options()
+        .write(true)
+        .open(dest.join("a.jpg"))
+        .unwrap()
+        .set_modified(
+            fs::metadata(root.join("day1/a.jpg"))
+                .unwrap()
+                .modified()
+                .unwrap(),
+        )
+        .unwrap();
     let third = copy_picks_impl(
         &root,
         CopyPicksRequest {
@@ -3070,4 +3081,26 @@ fn midi_message_parser_handles_notes_cc_encoders_and_program_change() {
     assert_eq!(pc.key, "midi:ch2:pc:7");
     // Truncated packet ignored
     assert!(parse_midi_message("Pad", &[0x90]).is_none());
+}
+
+#[test]
+fn manifest_upgrade_is_repeatable_and_rejects_future_versions() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = open_manifest(dir.path()).unwrap();
+    db.execute_batch("INSERT INTO decisions(relative_path,decision,rating,updated_at) VALUES ('x.jpg','keep',4,1);
+    ALTER TABLE library_photos DROP COLUMN gps_lat;
+    ALTER TABLE library_photos DROP COLUMN gps_lon;
+    ALTER TABLE library_photos DROP COLUMN gps_place;
+    PRAGMA user_version=14;").unwrap();
+    drop(db);
+    for _ in 0..2 {
+        let db = open_manifest(dir.path()).unwrap();
+        db.prepare("SELECT gps_lat,gps_lon,gps_place FROM library_photos")
+            .unwrap();
+        assert_eq!(read_decisions(&db).unwrap()["x.jpg"], ("keep".into(), 4));
+    }
+    let db = open_manifest(dir.path()).unwrap();
+    db.execute_batch("PRAGMA user_version=9999;").unwrap();
+    drop(db);
+    assert!(open_manifest(dir.path()).is_err());
 }

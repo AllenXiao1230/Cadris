@@ -72,8 +72,10 @@ export function ProofingPackDialog({
   const effectiveMode: "single-html" | "folder" =
     modeOverride === "auto" ? recommendedMode : modeOverride;
 
+  const invalidWatermark = /[^A-Za-z0-9 .·\/:©-]/.test(watermarkText) || watermarkText.length > 48;
+
   async function handleExport() {
-    if (exporting || targetPhotos.length === 0) return;
+    if (invalidWatermark || exporting || targetPhotos.length === 0) return;
     setError(null);
     setResult(null);
     try {
@@ -166,10 +168,15 @@ export function ProofingPackDialog({
               <input
                 type="text"
                 value={watermarkText}
-                maxLength={80}
+                aria-invalid={invalidWatermark}
+                aria-describedby="watermark-hint"
                 onChange={(event) => setWatermarkText(event.target.value)}
                 placeholder="例如：PROOF · STUDIO NAME"
               />
+              <small id="watermark-hint" role={invalidWatermark ? "alert" : undefined}>
+                {invalidWatermark ? "無法壓印目前文字。請改用 48 字內的英文字母、數字、空格或 - . · / : ©" :
+                  watermarkText.trim() ? "實際壓印文字：" + watermarkText.trim().toUpperCase() : "不壓印浮水印"}
+              </small>
             </label>
             <label>
               縮圖最長邊
@@ -209,7 +216,7 @@ export function ProofingPackDialog({
             <button
               type="button"
               className="primary-action"
-              disabled={exporting || targetPhotos.length === 0}
+              disabled={invalidWatermark || exporting || targetPhotos.length === 0}
               onClick={() => void handleExport()}
             >
               {exporting

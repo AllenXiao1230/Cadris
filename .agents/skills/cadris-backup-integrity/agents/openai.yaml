@@ -1,0 +1,4 @@
+interface:
+  display_name: "Cadris 備份完整性"
+  short_description: "核對來源與雙目的地的檔案內容、略過依據、補傳與退卡資格"
+  default_prompt: "使用 $cadris-backup-integrity 檢查多卡備份取消及補傳後的退卡條件。"

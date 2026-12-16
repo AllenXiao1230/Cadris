@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "secondary",
+  "description": "Receive photo preview updates in the secondary window",
+  "windows": ["secondary-loupe"],
+  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
+}

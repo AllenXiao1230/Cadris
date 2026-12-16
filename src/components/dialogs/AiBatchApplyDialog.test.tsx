@@ -1,10 +1,18 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AssistanceResult, Photo } from "../../types/photo";
 import { AiBatchApplyDialog, computeAiBatchPlan } from "./AiBatchApplyDialog";
 
-afterEach(cleanup);
+// jsdom has no canvas renderer. Exercise the same fallback as a WebView without GPU support.
+beforeEach(() => {
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+});
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
 
 const makePhoto = (relativePath: string, decision: Photo["decision"] = "unreviewed"): Photo => ({
   path: `/lib/${relativePath}`,

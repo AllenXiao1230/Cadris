@@ -73,6 +73,7 @@ pub struct BuiltIngestPlan {
     pub primary_root: PathBuf,
     pub secondary_root: Option<PathBuf>,
     pub items: Vec<PlannedCopyItem>,
+    pub proofs: Vec<(PathBuf, String)>,
     pub skipped_ledger_count: usize,
     pub skipped_dual_slot_count: usize,
     pub skipped_per_card: HashMap<String, usize>,
@@ -117,24 +118,10 @@ fn allow_entry(entry: &DirEntry) -> bool {
     )
 }
 
-pub fn compute_fast_fingerprint(file: &mut fs::File, size: u64) -> Option<(Vec<u8>, String)> {
-    const SAMPLE_BYTES: usize = 64 * 1024;
-    let mut hasher = blake3::Hasher::new();
-    hasher.update(&size.to_le_bytes());
-    let head_len = SAMPLE_BYTES.min(size as usize);
-    let mut head = vec![0u8; head_len];
-    if head_len > 0 {
-        file.read_exact(&mut head).ok()?;
-        hasher.update(&head);
-    }
-    if size > SAMPLE_BYTES as u64 {
-        let tail_len = SAMPLE_BYTES.min(size as usize);
-        file.seek(SeekFrom::End(-(tail_len as i64))).ok()?;
-        let mut tail = vec![0u8; tail_len];
-        file.read_exact(&mut tail).ok()?;
-        hasher.update(&tail);
-    }
-    Some((head, hasher.finalize().to_hex().to_string()))
+fn read_head(file: &mut fs::File, size: u64) -> Option<Vec<u8>> {
+    let mut head = vec![0; size.min(64 * 1024) as usize];
+    file.read_exact(&mut head).ok()?;
+    Some(head)
 }
 
 fn exif_str(exif: &exif::Exif, tag: exif::Tag) -> Option<String> {
@@ -260,7 +247,7 @@ fn scan_single_source(source: &IngestSourceInput) -> Result<Vec<IngestScanFile>,
     {
         let entry = match entry {
             Ok(item) => item,
-            Err(_) => continue,
+            Err(error) => return Err(format!("來源掃描不完整，請重新掃描：{error}")),
         };
         if !entry.file_type().is_file() {
             continue;
@@ -274,9 +261,7 @@ fn scan_single_source(source: &IngestSourceInput) -> Result<Vec<IngestScanFile>,
         let Some((media_kind, is_raw)) = classify_extension(&ext_lower) else {
             continue;
         };
-        let Ok(meta) = fs::metadata(&path) else {
-            continue;
-        };
+        let meta = fs::metadata(&path).map_err(|e| format!("無法確認來源檔案：{e}"))?;
         let Ok(rel) = path.strip_prefix(&root) else {
             continue;
         };
@@ -322,49 +307,28 @@ fn scan_single_source(source: &IngestSourceInput) -> Result<Vec<IngestScanFile>,
                  mtime,
              }| {
                 let ext_lower = ext_raw.to_ascii_lowercase();
-                let fingerprint = match fs::File::open(&path).ok().and_then(|mut file| {
-                    let fp = compute_fast_fingerprint(&mut file, size)?;
-                    Some((file, fp))
-                }) {
-                    Some((mut file, (head, fp))) => {
-                        let exif = if media_kind == IngestMediaKind::Photo {
-                            read_file_exif(&mut file, &head, size)
-                        } else {
-                            ExtractedExif {
-                                captured_at: None,
-                                subsec: None,
-                                camera_make: None,
-                                camera_model: None,
-                                camera_serial: None,
-                            }
-                        };
-                        return finish_scan_file(
-                            &source_id,
-                            &source_label,
-                            path,
-                            relative_path,
-                            file_name,
-                            stem,
-                            ext_raw,
-                            &ext_lower,
-                            media_kind,
-                            is_raw,
-                            size,
-                            mtime,
-                            fp,
-                            Some(&head),
-                            exif,
-                        );
-                    }
-                    None => {
-                        let mut h = blake3::Hasher::new();
-                        h.update(relative_path.as_bytes());
-                        h.update(&size.to_le_bytes());
-                        h.update(&mtime.to_le_bytes());
-                        format!("meta:{}", h.finalize().to_hex())
+                let mut file = fs::File::open(&path).map_err(|e| format!("無法讀取來源：{e}"))?;
+                let head = read_head(&mut file, size)
+                    .ok_or_else(|| "來源檔不完整，請重新掃描".to_string())?;
+                let mut hash = blake3::Hasher::new();
+                hash.update(&head);
+                let len = std::io::copy(&mut file, &mut hash).map_err(|e| e.to_string())?;
+                if len + head.len() as u64 != size {
+                    return Err("掃描期間來源檔案大小改變，請重新掃描".into());
+                }
+                let fp = hash.finalize().to_hex().to_string();
+                let exif = if media_kind == IngestMediaKind::Photo {
+                    read_file_exif(&mut file, &head, size)
+                } else {
+                    ExtractedExif {
+                        captured_at: None,
+                        subsec: None,
+                        camera_make: None,
+                        camera_model: None,
+                        camera_serial: None,
                     }
                 };
-                finish_scan_file(
+                Ok(finish_scan_file(
                     &source_id,
                     &source_label,
                     path,
@@ -377,19 +341,13 @@ fn scan_single_source(source: &IngestSourceInput) -> Result<Vec<IngestScanFile>,
                     is_raw,
                     size,
                     mtime,
-                    fingerprint,
-                    None,
-                    ExtractedExif {
-                        captured_at: None,
-                        subsec: None,
-                        camera_make: None,
-                        camera_model: None,
-                        camera_serial: None,
-                    },
-                )
+                    fp,
+                    Some(&head),
+                    exif,
+                ))
             },
         )
-        .collect();
+        .collect::<Result<_, String>>()?;
 
     Ok(files)
 }
@@ -478,6 +436,7 @@ pub fn scan_sources(
     let mut global_warnings = Vec::new();
 
     for source in sources {
+        super::volumes::check_volume(&source.id, Path::new(&source.path))?;
         let files = scan_single_source(source)?;
         source_meta.insert(
             source.id.clone(),
@@ -613,7 +572,7 @@ fn read_single_file_capture_time(path: &Path) -> Option<CivilDateTime> {
     let meta = fs::metadata(path).ok()?;
     let size = meta.len();
     if let Ok(mut file) = fs::File::open(path) {
-        if let Some((head, _)) = compute_fast_fingerprint(&mut file, size) {
+        if let Some(head) = read_head(&mut file, size) {
             let exif = read_file_exif(&mut file, &head, size);
             if let Some(dt) = exif.captured_at.as_deref().and_then(CivilDateTime::parse) {
                 return Some(dt);
@@ -635,11 +594,19 @@ pub fn load_destination_ledger(dest_root: &Path) -> IngestLedger {
             entries: HashMap::new(),
         };
     };
-    serde_json::from_slice(&bytes).unwrap_or(IngestLedger {
+    let mut ledger = serde_json::from_slice(&bytes).unwrap_or(IngestLedger {
         version: 1,
         max_seq: 0,
         entries: HashMap::new(),
-    })
+    });
+    // Older ledgers used a sampled key. Only migrate entries with a full digest.
+    ledger.entries = ledger
+        .entries
+        .into_values()
+        .filter(|e| !e.blake3.is_empty())
+        .map(|e| (e.blake3.clone(), e))
+        .collect();
+    ledger
 }
 
 fn ledger_has_live_file(
@@ -647,6 +614,7 @@ fn ledger_has_live_file(
     ledger: &IngestLedger,
     fingerprint: &str,
     size: u64,
+    proofs: &mut Vec<(PathBuf, String)>,
 ) -> bool {
     let Some(entry) = ledger.entries.get(fingerprint) else {
         return false;
@@ -658,9 +626,17 @@ fn ledger_has_live_file(
         return false;
     };
     let target = dest_root.join(rel);
-    fs::metadata(&target)
-        .map(|meta| meta.is_file() && meta.len() == size)
-        .unwrap_or(false)
+    if !target
+        .symlink_metadata()
+        .is_ok_and(|m| m.is_file() && m.len() == size)
+        || !fs::canonicalize(dest_root)
+            .is_ok_and(|root| fs::canonicalize(&target).is_ok_and(|p| p.starts_with(root)))
+        || !crate::core::paths::file_blake3_hex(&target).is_ok_and(|h| h == fingerprint)
+    {
+        return false;
+    }
+    proofs.push((target, fingerprint.to_string()));
+    true
 }
 
 pub fn sanitize_segment(raw: &str, fallback: &str) -> String {
@@ -883,6 +859,26 @@ pub fn build_ingest_plan(
     scan: &CachedScan,
     request: IngestPlanRequest,
 ) -> Result<BuiltIngestPlan, String> {
+    if request.sources.is_empty()
+        || request.scan_id != scan.scan_id
+        || request.sources.len() != scan.source_meta.len()
+        || request
+            .sources
+            .iter()
+            .map(|src| &src.id)
+            .collect::<HashSet<_>>()
+            .len()
+            != request.sources.len()
+        || request.sources.iter().any(|src| {
+            !scan
+                .source_meta
+                .get(&src.id)
+                .is_some_and(|(_, p, rem)| p == Path::new(&src.path) && *rem == src.removable)
+        })
+    {
+        return Err("來源已變更，請重新掃描".into());
+    }
+    let mut proofs = Vec::new();
     let primary_trimmed = request.primary_destination.trim();
     if primary_trimmed.is_empty() {
         return Err("請選擇主目的地資料夾".into());
@@ -1083,6 +1079,7 @@ pub fn build_ingest_plan(
                 let dedup_key = (file.size, file.fingerprint.clone());
                 if let Some(first_card) = seen_cross_card.get(&dedup_key) {
                     if first_card != &file.source_id {
+                        proofs.push((file.absolute_path.clone().into(), file.fingerprint.clone()));
                         skipped_dual_slot_count += 1;
                         *skipped_per_card.entry(file.source_id.clone()).or_default() += 1;
                         member_plans.push(MemberPlan {
@@ -1097,20 +1094,26 @@ pub fn build_ingest_plan(
                     seen_cross_card.insert(dedup_key, file.source_id.clone());
                 }
 
-                // Check destination ledgers (only skip if file is alive on disk with matching size).
+                // Check destination ledgers (verify the actual destination content).
                 let in_primary = ledger_has_live_file(
                     &primary_root,
                     &primary_ledger,
                     &file.fingerprint,
                     file.size,
+                    &mut proofs,
                 );
                 let in_secondary = match (&secondary_root, &secondary_ledger) {
-                    (Some(sec_root), Some(sec_ledger)) => {
-                        ledger_has_live_file(sec_root, sec_ledger, &file.fingerprint, file.size)
-                    }
+                    (Some(sec_root), Some(sec_ledger)) => ledger_has_live_file(
+                        sec_root,
+                        sec_ledger,
+                        &file.fingerprint,
+                        file.size,
+                        &mut proofs,
+                    ),
                     _ => true,
                 };
                 if in_primary && in_secondary {
+                    proofs.push((file.absolute_path.clone().into(), file.fingerprint.clone()));
                     skipped_ledger_count += 1;
                     *skipped_per_card.entry(file.source_id.clone()).or_default() += 1;
                     member_plans.push(MemberPlan {
@@ -1369,6 +1372,7 @@ pub fn build_ingest_plan(
         primary_root,
         secondary_root,
         items: planned_items,
+        proofs,
         skipped_ledger_count,
         skipped_dual_slot_count,
         skipped_per_card,

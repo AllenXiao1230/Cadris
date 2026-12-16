@@ -253,8 +253,8 @@ export const tauriApi = {
   retryFailedIngest: (jobId?: string | null) =>
     invoke<IngestJobResult>("retry_failed_ingest", { jobId: jobId ?? null }),
   cancelIngestJob: () => invoke<boolean>("cancel_ingest_job"),
-  ejectIngestVolume: (volumePath: string) =>
-    invoke<string>("eject_ingest_volume", { volumePath }),
+  ejectIngestVolume: (jobId: string, sourceId: string) =>
+    invoke<string>("eject_ingest_volume", { jobId, sourceId }),
   exportIngestReport: (format: "mhl" | "markdown", outputPath: string, jobId?: string | null) =>
     invoke<IngestReportExportResult>("export_ingest_report", {
       jobId: jobId ?? null,

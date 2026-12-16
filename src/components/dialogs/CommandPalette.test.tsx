@@ -1,9 +1,17 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CommandPalette, type CommandItem } from "./CommandPalette";
 
-afterEach(cleanup);
+// jsdom has no canvas renderer. Exercise the same fallback as a WebView without GPU support.
+beforeEach(() => {
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+});
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
 
 describe("CommandPalette", () => {
   const sampleCommands = (onRun: (id: string) => void): CommandItem[] => [

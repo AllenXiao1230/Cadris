@@ -200,6 +200,12 @@ pub fn open_manifest(root: &Path) -> Result<Connection, String> {
     }
     let connection =
         Connection::open(db_path).map_err(|error| format!("無法開啟 Cadris 圖庫資料：{error}"))?;
+    let current_version: u32 = connection
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .map_err(|error| format!("無法讀取 Cadris 圖庫版本：{error}"))?;
+    if current_version > MANIFEST_SCHEMA_VERSION {
+        return Err("此圖庫由較新版本建立，請先更新 Cadris".into());
+    }
     connection
         .execute_batch(
             "PRAGMA journal_mode = WAL;
@@ -208,10 +214,10 @@ pub fn open_manifest(root: &Path) -> Result<Connection, String> {
              PRAGMA busy_timeout = 3000;",
         )
         .map_err(|error| format!("無法設定 Cadris 圖庫資料：{error}"))?;
-    let current_version: u32 = connection
-        .query_row("PRAGMA user_version", [], |row| row.get(0))
-        .map_err(|error| format!("無法讀取 Cadris 圖庫版本：{error}"))?;
     if current_version < MANIFEST_SCHEMA_VERSION {
+        let migration = connection
+            .unchecked_transaction()
+            .map_err(|e| e.to_string())?;
         connection
             .execute_batch(
                 "CREATE TABLE IF NOT EXISTS decisions (
@@ -456,6 +462,9 @@ pub fn open_manifest(root: &Path) -> Result<Connection, String> {
         connection
             .execute_batch(&format!("PRAGMA user_version = {MANIFEST_SCHEMA_VERSION};"))
             .map_err(|error| format!("無法升級 Cadris 圖庫資料：{error}"))?;
+        migration
+            .commit()
+            .map_err(|e| format!("無法提交圖庫升級：{e}"))?;
     }
     Ok(connection)
 }

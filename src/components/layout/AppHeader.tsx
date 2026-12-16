@@ -1,3 +1,4 @@
+import { moveTabFocus } from "../../lib/radioKeys";
 import type { ReactNode } from "react";
 import { isMacPlatform } from "../../lib/format";
 import { GLASS_CONTROL_GROUP_OPTICS } from "../../lib/glassOptics";
@@ -61,13 +62,15 @@ export function AppHeader({
       <div
         data-glass-host=""
         className="workspace-switcher"
-        role="tablist"
+        role="tablist" onKeyDown={moveTabFocus}
         aria-label="工作區切換"
       >
         <GlassLayer material="clear" blur={2} tint={0.46} pull optics={GLASS_CONTROL_GROUP_OPTICS} />
         <button
           type="button"
           role="tab"
+          id="workspace-cull" aria-controls="workspace-panel"
+          tabIndex={workspace === "cull" ? 0 : -1}
           aria-selected={workspace === "cull"}
           className={workspace === "cull" ? "workspace-tab active" : "workspace-tab"}
           onClick={() => onSelectWorkspace("cull")}
@@ -78,6 +81,8 @@ export function AppHeader({
         <button
           type="button"
           role="tab"
+          id="workspace-ingest" aria-controls="workspace-panel"
+          tabIndex={workspace === "ingest" ? 0 : -1}
           aria-selected={workspace === "ingest"}
           className={workspace === "ingest" ? "workspace-tab active" : "workspace-tab"}
           onClick={() => onSelectWorkspace("ingest")}

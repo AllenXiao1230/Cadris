@@ -165,17 +165,7 @@ fn blend_pixel(img: &mut RgbImage, x: i32, y: i32, color: [u8; 3], alpha: f32) {
 
 /// Burns a subtle semi-transparent pixel watermark into the bottom-right and center band.
 fn burn_watermark(img: &mut RgbImage, text: &str) {
-    let ascii: String = text
-        .chars()
-        .filter(|ch| ch.is_ascii_graphic() || *ch == ' ' || *ch == '·' || *ch == '©')
-        .take(48)
-        .collect();
-    let label = if ascii.trim().is_empty() {
-        "PROOF · CADRIS"
-    } else {
-        ascii.trim()
-    };
-
+    let label = text.trim();
     let (w, h) = img.dimensions();
     if w < 64 || h < 64 {
         return;
@@ -605,13 +595,14 @@ pub fn export_proofing_pack_impl(
     } else {
         request.title.trim().chars().take(120).collect()
     };
-    let watermark = request
-        .watermark_text
-        .trim()
-        .chars()
-        .filter(|ch| !ch.is_control())
-        .take(80)
-        .collect::<String>();
+    let watermark = request.watermark_text.trim().to_ascii_uppercase();
+    if watermark.chars().count() > 48
+        || watermark
+            .chars()
+            .any(|c| c != ' ' && glyph_5x7(c) == [0; 7])
+    {
+        return Err("浮水印限 48 字，請使用英文字母、數字、空格及 - . · / : ©".into());
+    }
 
     let mut items = Vec::new();
     let mut skipped = 0usize;

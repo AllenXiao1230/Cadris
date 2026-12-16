@@ -1,0 +1,24 @@
+[
+  {
+    "skill": "rust-best-practices",
+    "repository": "https://github.com/apollographql/skills",
+    "commit": "7bb6475737811c4e20d6cee177d582b091ad44e0",
+    "path": "skills/rust-best-practices",
+    "localChanges": [
+      "Include repository LICENSE.",
+      "Move compatibility into metadata for Codex validation."
+    ]
+  },
+  {
+    "skill": "vercel-react-best-practices",
+    "repository": "https://github.com/vercel-labs/agent-skills",
+    "commit": "18e8440f8e9eebe072fe1617bf19af957e942a97",
+    "path": "skills/react-best-practices"
+  },
+  {
+    "skill": "playwright-interactive",
+    "repository": "https://github.com/openai/skills",
+    "commit": "49f948faa9258a0c61caceaf225e179651397431",
+    "path": "skills/.curated/playwright-interactive"
+  }
+]

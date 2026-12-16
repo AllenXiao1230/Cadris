@@ -1,5 +1,7 @@
 use crate::{
-    core::paths::{library_photo_path, modified_at, unique_library_paths, validate_relative_path},
+    core::paths::{
+        file_blake3_hex, library_photo_path, unique_library_paths, validate_relative_path,
+    },
     models::{CopyPicksProgress, CopyPicksRequest, CopyPicksResult},
 };
 use std::{
@@ -46,22 +48,19 @@ fn next_suffixed_path(path: &Path) -> Option<PathBuf> {
     None
 }
 
-fn same_file_identity(source_meta: &fs::Metadata, target: &Path) -> bool {
+fn same_file_identity(source: &Path, source_meta: &fs::Metadata, target: &Path) -> bool {
     let Ok(target_meta) = fs::metadata(target) else {
         return false;
     };
     if !target_meta.is_file() || target_meta.len() != source_meta.len() {
         return false;
     }
-    let src_mtime = modified_at(source_meta);
-    let dst_mtime = modified_at(&target_meta);
-    // Allow 1-second tolerance across filesystems (e.g., APFS -> exFAT) while requiring exact byte length.
-    src_mtime.abs_diff(dst_mtime) <= 1
+    matches!((file_blake3_hex(source), file_blake3_hex(target)), (Ok(a), Ok(b)) if a==b)
 }
 
 /// Non-destructively copies selected photos to `destination`.
 /// Never moves, modifies, or deletes source files.
-/// Conflict policy (Decision #7): identical size+mtime -> safely skip; differing file -> auto-suffix `_2`, `_3`, ...
+/// Conflict policy (Decision #7): identical content -> safely skip; differing file -> auto-suffix `_2`, `_3`, ...
 pub fn copy_picks_impl(
     root: &Path,
     request: CopyPicksRequest,
@@ -121,7 +120,7 @@ pub fn copy_picks_impl(
                 if target_meta.file_type().is_symlink() {
                     return Err(format!("{relative_path}：拒絕覆寫符號連結目標"));
                 }
-                if same_file_identity(&source_meta, &target) {
+                if same_file_identity(&source, &source_meta, &target) {
                     skipped += 1;
                     return Ok(());
                 }
@@ -133,14 +132,21 @@ pub fn copy_picks_impl(
                 }
                 renamed += 1;
             }
-            fs::copy(&source, &target)
-                .map_err(|error| format!("{relative_path}：複製失敗（{error}）"))?;
-            if let Ok(mtime) = source_meta.modified() {
-                let _ = fs::File::options()
-                    .write(true)
-                    .open(&target)
-                    .and_then(|file| file.set_modified(mtime));
-            }
+            let copy = || -> std::io::Result<()> {
+                let mut input = fs::File::open(&source)?;
+                let mut tmp =
+                    tempfile::NamedTempFile::new_in(target.parent().unwrap_or(&dest_canonical))?;
+                if std::io::copy(&mut input, &mut tmp)? != source_meta.len() {
+                    return Err(std::io::Error::other("來源檔案大小已變更"));
+                }
+                if let Ok(mtime) = source_meta.modified() {
+                    let _ = tmp.as_file().set_modified(mtime);
+                }
+                tmp.as_file().sync_all()?;
+                tmp.persist_noclobber(&target)?;
+                Ok(())
+            };
+            copy().map_err(|error| format!("{relative_path}：複製失敗（{error}）"))?;
             copied += 1;
             Ok(())
         })();

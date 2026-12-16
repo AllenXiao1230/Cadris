@@ -1,0 +1,4 @@
+interface:
+  display_name: "Cadris 影像效能"
+  short_description: "量測冷快取、換張延遲和尖峰記憶體，定位影像管線的變慢原因"
+  default_prompt: "使用 $cadris-image-performance 比較變更前後的冷快取縮圖效能與峰值記憶體。"

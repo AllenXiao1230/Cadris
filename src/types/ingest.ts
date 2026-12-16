@@ -192,6 +192,8 @@ export type IngestJobResult = {
   skippedLedger: number;
   skippedDualSlot: number;
   failedEntries: IngestFailedEntry[];
+  warnings: string[];
+  verifyMode: IngestVerifyMode;
   elapsedMs: number;
   averageSpeedBps: number;
   cancelled: boolean;

@@ -29,6 +29,7 @@ import { useAiAssistance } from "./hooks/useAiAssistance";
 import { useCommandPaletteItems } from "./hooks/useCommandPaletteItems";
 import { useDeliveryTools } from "./hooks/useDeliveryTools";
 import { useHardwareController } from "./hooks/useHardwareController";
+import { useGridViewport } from "./hooks/useGridViewport";
 import { useIngest } from "./hooks/useIngest";
 import { usePeopleClustering } from "./hooks/usePeopleClustering";
 import { usePhotoKeyboard } from "./hooks/usePhotoKeyboard";
@@ -262,7 +263,6 @@ export default function App() {
   const [selection, setSelection] = useState<string[]>([]);
   const [selectionAnchor, setSelectionAnchor] = useState<number | null>(null);
   const [gridScrollTop, setGridScrollTop] = useState(0);
-  const [gridBounds, setGridBounds] = useState({ width: 0, height: 0 });
   const [stackMode, setStackMode] = useState<StackMode>("none");
   const [expandedBursts, setExpandedBursts] = useState<Set<string>>(() => new Set());
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
@@ -290,9 +290,7 @@ export default function App() {
     totalCount: number;
   } | null>(null);
 
-  const gridViewportRef = useRef<HTMLElement>(null);
   const toastTimerRef = useRef<number | null>(null);
-  const settingsScrollTopRef = useRef<number | null>(null);
   const gridScrollFrameRef = useRef<number | null>(null);
   const pendingGridScrollTopRef = useRef(0);
   const ratioFrameRef = useRef<number | null>(null);
@@ -601,6 +599,11 @@ export default function App() {
   const advancedFilterCount = activeFilterChips(advancedFilter).length;
   const filterBarActiveCount = (filter !== "all" ? 1 : 0) + (search.trim() ? 1 : 0) + advancedFilterCount;
 
+  const { gridViewportRef, gridBounds, saveGridPosition } = useGridViewport(
+    workspace === "cull" && !settings && view === "grid" && libraryItems.length > 0,
+    root,
+    setGridScrollTop,
+  );
   const columnCount = Math.max(1, Math.floor((Math.max(gridBounds.width - GRID_PADDING * 2, gridSize) + GRID_GAP) / (gridSize + GRID_GAP)));
   const cardWidth = Math.max(gridSize, (Math.max(gridBounds.width - GRID_PADDING * 2, gridSize) - (columnCount - 1) * GRID_GAP) / columnCount);
   const cardHeight = gridMode === "square" ? Math.round(cardWidth) : Math.round(cardWidth * 0.75 + 76);
@@ -1434,7 +1437,7 @@ export default function App() {
   }
 
   function openSettings() {
-    settingsScrollTopRef.current = gridViewportRef.current?.scrollTop ?? gridScrollTop;
+    saveGridPosition();
     setSettings(true);
   }
 
@@ -1582,10 +1585,10 @@ export default function App() {
   useEffect(() => { setActive((index) => Math.max(0, Math.min(index, Math.max(libraryItems.length - 1, 0)))); }, [libraryItems.length]);
   useEffect(() => { resetLoupe(); setActiveFaceIndex(-1); }, [current?.relativePath, resetLoupe]);
   useEffect(() => {
-    if (settings || view !== "loupe" || analyticsOpen || aiBatchDialogOpen || commandPaletteOpen || copyPicksOpen) return;
+    if (workspace !== "cull" || settings || view !== "loupe" || analyticsOpen || aiBatchDialogOpen || commandPaletteOpen || copyPicksOpen) return;
     const frame = window.requestAnimationFrame(() => loupeStageRef.current?.focus());
     return () => window.cancelAnimationFrame(frame);
-  }, [view, settings, current?.relativePath, loupeStageRef]);
+  }, [workspace, view, settings, current?.relativePath, loupeStageRef]);
   useEffect(() => {
     setComparison((items) => {
       const next = items.filter((relativePath) => photoIndex.has(relativePath));
@@ -1598,28 +1601,6 @@ export default function App() {
     viewport.scrollTop = 0;
     setGridScrollTop(0);
   }, [filter, search, sortBy, advancedFilter, gridSize, gridMode]);
-  useEffect(() => {
-    const viewport = gridViewportRef.current;
-    if (!viewport || view !== "grid") return;
-    const updateBounds = () => setGridBounds({ width: viewport.clientWidth, height: viewport.clientHeight });
-    updateBounds();
-    const observer = new ResizeObserver(updateBounds);
-    observer.observe(viewport);
-    return () => observer.disconnect();
-  }, [settings, view, photos.length, libraryItems.length > 0]);
-  useEffect(() => {
-    if (settings || view !== "grid" || settingsScrollTopRef.current === null) return;
-    const frame = window.requestAnimationFrame(() => {
-      const viewport = gridViewportRef.current;
-      const savedScrollTop = settingsScrollTopRef.current;
-      if (!viewport || savedScrollTop === null) return;
-      const scrollTop = Math.max(0, Math.min(savedScrollTop, viewport.scrollHeight - viewport.clientHeight));
-      viewport.scrollTop = scrollTop;
-      setGridScrollTop(scrollTop);
-      settingsScrollTopRef.current = null;
-    });
-    return () => window.cancelAnimationFrame(frame);
-  }, [settings, view, gridBounds.height, galleryHeight, rowCount, rowStride]);
   useEffect(() => {
     const viewport = gridViewportRef.current;
     if (!followActiveRef.current || !viewport || view !== "grid" || !libraryItems.length) return;
@@ -1652,7 +1633,7 @@ export default function App() {
   }, [autoAnalyzeOnOpen, root, scanning, photos.length, analyzingAi, aiModelStatus?.allInstalled, semanticModelStatus?.allInstalled, runAssistance]);
 
   useEffect(() => {
-    if (!similarSource) return;
+    if (workspace !== "cull" || !similarSource) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || settings || commandPaletteOpen || aiBatchDialogOpen || copyPicksOpen || analyticsOpen || showAdvancedFilters) return;
       if (selection.length > 0) return;
@@ -1661,7 +1642,7 @@ export default function App() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [similarSource, settings, commandPaletteOpen, aiBatchDialogOpen, copyPicksOpen, analyticsOpen, showAdvancedFilters, selection.length, clearSimilarSearch, notify]);
+  }, [workspace, similarSource, settings, commandPaletteOpen, aiBatchDialogOpen, copyPicksOpen, analyticsOpen, showAdvancedFilters, selection.length, clearSimilarSearch, notify]);
 
   const toggleSemanticMode = useCallback(() => {
     if (!semanticModelStatus?.allInstalled) {
@@ -1834,6 +1815,7 @@ export default function App() {
       const changed = workspaceRef.current !== next;
       setSettings(false);
       setCommandPaletteOpen(false);
+      if (changed && next !== "cull") saveGridPosition();
       if (next !== "cull") {
         setShowAdvancedFilters(false);
         setAiBatchDialogOpen(false);
@@ -1848,7 +1830,7 @@ export default function App() {
         notify(next === "ingest" ? "已切換至「備份」工作區" : "已切換至「選片」工作區");
       }
     },
-    [notify, setCopyPicksOpen],
+    [notify, setCopyPicksOpen, saveGridPosition],
   );
 
   const ingest = useIngest({
@@ -2210,6 +2192,7 @@ export default function App() {
         onOpenSettings={settings ? closeSettings : openSettings}
       />
 
+      <div id="workspace-panel" role="tabpanel" aria-labelledby={"workspace-" + workspace} style={{ display: "contents" }}>
       {workspace === "cull" && !settings && photos.length > 0 && (
         <>
           {filterBarOpen && (
@@ -2456,6 +2439,8 @@ export default function App() {
             planSummary={ingest.planSummary}
             planError={ingest.planError}
             running={ingest.running}
+            showingActivity={ingest.showingActivity}
+            setViewMode={ingest.setViewMode}
             progress={ingest.progress}
             lastResult={ingest.lastResult}
             ejectedIds={ingest.ejectedIds}
@@ -2672,6 +2657,8 @@ export default function App() {
           />
         </>
       )}
+
+      </div>
 
       {commandPaletteOpen && (
         <Suspense fallback={null}>

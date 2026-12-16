@@ -1203,6 +1203,12 @@ test("opens offline client proofing pack dialog from delivery menu", async ({ pa
   await expect(dialog).toBeVisible();
   await expect(dialog.getByLabel(/浮水印文字/)).toHaveValue("PROOF · DO NOT PRINT");
   await expect(dialog.getByLabel(/輸出封裝模式/)).toBeVisible();
+  const watermark = dialog.getByLabel(/浮水印文字/);
+  await watermark.fill("測試");
+  await expect(dialog.getByRole("alert")).toContainText("無法壓印");
+  await expect(dialog.getByRole("button", { name: /匯出 .* 張至/ })).toBeDisabled();
+  await watermark.fill("studio");
+  await expect(dialog.getByText("實際壓印文字：STUDIO")).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(dialog).toBeHidden();
 });
@@ -1237,6 +1243,18 @@ test("isolates culling and card backup into separate full-page workspaces with k
   await page.keyboard.press("x");
   await page.keyboard.press("5");
 
+  expect(await page.evaluate(() => {
+    const { ratingWrites, decisionWrites } = (window as unknown as {
+      __CADRIS_TEST__: { ratingWrites: unknown[]; decisionWrites: unknown[] };
+    }).__CADRIS_TEST__;
+    return [ratingWrites.length, decisionWrites.length];
+  })).toEqual([0, 0]);
+  await page.keyboard.press("Control+k");
+  const palette = page.getByRole("dialog", { name: "命令面板" });
+  await palette.getByRole("textbox", { name: "搜尋指令" }).fill("xmp");
+  await expect(palette.getByText(/寫入同目錄|匯出 Lightroom XMP/)).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(palette).toHaveCount(0);
   // Switch back to Culling workspace via Ctrl+1: library & unreviewed state are preserved without rescan.
   await page.keyboard.press("Control+1");
   await expect(cullTab).toHaveAttribute("aria-selected", "true");
@@ -1248,4 +1266,40 @@ test("isolates culling and card backup into separate full-page workspaces with k
   await page.keyboard.press("Control+2");
   await expect(ingestTab).toHaveAttribute("aria-selected", "true");
   await expect(page.getByRole("heading", { name: "記憶卡備份工作區" })).toBeVisible();
+});
+
+test("restores a scrolled gallery and reattaches resize tracking after workspace navigation", async ({ page }) => {
+  await page.goto("/");
+  await page.evaluate(() => {
+    const api = (window as unknown as { __TAURI_INTERNALS__: { invoke: (cmd: string, args?: unknown) => Promise<unknown> } }).__TAURI_INTERNALS__;
+    const invoke = api.invoke;
+    api.invoke = async (cmd, args) => {
+      const result = await invoke(cmd, args);
+      if (cmd !== "scan_library") return result;
+      const [base] = result as Record<string, unknown>[];
+      return Array.from({ length: 300 }, (_, i) => {
+        const name = `frame-${i}.JPG`;
+        return { ...base, name, relativePath: name, path: `/library/${name}` };
+      });
+    };
+  });
+  await page.getByRole("button", { name: "開啟照片資料夾" }).click();
+  const viewport = page.locator(".grid-viewport");
+  await viewport.evaluate(el => { el.scrollTop = 1400; });
+  await expect.poll(() => viewport.evaluate(el => el.scrollTop)).toBe(1400);
+  const tabs = page.getByRole("tablist", { name: "工作區切換" });
+  await tabs.getByRole("tab", { name: "選片" }).focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(tabs.getByRole("tab", { name: "備份" })).toBeFocused();
+  await expect(viewport).toHaveCount(0);
+  await page.setViewportSize({ width: 960, height: 640 });
+  await page.keyboard.press("ArrowLeft");
+  await expect.poll(() => viewport.evaluate(el => el.scrollTop)).toBe(1400);
+  const visible = () => page.locator(".photo-hit").evaluateAll(els => els.some(el => {
+    const r = el.getBoundingClientRect();
+    return r.top > 80 && r.bottom < window.innerHeight;
+  }));
+  await expect.poll(visible).toBe(true);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect.poll(visible).toBe(true);
 });

@@ -239,12 +239,50 @@ fn multi_card_pair_protection_prefix_seq_dedup_and_dual_write() {
     assert!(primary.join("2026-12-16/RAW/Wedding_0010.ARW").is_file());
     assert!(secondary.join("2026-12-16/RAW/Wedding_0010.ARW").is_file());
 
+    for mode in [IngestVerifyMode::StreamHash, IngestVerifyMode::SizeOnly] {
+        let mut quick = req.clone();
+        quick.verify_mode = mode;
+        quick.primary_destination = base
+            .join(format!("{mode:?}"))
+            .to_string_lossy()
+            .into_owned();
+        quick.secondary_destination = None;
+        let quick_plan = build_ingest_plan("quick".into(), &cached_scan, quick).unwrap();
+        let quick_job = execute_ingest_plan(
+            "quick".into(),
+            &quick_plan,
+            Arc::new(AtomicBool::new(false)),
+            None,
+        )
+        .unwrap();
+        assert_eq!(quick_job.result.copied_files, 4);
+        assert_eq!(quick_job.result.verified_files, 0);
+        assert!(quick_job.result.safe_to_eject_sources.is_empty());
+    }
+
     // Re-plan identical cards -> all remaining 4 files should be skipped via ledger!
     let plan2 = build_ingest_plan("plan-2".into(), &cached_scan, req).expect("build plan 2");
     assert_eq!(plan2.summary.to_copy_count, 0);
     assert_eq!(plan2.summary.skipped_ledger_count, 4);
     assert_eq!(plan2.summary.skipped_dual_slot_count, 1);
     assert_eq!(plan2.summary.effective_start_seq, 13);
+
+    let damaged = primary.join("2026-12-16/RAW/Wedding_0010.ARW");
+    fs::write(
+        &damaged,
+        vec![0; fs::metadata(&damaged).unwrap().len() as usize],
+    )
+    .unwrap();
+    let repair = build_ingest_plan("repair".into(), &cached_scan, plan2.request.clone()).unwrap();
+    assert_eq!(repair.summary.to_copy_count, 1);
+    let fixed = execute_ingest_plan(
+        "repair".into(),
+        &repair,
+        Arc::new(AtomicBool::new(false)),
+        None,
+    )
+    .unwrap();
+    assert_eq!(fixed.result.verified_files, 1);
 
     // Export ASC MHL and Markdown reports
     let mhl_path = base.join("report.mhl");
@@ -255,6 +293,13 @@ fn multi_card_pair_protection_prefix_seq_dedup_and_dual_write() {
     let mhl_xml = fs::read_to_string(&mhl_path).expect("read mhl");
     assert!(mhl_xml.contains("<hashlist version=\"1.1\">"));
     assert!(mhl_xml.contains("<blake3>"));
+    assert!(export_ingest_report(&completed, "mhl", &mhl_path.to_string_lossy()).is_err());
+    assert!(export_ingest_report(
+        &completed,
+        "markdown",
+        &base.join("image.jpg").to_string_lossy()
+    )
+    .is_err());
 
     let md_res = export_ingest_report(&completed, "markdown", &md_path.to_string_lossy())
         .expect("export md");
@@ -333,8 +378,30 @@ fn secondary_failure_is_isolated_and_retryable() {
     );
     assert!(completed.result.safe_to_eject_sources.is_empty());
 
+    fs::remove_file(&secondary_file_blocker).unwrap();
+    let mut cancelled = completed.clone();
+    cancelled.result.cancelled = true;
+    cancelled.result.total_files += 1;
+    let retried_cancel = retry_failed_entries(&cancelled, Arc::new(AtomicBool::new(false)), None);
+    assert!(
+        retried_cancel.is_err()
+            || retried_cancel
+                .unwrap()
+                .result
+                .safe_to_eject_sources
+                .is_empty()
+    );
+
     // Remove the file blocker so secondary can now succeed, then retry failed destination only!
-    fs::remove_file(&secondary_file_blocker).expect("remove blocker");
+    assert!(!secondary_file_blocker.exists());
+    let src = card_a.join("DCIM/DSC00001.JPG");
+    let mut changed = jpg_1.clone();
+    changed[0] ^= 1;
+    write_test_file(&src, &changed, 1_797_424_200);
+    let stale = retry_failed_entries(&completed, Arc::new(AtomicBool::new(false)), None).unwrap();
+    assert_eq!(stale.result.failed_entries.len(), 1);
+    assert!(stale.result.safe_to_eject_sources.is_empty());
+    write_test_file(&src, &jpg_1, 1_797_424_200);
     let retried = retry_failed_entries(&completed, Arc::new(AtomicBool::new(false)), None)
         .expect("retry failed");
     assert!(retried.result.failed_entries.is_empty());
@@ -347,4 +414,79 @@ fn secondary_failure_is_isolated_and_retryable() {
     );
 
     let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn sampled_matches_are_not_proof_and_late_targets_are_preserved() {
+    let base = unique_temp_dir("integrity");
+    let primary = base.join("primary");
+    let secondary = base.join("secondary");
+    let mut bytes = vec![1; 192 * 1024];
+    let mut sources = vec![];
+    for id in ["a", "b"] {
+        let card = base.join(id);
+        bytes[90_000] += 1;
+        write_test_file(&card.join("DCIM/a.mp4"), &bytes, 1_700_000_000);
+        sources.push(IngestSourceInput {
+            id: id.into(),
+            label: id.into(),
+            path: card.to_string_lossy().into_owned(),
+            removable: false,
+            offset_seconds: 0,
+        });
+    }
+    let (scan, _) = scan_sources("scan-1".into(), &sources).unwrap();
+    let req = IngestPlanRequest {
+        scan_id: "scan-1".into(),
+        sources: sources.clone(),
+        camera_offsets: HashMap::new(),
+        primary_destination: primary.to_string_lossy().into_owned(),
+        secondary_destination: Some(secondary.to_string_lossy().into_owned()),
+        include_videos: true,
+        include_sidecars: true,
+        rename_mode: IngestRenameMode::PrefixSeq,
+        custom_template: String::new(),
+        prefix: "Wedding".into(),
+        job_name: "Taipei".into(),
+        seq_digits: 4,
+        start_seq: 10,
+        continue_seq_from_ledger: true,
+        ext_case: IngestExtCase::Upper,
+        folder_mode: IngestFolderMode::MediaTypeSplit,
+        custom_folder_template: String::new(),
+        skip_duplicates: true,
+        verify_mode: IngestVerifyMode::ReadBack,
+        hdd_serial_write: false,
+        auto_eject: false,
+    };
+    let plan = build_ingest_plan("plan".into(), &scan, req.clone()).unwrap();
+    assert_eq!(plan.items.len(), 2);
+    let target = primary.join(&plan.items[0].target_relative);
+    write_test_file(&target, b"existing", 1_700_000_000);
+    let changed = &plan.items[1].source_path;
+    write_test_file(changed, b"short", 1_700_000_000);
+    let result = execute_ingest_plan("job".into(), &plan, Arc::new(AtomicBool::new(false)), None);
+    assert_eq!(fs::read(target).unwrap(), b"existing");
+    let result = result.expect("unaffected destinations continue");
+    assert_eq!(result.result.failed_entries.len(), 3);
+    assert_eq!(result.result.verified_files, 0);
+    assert!(!primary.join(&plan.items[1].target_relative).exists());
+    assert!(!secondary.join(&plan.items[1].target_relative).exists());
+    fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn late_scan_cannot_replace_the_current_plan() {
+    let state = super::IngestState::default();
+    let old = state.reserve_scan();
+    let current = state.reserve_scan();
+    for id in [&current, &old] {
+        state.store_scan(super::planner::CachedScan {
+            scan_id: id.clone(),
+            files: vec![],
+            source_meta: HashMap::new(),
+        });
+    }
+    assert!(state.reserve_plan(&current).is_some());
+    assert!(state.reserve_plan(&old).is_none());
 }

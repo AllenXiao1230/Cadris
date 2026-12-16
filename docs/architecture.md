@@ -197,8 +197,24 @@ Cadris 採「前端管理檢視與互動狀態、Rust 負責檔案系統與持�
 | `commands::tools` | `sync_secondary_display` | 將目前照片、旗標、色標、主題與 1:1 狀態同步至副視窗 |
 | `commands::tools` | `secondary_display_state` | 讀取副視窗目前保存的同步狀態 |
 | `commands::tools` | `secondary_display_open` | 查詢雙螢幕預覽視窗是否開啟 |
+| `commands::library` | `compute_raw_histogram` | 計算 RAW 感測器資料直方圖 |
+| `commands::tools` | `export_proofing_pack` | 產生單檔或資料夾形式的離線客戶挑片包 |
+| `commands::tools` | `install_app_update` | 透過已設定的簽署更新來源安裝更新 |
+| `commands::ingest` | `list_ingest_volumes` | 列出來源裝置與識別值 |
+| `commands::ingest` | `scan_ingest_sources` | 掃描檔案並計算完整 BLAKE3 |
+| `commands::ingest` | `preview_ingest_plan` | 依 scanId、偏移及目的地建立預覽與 planId |
+| `commands::ingest` | `compare_clock_sync_shots` | 比較兩張參考照的拍攝時間 |
+| `commands::ingest` | `start_ingest_job` | 以有效的 planId 啟動備份 |
+| `commands::ingest` | `retry_failed_ingest` | 補傳未取消批次中失敗的目的地 |
+| `commands::ingest` | `cancel_ingest_job` | 通知執行中的批次取消，已提交的檔案保留 |
+| `commands::ingest` | `eject_ingest_volume` | 核對 jobId、sourceId、退卡資格與目前裝置後退出 |
+| `commands::ingest` | `export_ingest_report` | 建立新 .mhl 或 .md 報表，拒絕覆寫 |
+
+副螢幕透過獨立 capability 訂閱和解除事件，自訂命令只允許 `secondary_display_state` 與 `thumbnail_for`。主視窗負責對話框與更新。資料庫升級以交易更新結構與 user_version，較新版本的圖庫會被拒絕開啟。
 
 ### 後端事件
+
+- `cadris://ingest-progress` 提供每卡、每個目的地與整批的進度。最終命令回應提供 verifyMode、warnings、失敗項目和退卡清單。進度事件不授予退卡資格。
 
 - `cadris://scan-progress`：掃描階段（含探索照片數、首次開啟標記 `isFirstOpen`）、已處理數與總數更新。
 - `cadris://thumbnail-progress`：首次開啟或有未快取照片時，回報背景縮圖預熱的已完成張數、總數與完成狀態。
@@ -230,7 +246,7 @@ Cadris 採「前端管理檢視與互動狀態、Rust 負責檔案系統與持�
 
 ## 資料庫與圖庫安全性
 
-- 每個照片資料夾內的 `.cadris/manifest.sqlite` 使用 SQLite WAL 模式（目前 schema 版本為 14），保存照片索引（含 `color_space`、`af_points_json`、`focus_mode`、`shutter_count`、`film_simulation`）、全文搜尋表、旗標、星等、色彩標籤、單張備註、關鍵字與 IPTC 編目（`keywords_json`、`iptc_json`）、決策歷程、工作階段（含上次篩選條件 `active_filter`）、快照、連拍最佳照片、AI 分析結果快取（`ai_assistance_cache`）、選配離線 `f16` SigLIP 2 語意向量（`ai_semantic_embeddings`）、人物聚類與 `f16` 人臉向量（`person_clusters`、`face_embeddings`）、路徑遷移衝突、預覽失敗紀錄與原生同步佇列（含 `color_label`）。
+- 每個照片資料夾內的 `.cadris/manifest.sqlite` 使用 SQLite WAL 模式（目前 schema 版本為 15，含 `gps_lat`、`gps_lon`、`gps_place`），保存照片索引（含 `color_space`、`af_points_json`、`focus_mode`、`shutter_count`、`film_simulation`）、全文搜尋表、旗標、星等、色彩標籤、單張備註、關鍵字與 IPTC 編目（`keywords_json`、`iptc_json`）、決策歷程、工作階段（含上次篩選條件 `active_filter`）、快照、連拍最佳照片、AI 分析結果快取（`ai_assistance_cache`）、選配離線 `f16` SigLIP 2 語意向量（`ai_semantic_embeddings`）、人物聚類與 `f16` 人臉向量（`person_clusters`、`face_embeddings`）、路徑遷移衝突、預覽失敗紀錄與原生同步佇列（含 `color_label`）。
 - **廣色域 ICC 完整保留**：`thumbnails/decode.rs` 在透過 Rust 解碼或 RAW 內嵌預覽重編 JPEG／PNG 縮圖時，會讀取來源 `icc_profile` 並原樣寫入輸出編碼器（`set_icc_profile`），讓 macOS WKWebView（ColorSync）與 Windows WebView2 精準呈現 Display P3／Adobe RGB 照片。
 - **非破壞性與安全防護**：核心流程永不移動、重新命名或刪除原始照片檔案；清除快取只會移除 `.cadris/thumbnails/`，不會動到 `manifest.sqlite` 或原始照片。所有外部開啟與資料夾定位在 Windows 採原生 Win32 API（`ShellExecuteW`／`SHOpenFolderAndSelectItems`）避免命令注入；`.cadris/thumbnails`、XMP 合併、Copy Picks 與報表匯出皆檢查符號連結逃逸；語意向量載入設 100,000 筆上限、驗證有限浮點數，超大圖庫分群改採線性滑動視窗並限制查詢長度（512 字元）。
 - **macOS Finder 標籤同步**：透過 `xattr` 讀寫 `com.apple.metadata:_kMDItemUserTags`（binary plist），透過 `native_sync_queue` 非同步單次合併寫入 `Cadris: Keep/Reject` 與 `Cadris: Red/Yellow/Blue/Purple` 標籤並完整保留其他既有標籤。失敗項目留在佇列供重試或修復。
@@ -244,5 +260,5 @@ Cadris 採「前端管理檢視與互動狀態、Rust 負責檔案系統與持�
 | 前端單元測試 | `pnpm test` | Vitest（Node 與 jsdom 環境）驗證 RAW 配對、連拍分組、多選、快取鍵、影像診斷、縮圖排程器與關鍵元件 |
 | 瀏覽器流程測試 | `pnpm test:e2e`（另於 macOS CI 以 `CADRIS_WEBKIT=1` 執行 WebKit 檢核） | Playwright 模擬 Tauri IPC 驗證鍵盤工作流、單張 1:1 縮放與 Retina 截圖像素清晰度、曝光／峰值疊層、AI 批次預覽、交付對話框與響應式版面 |
 | Rust 靜態與單元測試 | `cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test` | SQLite Schema v15（含色彩空間、AF／MakerNotes、離線 GPS 座標／地點、IPTC 關鍵字、AI 快取、`f16` 語意與人臉向量、VIP 人物聚類）、HTTP `206 Range` 影片串流、離線 GPS 反向地理編碼、浮水印客戶挑片包（XSS 安全跳脫與單檔／目錄封裝）、路徑與符號連結安全、快取修剪、`original-v3` JPEG 95＋ICC、純 Rust `jxl-oxide` 與 `rawler` 真 RAW 感測器直方圖、多卡雙備份 BLAKE3／配對保護與 `watcher.rs` 寫入穩定性檢查、四大家 MakerNotes 與旋轉校正、Canon CR3／RAF／TIFF 預覽、macOS `ImageIO`、Windows WIC、`quick-xml` 完整 IPTC XMP 合併、Copy Picks、ONNX 推論與 MIDI 訊息解析 |
-| CI 與三平台發行統一管線 | `.github/workflows/ci.yml` | 單一工作流程僅於 `master` push、pull request 與手動觸發執行（不重複監聽 tag push），自動檢查三檔版本一致性與遠端標籤，通過前端、Rust、相依套件稽核與 macOS WebKit Retina 檢查；偵測到新版本號時於同一輪直接產出 macOS（`.dmg`／`.app.tar.gz`）、Windows（`.msi`／NSIS `.exe`）、Linux（`ubuntu-22.04` `.AppImage`／`.deb`）、條件式簽章 `latest.json` 與 `SHA256SUMS.txt`，並自動建立標籤與公開 GitHub Release |
+| CI 與三平台發行統一管線 | `.github/workflows/ci.yml` | 單一工作流程僅於 `master` push、pull request 與手動觸發執行（不重複監聽 tag push），自動檢查三檔版本一致性與遠端標籤，通過前端、Rust、相依套件稽核與 macOS WebKit Retina 檢查；偵測到新版本號時於同一輪直接產出 macOS（`.dmg`／`.app.tar.gz`）、Windows（`.msi`／NSIS `.exe`）、Linux（`ubuntu-24.04` `.AppImage`／`.deb`）、條件式簽章 `latest.json` 與 `SHA256SUMS.txt`，並自動建立標籤與公開 GitHub Release |
 | 發行前實機驗收 | 見 [release-smoke-test.md](release-smoke-test.md) | 實體 macOS／Windows 封裝程式與真實 JPEG / HEIC / RAW 測試圖庫驗證 |

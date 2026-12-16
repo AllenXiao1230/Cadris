@@ -1,3 +1,4 @@
+import { moveTabFocus } from "../../lib/radioKeys";
 import { useMemo, useState } from "react";
 import { useDialogFocus } from "../../hooks/useDialogFocus";
 import {
@@ -241,10 +242,12 @@ export function IptcDialog({
           </button>
         </div>
 
-        <div className="iptc-tabs" role="tablist">
+        <div className="iptc-tabs" role="tablist" onKeyDown={moveTabFocus}>
           <button
             type="button"
             role="tab"
+            id="iptc-template" aria-controls="iptc-panel"
+            tabIndex={tab === "template" ? 0 : -1}
             aria-selected={tab === "template"}
             className={tab === "template" ? "active" : ""}
             onClick={() => setTab("template")}
@@ -254,6 +257,8 @@ export function IptcDialog({
           <button
             type="button"
             role="tab"
+            id="iptc-code-replacement" aria-controls="iptc-panel"
+            tabIndex={tab === "code-replacement" ? 0 : -1}
             aria-selected={tab === "code-replacement"}
             className={tab === "code-replacement" ? "active" : ""}
             onClick={() => setTab("code-replacement")}
@@ -263,6 +268,8 @@ export function IptcDialog({
           <button
             type="button"
             role="tab"
+            id="iptc-auto-tag" aria-controls="iptc-panel"
+            tabIndex={tab === "auto-tag" ? 0 : -1}
             aria-selected={tab === "auto-tag"}
             className={tab === "auto-tag" ? "active" : ""}
             onClick={() => setTab("auto-tag")}
@@ -271,7 +278,7 @@ export function IptcDialog({
           </button>
         </div>
 
-        <div className="modal-body iptc-dialog-body">
+        <div className="modal-body iptc-dialog-body" role="tabpanel" id="iptc-panel" aria-labelledby={"iptc-" + tab}>
           {tab === "template" && (
             <div className="iptc-section">
               {templates.length > 0 && (

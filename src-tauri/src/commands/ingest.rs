@@ -25,9 +25,9 @@ pub async fn scan_ingest_sources(
     sources: Vec<IngestSourceInput>,
     app: AppHandle,
 ) -> Result<IngestScanResult, String> {
+    let scan_id = app.state::<IngestState>().reserve_scan();
     run_blocking(move || {
         let state = app.state::<IngestState>();
-        let scan_id = state.next_token("scan");
         let (cached, summary) = scan_sources(scan_id, &sources)?;
         state.store_scan(cached);
         Ok(summary)
@@ -40,12 +40,12 @@ pub async fn preview_ingest_plan(
     request: IngestPlanRequest,
     app: AppHandle,
 ) -> Result<IngestPlanSummary, String> {
+    let (scan, plan_id) = app
+        .state::<IngestState>()
+        .reserve_plan(&request.scan_id)
+        .ok_or_else(|| "掃描已更新，請重新掃描記憶卡".to_string())?;
     run_blocking(move || {
         let state = app.state::<IngestState>();
-        let scan = state
-            .get_scan(&request.scan_id)
-            .ok_or_else(|| "找不到來源掃描結果，請重新掃描記憶卡".to_string())?;
-        let plan_id = state.next_token("plan");
         let built = build_ingest_plan(plan_id, &scan, request)?;
         let summary = built.summary.clone();
         state.store_plan(built);
@@ -108,8 +108,25 @@ pub fn cancel_ingest_job(state: State<'_, IngestState>) -> bool {
 }
 
 #[tauri::command]
-pub async fn eject_ingest_volume(volume_path: String) -> Result<String, String> {
-    run_blocking(move || eject_volume(&volume_path)).await
+pub async fn eject_ingest_volume(
+    job_id: String,
+    source_id: String,
+    app: AppHandle,
+) -> Result<String, String> {
+    run_blocking(move || {
+        let state = app.state::<IngestState>();
+        let job = state
+            .get_completed(Some(&job_id))
+            .ok_or("批次已變更，請重新確認")?;
+        if !job.result.safe_to_eject_sources.contains(&source_id) || !source_id.starts_with("vol:")
+        {
+            return Err("尚未完成回讀校驗".into());
+        }
+        let (_, path, _) = job.source_paths.get(&source_id).ok_or("無法確認來源卡")?;
+        crate::core::ingest::volumes::check_volume(&source_id, path)?;
+        eject_volume(&path.to_string_lossy())
+    })
+    .await
 }
 
 #[tauri::command]

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Cadris Tauri 契約"
+  short_description: "比對前後端 IPC 命令、事件、視窗權限與圖庫資料庫升級"
+  default_prompt: "使用 $cadris-tauri-contracts 核對 Rust 與 TypeScript 的命令、事件和文件落差。"

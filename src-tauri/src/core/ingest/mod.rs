@@ -16,8 +16,8 @@ use std::sync::{
 #[derive(Default)]
 pub struct IngestState {
     next_id: AtomicU64,
-    latest_scan: Mutex<Option<CachedScan>>,
-    latest_plan: Mutex<Option<BuiltIngestPlan>>,
+    latest_scan: Mutex<(String, Option<Arc<CachedScan>>)>,
+    latest_plan: Mutex<(String, Option<Arc<BuiltIngestPlan>>)>,
     active_cancel: Mutex<Option<Arc<AtomicBool>>>,
     last_completed: Mutex<Option<CompletedJobRecord>>,
 }
@@ -32,32 +32,51 @@ impl IngestState {
         format!("{prefix}-{ts}-{n}")
     }
 
+    pub fn reserve_scan(&self) -> String {
+        let token = self.next_token("scan");
+        if let Ok(mut slot) = self.latest_scan.lock() {
+            *slot = (token.clone(), None);
+        }
+        if let Ok(mut slot) = self.latest_plan.lock() {
+            *slot = Default::default();
+        }
+        token
+    }
+
     pub fn store_scan(&self, scan: CachedScan) {
-        if let Ok(mut guard) = self.latest_scan.lock() {
-            *guard = Some(scan);
+        if let Ok(mut slot) = self.latest_scan.lock() {
+            if slot.0 == scan.scan_id {
+                slot.1 = Some(Arc::new(scan));
+            }
         }
     }
 
-    pub fn get_scan(&self, scan_id: &str) -> Option<CachedScan> {
-        self.latest_scan
-            .lock()
-            .ok()
-            .and_then(|guard| guard.clone())
-            .filter(|scan| scan.scan_id == scan_id)
+    pub fn reserve_plan(&self, scan_id: &str) -> Option<(Arc<CachedScan>, String)> {
+        let slot = self.latest_scan.lock().ok()?;
+        if slot.0 != scan_id {
+            return None;
+        }
+        let scan = slot.1.clone()?;
+        let id = self.next_token("plan");
+        *self.latest_plan.lock().ok()? = (id.clone(), None);
+        Some((scan, id))
     }
 
     pub fn store_plan(&self, plan: BuiltIngestPlan) {
-        if let Ok(mut guard) = self.latest_plan.lock() {
-            *guard = Some(plan);
+        if let Ok(mut slot) = self.latest_plan.lock() {
+            if slot.0 == plan.plan_id {
+                slot.1 = Some(Arc::new(plan));
+            }
         }
     }
 
-    pub fn get_plan(&self, plan_id: &str) -> Option<BuiltIngestPlan> {
+    pub fn get_plan(&self, plan_id: &str) -> Option<Arc<BuiltIngestPlan>> {
         self.latest_plan
             .lock()
-            .ok()
-            .and_then(|guard| guard.clone())
-            .filter(|plan| plan.plan_id == plan_id)
+            .ok()?
+            .1
+            .clone()
+            .filter(|p| p.plan_id == plan_id)
     }
 
     pub fn begin_active_job(&self) -> Result<Arc<AtomicBool>, String> {

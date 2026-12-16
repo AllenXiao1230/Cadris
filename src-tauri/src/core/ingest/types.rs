@@ -314,6 +314,8 @@ pub struct IngestJobResult {
     pub skipped_ledger: usize,
     pub skipped_dual_slot: usize,
     pub failed_entries: Vec<IngestFailedEntry>,
+    pub warnings: Vec<String>,
+    pub verify_mode: IngestVerifyMode,
     pub elapsed_ms: u64,
     pub average_speed_bps: u64,
     pub cancelled: bool,

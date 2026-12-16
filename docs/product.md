@@ -8,7 +8,7 @@ web
 
 ## Users
 
-Photographers reviewing a local shoot on macOS or Windows. Their immediate job is to make a fast first-pass keep, reject, or rating decision without moving or deleting original files.
+Photographers reviewing a local shoot on macOS, Windows or Linux. Their immediate job is to make a fast first-pass keep, reject, or rating decision without moving or deleting original files.
 
 ## Product Purpose
 
@@ -24,7 +24,7 @@ Users open a photo folder, inspect a grid or a single image, and use Z, X, U, 0â
 
 ## Capabilities and Constraints
 
-- React and TypeScript interface packaged in Tauri 2 for macOS and Windows.
+- React and TypeScript interface packaged in Tauri 2 for macOS, Windows and Linux.
 - Grid, loupe, multi-photo compare, and secondary-display views; folder scanning, filename/metadata search, decision/EXIF filters, color labels, ratings, notes, EXIF & ICC color-space metadata, 1:1 pixel zoom & diagnostics (histogram/clipping/focus peaking), optional local ONNX AI culling & SigLIP 2 multilingual semantic search / visual similarity stacking / Find Similar, non-destructive delivery (Copy Picks & in-place XMP merge), settings, and shortcut feedback.
 - Z = keep (green Finder tag), X = reject (red Finder tag), U = clear decision; preserving this functional meaning is mandatory.
 - Cadris does not move or delete original images.

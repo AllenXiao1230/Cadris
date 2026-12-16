@@ -1,3 +1,4 @@
+import { moveTabFocus } from "../../lib/radioKeys";
 import { useMemo, useState } from "react";
 import { bytes } from "../../lib/format";
 import {
@@ -39,6 +40,8 @@ type IngestWorkspaceProps = {
   planSummary: IngestPlanSummary | null;
   planError: string | null;
   running: boolean;
+  showingActivity: boolean;
+  setViewMode: (mode: "setup" | "activity") => void;
   progress: IngestProgressEvent | null;
   lastResult: IngestJobResult | null;
   ejectedIds: string[];
@@ -92,6 +95,8 @@ export function IngestWorkspace({
   planSummary,
   planError,
   running,
+  showingActivity,
+  setViewMode,
   progress,
   lastResult,
   ejectedIds,
@@ -119,7 +124,7 @@ export function IngestWorkspace({
   const [showPresetForm, setShowPresetForm] = useState(false);
   const [clockSyncOpen, setClockSyncOpen] = useState(false);
   const [clockCompare, setClockCompare] = useState<ClockSyncCompareResult | null>(null);
-  const [viewMode, setViewMode] = useState<"setup" | "activity">("setup");
+
 
   const volumeById = useMemo(
     () => new Map(volumes.map((v) => [v.id, v])),
@@ -130,7 +135,6 @@ export function IngestWorkspace({
     [scanResult],
   );
 
-  const showingActivity = running || (lastResult !== null && viewMode === "activity");
   const activeModeMeta = RENAME_MODE_OPTIONS.find((item) => item.value === config.renameMode);
   const needsSeqControls =
     config.renameMode === "prefixSeq" ||
@@ -163,26 +167,23 @@ export function IngestWorkspace({
     }));
   }
 
-  function handleStartClick() {
-    setViewMode("activity");
-    onStartIngest();
-  }
-
   return (
     <section className="ingest-workspace" aria-labelledby="ingest-workspace-title">
       <div className="ingest-workspace-header">
         <div>
           <h1 id="ingest-workspace-title">記憶卡備份工作區</h1>
           <p className="ingest-workspace-subtitle">
-            記憶卡全程唯讀；單次讀卡同步寫入主／副目的地，支援拍攝時間重命名、RAW+JPG 同號配對、BLAKE3 回讀校驗與智慧去重。
+            掃描時讀取完整檔案以確認內容，備份時同步寫入主／副目的地。僅回讀校驗完成後開放退卡。
           </p>
         </div>
         <div className="ingest-header-controls">
           {lastResult && !running && (
-            <div className="analytics-scope-row" role="tablist" aria-label="備份檢視切換">
+            <div className="analytics-scope-row" role="tablist" onKeyDown={moveTabFocus} aria-label="備份檢視切換">
               <button
                 type="button"
                 role="tab"
+                id="ingest-setup" aria-controls="ingest-panel"
+                tabIndex={!showingActivity ? 0 : -1}
                 aria-selected={!showingActivity}
                 className={!showingActivity ? "active" : ""}
                 onClick={() => setViewMode("setup")}
@@ -192,6 +193,8 @@ export function IngestWorkspace({
               <button
                 type="button"
                 role="tab"
+                id="ingest-activity" aria-controls="ingest-panel"
+                tabIndex={showingActivity ? 0 : -1}
                 aria-selected={showingActivity}
                 className={showingActivity ? "active" : ""}
                 onClick={() => setViewMode("activity")}
@@ -199,11 +202,6 @@ export function IngestWorkspace({
                 本次結果
               </button>
             </div>
-          )}
-          {running && (
-            <button type="button" className="toolbar-action-button" onClick={onSwitchToCull}>
-              切到選片背景執行
-            </button>
           )}
         </div>
       </div>
@@ -486,7 +484,8 @@ export function IngestWorkspace({
           </aside>
 
           {/* RIGHT PANE: Setup & Preview OR Live Execution & Completion Summary */}
-          <div className="ingest-main">
+          <div className="ingest-main" id="ingest-panel" role={lastResult && !running ? "tabpanel" : undefined}
+            aria-labelledby={lastResult && !running ? (showingActivity ? "ingest-activity" : "ingest-setup") : undefined}>
             {showingActivity ? (
               <div className="ingest-activity-view">
                 {running && progress && (
@@ -529,14 +528,17 @@ export function IngestWorkspace({
 
                 {!running && lastResult && (
                   <>
+                    {lastResult.warnings.map((message, index) => <p role="alert" key={index}>{message}</p>)}
+                    {lastResult.cancelled && <p role="status">已取消，請重新掃描以包含尚未開始的檔案。</p>}
+                    <p>本次校驗方式：{VERIFY_MODE_OPTIONS.find(o => o.value === lastResult.verifyMode)?.label}</p>
                     <div className="analytics-kpi-grid">
                       <div className="analytics-kpi">
-                        <span>成功備份</span>
+                        <span>已寫入至少一處</span>
                         <strong>{lastResult.copiedFiles}</strong>
                         <small>總計 {lastResult.totalFiles} 待傳</small>
                       </div>
                       <div className="analytics-kpi">
-                        <span>校驗通過</span>
+                        <span>回讀校驗通過</span>
                         <strong>{lastResult.verifiedFiles}</strong>
                         <small>平均 {formatSpeed(lastResult.averageSpeedBps)}</small>
                       </div>
@@ -578,7 +580,7 @@ export function IngestWorkspace({
                       <section className="ingest-panel ingest-error-panel">
                         <div className="ingest-panel-head">
                           <h3>失敗清單（安全退卡已鎖定）</h3>
-                          <button type="button" className="ingest-mini-btn active" onClick={onRetryFailed}>
+                          <button type="button" className="ingest-mini-btn active" disabled={lastResult.cancelled} onClick={onRetryFailed}>
                             僅補傳失敗目的地（{lastResult.failedEntries.length}）
                           </button>
                         </div>
@@ -636,7 +638,7 @@ export function IngestWorkspace({
                 {/* Destinations */}
                 <section className="ingest-panel">
                   <div className="ingest-panel-head">
-                    <h3>備份目的地（單次讀卡、雙向寫入）</h3>
+                    <h3>備份目的地（主、副同步寫入）</h3>
                   </div>
                   <div className="ingest-dest-grid">
                     <div className="ingest-dest-field">
@@ -864,6 +866,7 @@ export function IngestWorkspace({
                         onChangeConfig((prev) => ({
                           ...prev,
                           verifyMode: e.target.value as IngestVerifyMode,
+                          autoEject: e.target.value === "readBack" && prev.autoEject,
                         }))
                       }
                     >
@@ -937,12 +940,13 @@ export function IngestWorkspace({
                     <label className="ingest-check">
                       <input
                         type="checkbox"
-                        checked={config.autoEject}
+                        disabled={config.verifyMode !== "readBack"}
+                        checked={config.verifyMode === "readBack" && config.autoEject}
                         onChange={(e) =>
                           onChangeConfig((prev) => ({ ...prev, autoEject: e.target.checked }))
                         }
                       />
-                      <span>100% 校驗無誤後自動安全退出記憶卡</span>
+                      <span>全批回讀校驗通過後自動退卡</span>
                     </label>
                   </div>
                 </section>
@@ -1063,7 +1067,7 @@ export function IngestWorkspace({
               type="button"
               className="primary"
               disabled={!canStart}
-              onClick={handleStartClick}
+              onClick={onStartIngest}
             >
               {planSummary && planSummary.toCopyCount > 0
                 ? `開始多卡備份（${planSummary.toCopyCount} 檔 · ${bytes(planSummary.toCopyBytes)}）`
