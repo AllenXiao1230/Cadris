@@ -1,5 +1,4 @@
 import { useMemo, useState } from "react";
-import { useDialogFocus } from "../../hooks/useDialogFocus";
 import { bytes } from "../../lib/format";
 import {
   FOLDER_MODE_OPTIONS,
@@ -25,10 +24,8 @@ import type {
   IngestVerifyMode,
   IngestVolume,
 } from "../../types/ingest";
-import { Icon } from "../common/Icon";
 
-type IngestDialogProps = {
-  open: boolean;
+type IngestWorkspaceProps = {
   volumes: IngestVolume[];
   loadingVolumes: boolean;
   sources: IngestSourceInput[];
@@ -63,7 +60,7 @@ type IngestDialogProps = {
   onEjectCard: (sourceId: string) => void;
   onExportReport: (format: "mhl" | "markdown") => void;
   onOpenPrimaryLibrary: () => void;
-  onClose: () => void;
+  onSwitchToCull: () => void;
 };
 
 function statusBadgeText(status: string): string {
@@ -81,8 +78,7 @@ function statusBadgeText(status: string): string {
   }
 }
 
-export function IngestDialog({
-  open: isOpen,
+export function IngestWorkspace({
   volumes,
   loadingVolumes,
   sources,
@@ -117,15 +113,13 @@ export function IngestDialog({
   onEjectCard,
   onExportReport,
   onOpenPrimaryLibrary,
-  onClose,
-}: IngestDialogProps) {
+  onSwitchToCull,
+}: IngestWorkspaceProps) {
   const [presetName, setPresetName] = useState("");
   const [showPresetForm, setShowPresetForm] = useState(false);
   const [clockSyncOpen, setClockSyncOpen] = useState(false);
   const [clockCompare, setClockCompare] = useState<ClockSyncCompareResult | null>(null);
   const [viewMode, setViewMode] = useState<"setup" | "activity">("setup");
-
-  const dialogRef = useDialogFocus(isOpen, onClose);
 
   const volumeById = useMemo(
     () => new Map(volumes.map((v) => [v.id, v])),
@@ -135,8 +129,6 @@ export function IngestDialog({
     () => new Map((scanResult?.sources ?? []).map((s) => [s.sourceId, s])),
     [scanResult],
   );
-
-  if (!isOpen) return null;
 
   const showingActivity = running || (lastResult !== null && viewMode === "activity");
   const activeModeMeta = RENAME_MODE_OPTIONS.find((item) => item.value === config.renameMode);
@@ -177,69 +169,46 @@ export function IngestDialog({
   }
 
   return (
-    <div
-      className="dialog-backdrop"
-      role="presentation"
-      onPointerDown={(event) => {
-        if (event.target === event.currentTarget) onClose();
-      }}
-    >
-      <div
-        className="dialog-card ingest-dialog-card"
-        ref={dialogRef}
-        tabIndex={-1}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="ingest-dialog-title"
-      >
-        <div className="dialog-header">
-          <div>
-            <h2 id="ingest-dialog-title">多卡讀取備份與拍攝時間重命名</h2>
-            <p className="dialog-subtitle">
-              記憶卡全程唯讀；單次讀卡同步寫入主／副目的地，支援 RAW+JPG 同號配對、BLAKE3 回讀校驗與智慧去重。
-            </p>
-          </div>
-          <div className="ingest-header-controls">
-            {lastResult && !running && (
-              <div className="analytics-scope-row" role="tablist" aria-label="備份檢視切換">
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={!showingActivity}
-                  className={!showingActivity ? "active" : ""}
-                  onClick={() => setViewMode("setup")}
-                >
-                  規則與預覽
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={showingActivity}
-                  className={showingActivity ? "active" : ""}
-                  onClick={() => setViewMode("activity")}
-                >
-                  本次結果
-                </button>
-              </div>
-            )}
-            {running && (
-              <button type="button" className="toolbar-action-button" onClick={onClose}>
-                縮到背景繼續選片
-              </button>
-            )}
-            <button
-              type="button"
-              className="icon-button"
-              onClick={onClose}
-              aria-label={running ? "縮到背景" : "關閉多卡備份視窗"}
-              title={running ? "縮到背景繼續執行" : "關閉"}
-            >
-              <Icon name="close" />
-            </button>
-          </div>
+    <section className="ingest-workspace" aria-labelledby="ingest-workspace-title">
+      <div className="ingest-workspace-header">
+        <div>
+          <h1 id="ingest-workspace-title">記憶卡備份工作區</h1>
+          <p className="ingest-workspace-subtitle">
+            記憶卡全程唯讀；單次讀卡同步寫入主／副目的地，支援拍攝時間重命名、RAW+JPG 同號配對、BLAKE3 回讀校驗與智慧去重。
+          </p>
         </div>
+        <div className="ingest-header-controls">
+          {lastResult && !running && (
+            <div className="analytics-scope-row" role="tablist" aria-label="備份檢視切換">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={!showingActivity}
+                className={!showingActivity ? "active" : ""}
+                onClick={() => setViewMode("setup")}
+              >
+                規則與預覽
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={showingActivity}
+                className={showingActivity ? "active" : ""}
+                onClick={() => setViewMode("activity")}
+              >
+                本次結果
+              </button>
+            </div>
+          )}
+          {running && (
+            <button type="button" className="toolbar-action-button" onClick={onSwitchToCull}>
+              切到選片背景執行
+            </button>
+          )}
+        </div>
+      </div>
 
-        <div className="ingest-workbench">
+      <div className="ingest-workbench">
           {/* LEFT PANE: Cards, Presets & Multi-Camera Clock Sync */}
           <aside className="ingest-sidebar" aria-label="來源記憶卡與預設集">
             <section className="ingest-panel">
@@ -517,7 +486,7 @@ export function IngestDialog({
           </aside>
 
           {/* RIGHT PANE: Setup & Preview OR Live Execution & Completion Summary */}
-          <main className="ingest-main">
+          <div className="ingest-main">
             {showingActivity ? (
               <div className="ingest-activity-view">
                 {running && progress && (
@@ -1063,50 +1032,46 @@ export function IngestDialog({
                 </section>
               </div>
             )}
-          </main>
+          </div>
         </div>
 
-        <div className="dialog-actions ingest-footer">
-          <div className="ingest-footer-status">
-            {running
-              ? "正在讀取備份中，可隨時點「縮到背景」繼續審片。"
-              : lastResult && showingActivity
-                ? `批次 ${lastResult.jobId} 已結束`
-                : planSummary
-                  ? `預計備份 ${planSummary.toCopyCount} 檔（${bytes(planSummary.toCopyBytes)}）至 ${config.secondaryDestination ? "主＋副雙目的地" : "主目的地"}`
-                  : "記憶卡唯讀保護啟用中"}
-          </div>
-          <div className="ingest-footer-buttons">
-            {running ? (
-              <>
-                <button type="button" onClick={onClose}>縮到背景</button>
-                <button type="button" onClick={onCancelIngest}>安全取消</button>
-              </>
-            ) : showingActivity && lastResult ? (
-              <>
-                <button type="button" onClick={() => setViewMode("setup")}>規劃下一批</button>
-                <button type="button" className="primary" onClick={onOpenPrimaryLibrary}>
-                  開啟主目的地開始選片
-                </button>
-              </>
-            ) : (
-              <>
-                <button type="button" onClick={onClose}>關閉</button>
-                <button
-                  type="button"
-                  className="primary"
-                  disabled={!canStart}
-                  onClick={handleStartClick}
-                >
-                  {planSummary && planSummary.toCopyCount > 0
-                    ? `開始多卡備份（${planSummary.toCopyCount} 檔 · ${bytes(planSummary.toCopyBytes)}）`
-                    : "開始多卡備份"}
-                </button>
-              </>
-            )}
-          </div>
+      <footer className="dialog-actions ingest-footer ingest-workspace-footer">
+        <div className="ingest-footer-status">
+          {running
+            ? "備份進行中；可隨時由頂端切換至「選片」工作區繼續審片，背景寫入與校驗不會中斷。"
+            : lastResult && showingActivity
+              ? `批次 ${lastResult.jobId} 已結束`
+              : planSummary
+                ? `預計備份 ${planSummary.toCopyCount} 檔（${bytes(planSummary.toCopyBytes)}）至 ${config.secondaryDestination ? "主＋副雙目的地" : "主目的地"}`
+                : "記憶卡唯讀保護啟用中"}
         </div>
-      </div>
-    </div>
+        <div className="ingest-footer-buttons">
+          {running ? (
+            <>
+              <button type="button" onClick={onSwitchToCull}>切回選片（背景執行）</button>
+              <button type="button" onClick={onCancelIngest}>安全取消</button>
+            </>
+          ) : showingActivity && lastResult ? (
+            <>
+              <button type="button" onClick={() => setViewMode("setup")}>規劃下一批</button>
+              <button type="button" className="primary" onClick={onOpenPrimaryLibrary}>
+                開啟主目的地進入選片
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              className="primary"
+              disabled={!canStart}
+              onClick={handleStartClick}
+            >
+              {planSummary && planSummary.toCopyCount > 0
+                ? `開始多卡備份（${planSummary.toCopyCount} 檔 · ${bytes(planSummary.toCopyBytes)}）`
+                : "開始多卡備份"}
+            </button>
+          )}
+        </div>
+      </footer>
+    </section>
   );
 }

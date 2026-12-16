@@ -106,6 +106,131 @@ header > span { min-width: 0; overflow: hidden; color: var(--muted); font-size: 
 .brand { display: flex; flex: none; align-items: center; color: var(--ink); font-size: 16px; font-weight: 760; letter-spacing: -.02em; }
 .brand img { display: block; width: 24px; height: 24px; }
 
+.workspace-switcher {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--glass-fallback);
+  box-shadow: inset 0 1px 0 var(--highlight);
+}
+.workspace-tab {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 30px;
+  padding: 4px 14px;
+  border: 1px solid var(--transparent);
+  border-radius: 999px;
+  background: var(--transparent);
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 650;
+  letter-spacing: .01em;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: transform 150ms var(--ease-out), background-color 150ms var(--ease-out), color 150ms var(--ease-out), border-color 150ms var(--ease-out), box-shadow 150ms var(--ease-out);
+}
+.workspace-tab:hover:not(.active) {
+  color: var(--ink);
+  background: var(--control-hover);
+}
+.workspace-tab:active {
+  transform: scale(0.97);
+}
+.workspace-switcher .workspace-tab.active,
+.workspace-switcher .workspace-tab.active:hover {
+  border-color: var(--border-strong);
+  background-color: var(--accent);
+  color: var(--on-accent);
+  font-weight: 720;
+  box-shadow: 0 4px 12px color-mix(in srgb, var(--accent) 28%, var(--transparent));
+}
+.workspace-live-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--warning);
+  flex: none;
+}
+.workspace-tab.active .workspace-live-dot {
+  background: var(--on-accent);
+}
+.workspace-tab-badge {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--control-hover);
+  color: var(--ink);
+  font-size: 11px;
+  font-weight: 720;
+  font-variant-numeric: tabular-nums;
+}
+.workspace-tab.active .workspace-tab-badge {
+  background: color-mix(in srgb, var(--on-accent) 16%, var(--transparent));
+  color: var(--on-accent);
+}
+.ingest-header-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  overflow: hidden;
+}
+.ingest-header-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 32px;
+  padding: 4px 12px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface-subtle);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ingest-header-pill .icon {
+  width: 15px;
+  height: 15px;
+  color: var(--accent);
+  flex: none;
+}
+.ingest-header-refresh {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 4px 11px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--control);
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 620;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: transform 150ms var(--ease-out), border-color 150ms var(--ease-out), background-color 150ms var(--ease-out);
+}
+.ingest-header-refresh .icon {
+  width: 14px;
+  height: 14px;
+}
+.ingest-header-refresh:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  background: var(--control-hover);
+}
+.ingest-header-refresh:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
 .primary, .library-refresh, nav button, .bottom-dock button, .settings-card button, .compare-toolbar button, .compare-pane header button, .burst-summary button, .loupe-controls button, .dialog-header .icon-button, .dialog-actions button, .modal-dialog-footer button, .recent-library-button { border: 1px solid var(--transparent); cursor: pointer; transition: transform 180ms var(--ease-out), background-color 180ms var(--ease-out), border-color 180ms var(--ease-out), color 180ms var(--ease-out), box-shadow 180ms var(--ease-out); }
 .icon { display: block; width: 18px; height: 18px; }
 .icon-button { display: inline-grid; min-width: 38px; min-height: 38px; place-items: center; padding: 8px; border-radius: 999px; }
@@ -159,7 +284,9 @@ header > span { min-width: 0; overflow: hidden; color: var(--muted); font-size: 
 .folder-button span, .command-menu button span { overflow: hidden; text-overflow: ellipsis; }
 .command-menus::after { content: ""; width: 1px; height: 18px; background: var(--border); margin-left: 8px; }
 @media (max-width: 760px) {
-  .app > header { flex-wrap: wrap; gap: 4px; padding: 4px 8px; }
+  .app > header { flex-wrap: wrap; gap: 6px; padding: 6px 8px; }
+  .workspace-tab { padding: 4px 11px; font-size: 12px; }
+  .ingest-header-strip { order: 1; flex: 1 0 100%; justify-content: space-between; }
   .command-menus { position: relative; order: 1; flex: 1 0 100%; justify-content: space-between; }
   .command-menus > div { position: static; }
   .command-menus::after, .folder-button span { display: none; }
@@ -849,8 +976,8 @@ dd { margin: 0; color: var(--ink); overflow-wrap: anywhere; }
 .modal-range-field { display: grid; gap: 6px; color: var(--muted); font-size: 13px; }
 .modal-range-field output { color: var(--ink); font-weight: 700; font-variant-numeric: tabular-nums; }
 .modal-range-field input[type="range"] { width: 100%; accent-color: var(--accent); }
-.modal-select-field { display: grid; gap: 6px; color: var(--muted); font-size: 13px; }
-.modal-select-field select { min-height: 38px; padding: 7px 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--field); color: var(--ink); }
+.modal-select-field { display: grid; gap: 6px; min-width: 0; color: var(--muted); font-size: 13px; }
+.modal-select-field select { width: 100%; min-width: 0; max-width: 100%; min-height: 38px; padding: 7px 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--field); color: var(--ink); text-overflow: ellipsis; }
 .copy-destination-row { display: flex; align-items: center; gap: 8px; padding: 6px 8px 6px 12px; border: 1px solid var(--border); border-radius: 14px; background: var(--field); }
 .copy-destination-path { flex: 1; min-width: 0; overflow: hidden; color: var(--muted); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 .copy-destination-row button { flex: none; min-height: 32px; padding: 5px 12px; border: 1px solid var(--border); border-radius: 999px; background: var(--control); color: var(--ink); font-size: 12px; font-weight: 650; cursor: pointer; }
@@ -1579,11 +1706,36 @@ dd { margin: 0; color: var(--ink); overflow-wrap: anywhere; }
   transform: scale(0.98);
 }
 
-.ingest-dialog-card {
-  width: min(100%, 1080px);
-  max-height: 90dvh;
+.ingest-workspace {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: grid;
   grid-template-rows: auto minmax(0, 1fr) auto;
   gap: 14px;
+  width: min(100%, 1520px);
+  margin: 0 auto;
+  padding: 18px clamp(14px, 2.2vw, 28px) 16px;
+  overflow: hidden;
+}
+.ingest-workspace-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+.ingest-workspace-header h1 {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 740;
+  letter-spacing: -.02em;
+  color: var(--ink);
+}
+.ingest-workspace-subtitle {
+  margin: 4px 0 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.5;
 }
 .ingest-header-controls {
   display: flex;
@@ -1593,10 +1745,17 @@ dd { margin: 0; color: var(--ink); overflow-wrap: anywhere; }
 }
 .ingest-workbench {
   display: grid;
-  grid-template-columns: minmax(280px, 340px) minmax(0, 1fr);
-  gap: 14px;
+  grid-template-columns: minmax(300px, 370px) minmax(0, 1fr);
+  gap: 16px;
   min-height: 0;
   overflow: hidden;
+}
+aside.ingest-sidebar {
+  padding: 0 4px 0 0;
+  border: 0;
+  border-radius: 0;
+  background: var(--transparent);
+  box-shadow: none;
 }
 .ingest-sidebar,
 .ingest-main {
@@ -1910,11 +2069,17 @@ dd { margin: 0; color: var(--ink); overflow-wrap: anywhere; }
 .ingest-form-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
+  align-items: start;
+  gap: 12px;
+}
+.ingest-form-grid > *,
+.ingest-dest-grid > * {
+  min-width: 0;
 }
 .ingest-dest-field {
   display: grid;
   gap: 5px;
+  min-width: 0;
 }
 .ingest-space-ok {
   color: var(--muted);
@@ -1940,11 +2105,14 @@ dd { margin: 0; color: var(--ink); overflow-wrap: anywhere; }
 .ingest-text-field {
   display: grid;
   gap: 5px;
+  min-width: 0;
   color: var(--muted);
   font-size: 12px;
 }
 .ingest-text-field input,
 .ingest-text-field select {
+  width: 100%;
+  min-width: 0;
   min-height: 36px;
   padding: 6px 10px;
   border: 1px solid var(--border);
@@ -2018,7 +2186,7 @@ dd { margin: 0; color: var(--ink); overflow-wrap: anywhere; }
   color: var(--muted);
 }
 .ingest-preview-table-wrap {
-  max-height: 220px;
+  max-height: 360px;
   overflow: auto;
   border: 1px solid var(--border);
   border-radius: 12px;
@@ -2172,8 +2340,15 @@ dd { margin: 0; color: var(--ink); overflow-wrap: anywhere; }
   gap: 8px;
 }
 .ingest-footer {
+  display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   align-items: center;
+  gap: 12px;
+}
+.ingest-workspace-footer {
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
 }
 .ingest-footer-status {
   color: var(--muted);
@@ -2181,10 +2356,49 @@ dd { margin: 0; color: var(--ink); overflow-wrap: anywhere; }
 }
 .ingest-footer-buttons {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
 }
+.ingest-footer-buttons button {
+  min-height: 38px;
+  padding: 7px 16px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--control);
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 650;
+  cursor: pointer;
+}
+.ingest-footer-buttons button:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  background: var(--control-hover);
+}
+.ingest-footer-buttons button.primary {
+  border-color: var(--border-strong);
+  background: var(--accent);
+  color: var(--on-accent);
+  font-weight: 720;
+}
+.ingest-footer-buttons button.primary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 90%, var(--ink));
+}
 
-@media (max-width: 860px) {
+@media (max-width: 900px) {
+  .ingest-workspace {
+    display: flex;
+    flex-direction: column;
+    overflow: auto;
+  }
+  .ingest-workspace > * {
+    flex: none;
+  }
+  .ingest-workbench,
+  .ingest-sidebar,
+  .ingest-main {
+    overflow: visible;
+    padding-inline-end: 0;
+  }
   .ingest-workbench,
   .ingest-dest-grid,
   .ingest-form-grid {

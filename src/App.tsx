@@ -94,6 +94,7 @@ import type {
   ThumbnailWarmupProgress,
   Toast,
   View,
+  Workspace,
 } from "./types/photo";
 import "./styles/App.css";
 
@@ -128,9 +129,9 @@ const IptcDialog = lazy(() =>
     default: module.IptcDialog,
   })),
 );
-const IngestDialog = lazy(() =>
-  import("./components/ingest/IngestDialog").then((module) => ({
-    default: module.IngestDialog,
+const IngestWorkspace = lazy(() =>
+  import("./components/ingest/IngestWorkspace").then((module) => ({
+    default: module.IngestWorkspace,
   })),
 );
 const ProofingPackDialog = lazy(() =>
@@ -246,6 +247,9 @@ export default function App() {
   const [burstBestFrames, setBurstBestFrames] = useState<Map<string, string>>(new Map());
   const [decisionHistory, setDecisionHistory] = useState<DecisionHistoryEntry[]>([]);
   const [reviewSnapshots, setReviewSnapshots] = useState<ReviewSnapshot[]>([]);
+  const [workspace, setWorkspace] = useState<Workspace>("cull");
+  const workspaceRef = useRef<Workspace>("cull");
+  workspaceRef.current = workspace;
   const [settings, setSettings] = useState(false);
   const [toast, setToast] = useState<Toast | null>(null);
   const [reviewCompleteDismissed, setReviewCompleteDismissed] = useState(false);
@@ -1475,6 +1479,10 @@ export default function App() {
     try {
       void getCurrentWindow().onDragDropEvent((event) => {
         if (disposed) return;
+        if (workspaceRef.current !== "cull") {
+          setDragOverLibrary(false);
+          return;
+        }
         const payload = event.payload;
         if (payload.type === "enter" || payload.type === "over") {
           setDragOverLibrary(true);
@@ -1821,15 +1829,46 @@ export default function App() {
     [root, notify],
   );
 
+  const switchWorkspace = useCallback(
+    (next: Workspace, announce = false) => {
+      const changed = workspaceRef.current !== next;
+      setSettings(false);
+      setCommandPaletteOpen(false);
+      if (next !== "cull") {
+        setShowAdvancedFilters(false);
+        setAiBatchDialogOpen(false);
+        setCopyPicksOpen(false);
+        setAnalyticsOpen(false);
+        setPeopleDialogOpen(false);
+        setIptcDialogOpen(false);
+        setProofingPackOpen(false);
+      }
+      setWorkspace(next);
+      if (announce && changed) {
+        notify(next === "ingest" ? "已切換至「備份」工作區" : "已切換至「選片」工作區");
+      }
+    },
+    [notify, setCopyPicksOpen],
+  );
+
   const ingest = useIngest({
+    active: workspace === "ingest",
     notify,
+    onEnterCullWorkspace: () => switchWorkspace("cull"),
     onOpenLibraryFolder: async (folder) => {
       setSettings(false);
       await scan(folder);
     },
   });
 
+  const ingestProgressPercent = useMemo(() => {
+    if (!ingest.running || !ingest.progress || ingest.progress.totalBytes <= 0) return null;
+    return Math.min(100, Math.round((ingest.progress.copiedBytes / ingest.progress.totalBytes) * 100));
+  }, [ingest.progress, ingest.running]);
+
   const commandPaletteItems = useCommandPaletteItems({
+    workspace,
+    onSwitchWorkspace: (next) => switchWorkspace(next, true),
     root,
     scanning,
     photosCount: photos.length,
@@ -1881,7 +1920,6 @@ export default function App() {
     peopleCount: people.length,
     openIptcDialog: () => setIptcDialogOpen(true),
     openProofingPack: () => setProofingPackOpen(true),
-    openIngest: ingest.openIngestDialog,
     ingestRunning: ingest.running,
     liveIngest,
     toggleLiveIngest,
@@ -2039,7 +2077,7 @@ export default function App() {
   } = useHardwareController({
     enabled: hardwareEnabled,
     bindings: hardwareBindings,
-    suppressed: settings || commandPaletteOpen || aiBatchDialogOpen || copyPicksOpen || analyticsOpen || peopleDialogOpen || iptcDialogOpen || proofingPackOpen || ingest.dialogOpen,
+    suppressed: workspace !== "cull" || settings || commandPaletteOpen || aiBatchDialogOpen || copyPicksOpen || analyticsOpen || peopleDialogOpen || iptcDialogOpen || proofingPackOpen,
     onAction: handleHardwareAction,
     onAnalogPan: (dx, dy) => {
       if (view === "loupe" && loupeScale > 1) nudgeLoupePan({ x: dx, y: dy });
@@ -2073,6 +2111,8 @@ export default function App() {
   );
 
   usePhotoKeyboard({
+    workspace,
+    onSwitchWorkspace: (next) => switchWorkspace(next, true),
     editingShortcut,
     setEditingShortcut,
     shortcuts,
@@ -2081,9 +2121,8 @@ export default function App() {
     settings,
     onCloseSettings: closeSettings,
     commandPaletteOpen,
-    modalOpen: aiBatchDialogOpen || copyPicksOpen || analyticsOpen || peopleDialogOpen || iptcDialogOpen || proofingPackOpen || ingest.dialogOpen,
+    modalOpen: aiBatchDialogOpen || copyPicksOpen || analyticsOpen || peopleDialogOpen || iptcDialogOpen || proofingPackOpen,
     onToggleCommandPalette: () => setCommandPaletteOpen((openState) => !openState),
-    onOpenIngest: ingest.openIngestDialog,
     onToggleFilmstrip: toggleFilmstrip,
     onToggleClipping: () => setShowClipping((on) => {
       notify(on ? "已關閉過曝／死黑警示" : "已開啟過曝／死黑警示");
@@ -2125,9 +2164,18 @@ export default function App() {
   });
 
   return (
-    <main className="app" data-theme={theme} data-view={view} data-advanced-filters-open={showAdvancedFilters || undefined} aria-busy={scanning || undefined}>
+    <main className="app" data-theme={theme} data-workspace={workspace} data-view={view} data-advanced-filters-open={showAdvancedFilters || undefined} aria-busy={scanning || undefined}>
       <div className="ambient-backdrop" aria-hidden="true" />
       <AppHeader
+        workspace={workspace}
+        onSelectWorkspace={(next) => switchWorkspace(next)}
+        ingestStatus={{
+          running: ingest.running,
+          percent: ingestProgressPercent,
+          detectedCards: ingest.volumes.length,
+          loadingVolumes: ingest.loadingVolumes,
+          onRefreshVolumes: () => void ingest.refreshVolumes(),
+        }}
         root={root}
         scanning={scanning}
         activity={
@@ -2140,13 +2188,13 @@ export default function App() {
             aiDownload={aiDownloadProgress}
             semanticDownload={semanticDownloadProgress}
             ingest={ingest.progress}
-            onOpenIngest={ingest.openIngestDialog}
+            onOpenIngest={() => switchWorkspace("ingest")}
           />
         }
         externalChanges={externalChanges}
         commands={commandPaletteItems}
-        progress={!settings && photos.length > 0 ? { reviewed, total: stats.all } : undefined}
-        filterBar={!settings && photos.length > 0 ? {
+        progress={workspace === "cull" && !settings && photos.length > 0 ? { reviewed, total: stats.all } : undefined}
+        filterBar={workspace === "cull" && !settings && photos.length > 0 ? {
           open: filterBarOpen,
           activeCount: filterBarActiveCount,
           onToggle: () => {
@@ -2162,7 +2210,7 @@ export default function App() {
         onOpenSettings={settings ? closeSettings : openSettings}
       />
 
-      {!settings && photos.length > 0 && (
+      {workspace === "cull" && !settings && photos.length > 0 && (
         <>
           {filterBarOpen && (
             <LibraryToolbar
@@ -2392,6 +2440,46 @@ export default function App() {
             onOpenReleasePage={(url) => void openReleasePage(url)}
           />
         </Suspense>
+      ) : workspace === "ingest" ? (
+        <Suspense fallback={<div className="suspense-loading" role="status" aria-live="polite">正在載入記憶卡備份工作區…</div>}>
+          <IngestWorkspace
+            volumes={ingest.volumes}
+            loadingVolumes={ingest.loadingVolumes}
+            sources={ingest.sources}
+            selectedSourceIds={ingest.selectedSourceIds}
+            cameraOffsets={ingest.cameraOffsets}
+            config={ingest.config}
+            presets={ingest.presets}
+            scanningSources={ingest.scanningSources}
+            scanResult={ingest.scanResult}
+            planning={ingest.planning}
+            planSummary={ingest.planSummary}
+            planError={ingest.planError}
+            running={ingest.running}
+            progress={ingest.progress}
+            lastResult={ingest.lastResult}
+            ejectedIds={ingest.ejectedIds}
+            onRefreshVolumes={() => void ingest.refreshVolumes()}
+            onToggleSource={ingest.toggleSourceSelection}
+            onAddManualFolder={() => void ingest.addManualFolderSource()}
+            onRemoveManualSource={ingest.removeManualSource}
+            onSetSourceOffset={ingest.setSourceOffset}
+            onSetCameraOffset={ingest.setCameraOffset}
+            onCompareReferenceShots={ingest.compareReferenceShots}
+            onChangeConfig={ingest.setConfig}
+            onChooseDestination={(role) => void ingest.chooseDestination(role)}
+            onSavePreset={ingest.saveCurrentAsPreset}
+            onApplyPreset={ingest.applyPreset}
+            onDeletePreset={ingest.deletePreset}
+            onStartIngest={() => void ingest.startIngest()}
+            onRetryFailed={() => void ingest.retryFailed()}
+            onCancelIngest={() => void ingest.cancelIngest()}
+            onEjectCard={(sid) => void ingest.ejectCard(sid)}
+            onExportReport={(fmt) => void ingest.exportReport(fmt)}
+            onOpenPrimaryLibrary={() => void ingest.openPrimaryAndStartCulling()}
+            onSwitchToCull={() => switchWorkspace("cull")}
+          />
+        </Suspense>
       ) : !photos.length && scanProgress ? (
         <section className="empty scan-empty">
           <h1>{scanProgress.isFirstOpen ? "首次開啟圖庫" : "正在載入圖庫"}</h1>
@@ -2404,7 +2492,7 @@ export default function App() {
           shortcuts={shortcuts}
           recentLibraries={recentLibraries}
           onChooseFolder={() => void choose()}
-          onOpenIngest={ingest.openIngestDialog}
+          onOpenIngest={() => switchWorkspace("ingest")}
           onOpenRecent={(path) => void scan(path)}
           onRemoveRecent={removeRecentLibrary}
         />
@@ -2620,49 +2708,6 @@ export default function App() {
             lastResult={copyPicksResult}
             onStartCopy={(params) => void startCopyPicks(params)}
             onClose={() => setCopyPicksOpen(false)}
-          />
-        </Suspense>
-      )}
-
-      {ingest.dialogOpen && (
-        <Suspense fallback={null}>
-          <IngestDialog
-            open={ingest.dialogOpen}
-            volumes={ingest.volumes}
-            loadingVolumes={ingest.loadingVolumes}
-            sources={ingest.sources}
-            selectedSourceIds={ingest.selectedSourceIds}
-            cameraOffsets={ingest.cameraOffsets}
-            config={ingest.config}
-            presets={ingest.presets}
-            scanningSources={ingest.scanningSources}
-            scanResult={ingest.scanResult}
-            planning={ingest.planning}
-            planSummary={ingest.planSummary}
-            planError={ingest.planError}
-            running={ingest.running}
-            progress={ingest.progress}
-            lastResult={ingest.lastResult}
-            ejectedIds={ingest.ejectedIds}
-            onRefreshVolumes={() => void ingest.refreshVolumes()}
-            onToggleSource={ingest.toggleSourceSelection}
-            onAddManualFolder={() => void ingest.addManualFolderSource()}
-            onRemoveManualSource={ingest.removeManualSource}
-            onSetSourceOffset={ingest.setSourceOffset}
-            onSetCameraOffset={ingest.setCameraOffset}
-            onCompareReferenceShots={ingest.compareReferenceShots}
-            onChangeConfig={ingest.setConfig}
-            onChooseDestination={(role) => void ingest.chooseDestination(role)}
-            onSavePreset={ingest.saveCurrentAsPreset}
-            onApplyPreset={ingest.applyPreset}
-            onDeletePreset={ingest.deletePreset}
-            onStartIngest={() => void ingest.startIngest()}
-            onRetryFailed={() => void ingest.retryFailed()}
-            onCancelIngest={() => void ingest.cancelIngest()}
-            onEjectCard={(sid) => void ingest.ejectCard(sid)}
-            onExportReport={(fmt) => void ingest.exportReport(fmt)}
-            onOpenPrimaryLibrary={() => void ingest.openPrimaryAndStartCulling()}
-            onClose={ingest.closeIngestDialog}
           />
         </Suspense>
       )}

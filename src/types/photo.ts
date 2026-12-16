@@ -1,5 +1,6 @@
 export type Decision = "unreviewed" | "keep" | "reject";
 export type ColorLabel = "none" | "red" | "yellow" | "blue" | "purple";
+export type Workspace = "cull" | "ingest";
 export type View = "grid" | "loupe" | "compare";
 export type GridMode = "square" | "photo";
 export type PreviewProfile = "speed" | "balanced" | "quality";

@@ -11,9 +11,12 @@ import type {
   StackMode,
   Theme,
   View,
+  Workspace,
 } from "../types/photo";
 
 type UseCommandPaletteItemsOptions = {
+  workspace: Workspace;
+  onSwitchWorkspace: (workspace: Workspace) => void;
   root: string;
   scanning: boolean;
   photosCount: number;
@@ -46,7 +49,6 @@ type UseCommandPaletteItemsOptions = {
   peopleCount?: number;
   openIptcDialog?: () => void;
   openProofingPack?: () => void;
-  openIngest?: () => void;
   ingestRunning?: boolean;
   liveIngest?: boolean;
   toggleLiveIngest?: () => void;
@@ -81,6 +83,8 @@ type UseCommandPaletteItemsOptions = {
 };
 
 export function useCommandPaletteItems({
+  workspace,
+  onSwitchWorkspace,
   root,
   scanning,
   photosCount,
@@ -113,7 +117,6 @@ export function useCommandPaletteItems({
   peopleCount = 0,
   openIptcDialog,
   openProofingPack,
-  openIngest,
   ingestRunning = false,
   liveIngest = false,
   toggleLiveIngest,
@@ -148,6 +151,7 @@ export function useCommandPaletteItems({
 }: UseCommandPaletteItemsOptions): CommandItem[] {
   return useMemo<CommandItem[]>(() => {
     const hasPhotos = photosCount > 0;
+    const isMac = isMacPlatform();
     const actions: CommandItem[] = [
       {
         id: "action:open-folder",
@@ -155,7 +159,7 @@ export function useCommandPaletteItems({
         label: root ? "更換照片資料夾" : "開啟照片資料夾",
         disabled: scanning,
         keywords: "open folder library 資料夾 圖庫",
-        onSelect: () => { setSettings(false); void choose(); },
+        onSelect: () => { onSwitchWorkspace("cull"); setSettings(false); void choose(); },
       },
       {
         id: "action:refresh",
@@ -163,16 +167,26 @@ export function useCommandPaletteItems({
         label: "重新整理目前圖庫",
         keywords: "refresh reload rescan 重新整理",
         disabled: !root || scanning,
-        onSelect: () => { setSettings(false); void scan(root); },
+        onSelect: () => { onSwitchWorkspace("cull"); setSettings(false); void scan(root); },
       },
-      ...(openIngest ? [{
-        id: "action:open-ingest",
-        group: "圖庫",
-        label: ingestRunning ? "查看進行中的多卡讀取備份" : "多卡讀取備份（依拍攝時間重命名）",
-        shortcut: isMacPlatform() ? "⌘I" : "Ctrl+I",
-        keywords: "ingest card backup sd cfexpress rename import 記憶卡 讀卡 備份 重新命名",
-        onSelect: () => { setSettings(false); openIngest(); },
-      }] : []),
+      {
+        id: "action:workspace-cull",
+        group: "工作區",
+        label: "切換至「選片」工作區",
+        shortcut: isMac ? "⌘1" : "Ctrl+1",
+        checked: workspace === "cull",
+        keywords: "cull library workspace 選片 圖庫 工作區",
+        onSelect: () => { onSwitchWorkspace("cull"); },
+      },
+      {
+        id: "action:workspace-ingest",
+        group: "工作區",
+        label: ingestRunning ? "切換至「備份」工作區（執行中）" : "切換至「備份」工作區（記憶卡讀取）",
+        shortcut: isMac ? "⌘2" : "Ctrl+2",
+        checked: workspace === "ingest",
+        keywords: "ingest card backup sd cfexpress rename import 記憶卡 讀卡 備份 工作區 重新命名",
+        onSelect: () => { onSwitchWorkspace("ingest"); },
+      },
       {
         id: "action:view-grid",
         group: "檢視",
@@ -550,5 +564,8 @@ export function useCommandPaletteItems({
     checkForUpdates,
     liveIngest,
     toggleLiveIngest,
+    workspace,
+    onSwitchWorkspace,
+    ingestRunning,
   ]);
 }

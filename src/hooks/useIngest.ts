@@ -23,12 +23,18 @@ import type {
 } from "../types/ingest";
 
 type UseIngestOptions = {
+  active: boolean;
   notify: (message: string, undo?: boolean) => void;
+  onEnterCullWorkspace: () => void;
   onOpenLibraryFolder: (folder: string) => Promise<void>;
 };
 
-export function useIngest({ notify, onOpenLibraryFolder }: UseIngestOptions) {
-  const [dialogOpen, setDialogOpen] = useState(false);
+export function useIngest({
+  active,
+  notify,
+  onEnterCullWorkspace,
+  onOpenLibraryFolder,
+}: UseIngestOptions) {
   const [volumes, setVolumes] = useState<IngestVolume[]>([]);
   const [loadingVolumes, setLoadingVolumes] = useState(false);
   const [sources, setSources] = useState<IngestSourceInput[]>([]);
@@ -116,16 +122,14 @@ export function useIngest({ notify, onOpenLibraryFolder }: UseIngestOptions) {
     }
   }, [notify]);
 
-  const openIngestDialog = useCallback(() => {
-    setDialogOpen(true);
-    if (!running) {
+  // Automatically detect removable media when entering the Backup workspace while idle.
+  const wasActiveRef = useRef(false);
+  useEffect(() => {
+    if (active && !wasActiveRef.current && !running) {
       void refreshVolumes();
     }
-  }, [refreshVolumes, running]);
-
-  const closeIngestDialog = useCallback(() => {
-    setDialogOpen(false);
-  }, []);
+    wasActiveRef.current = active;
+  }, [active, refreshVolumes, running]);
 
   const activeSources = useMemo(
     () => sources.filter((src) => selectedSourceIds.includes(src.id)),
@@ -217,13 +221,13 @@ export function useIngest({ notify, onOpenLibraryFolder }: UseIngestOptions) {
     }
   }, [activeSources]);
 
-  // Auto-rescan whenever active source paths change while dialog is open & idle.
+  // Auto-rescan whenever active source paths change while Backup workspace is active & idle.
   const activeSourceSignature = useMemo(
     () => activeSources.map((s) => s.path).join("|"),
     [activeSources],
   );
   useEffect(() => {
-    if (!dialogOpen || running) return;
+    if (!active || running) return;
     if (!activeSourceSignature) {
       setScanResult(null);
       setPlanSummary(null);
@@ -231,11 +235,11 @@ export function useIngest({ notify, onOpenLibraryFolder }: UseIngestOptions) {
     }
     void scanActiveSources();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeSourceSignature, dialogOpen]);
+  }, [activeSourceSignature, active]);
 
   // Debounced live Dry-Run plan preview whenever config, offsets, or scan result changes.
   useEffect(() => {
-    if (!dialogOpen || running || !scanResult || !config.primaryDestination.trim()) {
+    if (!active || running || !scanResult || !config.primaryDestination.trim()) {
       if (!config.primaryDestination.trim()) {
         setPlanSummary(null);
       }
@@ -290,7 +294,7 @@ export function useIngest({ notify, onOpenLibraryFolder }: UseIngestOptions) {
     return () => {
       if (previewTimerRef.current) window.clearTimeout(previewTimerRef.current);
     };
-  }, [activeSources, cameraOffsets, config, dialogOpen, running, scanResult]);
+  }, [active, activeSources, cameraOffsets, config, running, scanResult]);
 
   const chooseDestination = useCallback(async (role: "primary" | "secondary") => {
     try {
@@ -485,14 +489,11 @@ export function useIngest({ notify, onOpenLibraryFolder }: UseIngestOptions) {
   const openPrimaryAndStartCulling = useCallback(async () => {
     const target = lastResult?.primaryDestination || config.primaryDestination.trim();
     if (!target) return;
-    setDialogOpen(false);
+    onEnterCullWorkspace();
     await onOpenLibraryFolder(target);
-  }, [config.primaryDestination, lastResult, onOpenLibraryFolder]);
+  }, [config.primaryDestination, lastResult, onEnterCullWorkspace, onOpenLibraryFolder]);
 
   return {
-    dialogOpen,
-    openIngestDialog,
-    closeIngestDialog,
     volumes,
     loadingVolumes,
     refreshVolumes,

@@ -1206,3 +1206,46 @@ test("opens offline client proofing pack dialog from delivery menu", async ({ pa
   await page.keyboard.press("Escape");
   await expect(dialog).toBeHidden();
 });
+
+test("isolates culling and card backup into separate full-page workspaces with keyboard switching", async ({ page }) => {
+  await page.goto("/");
+
+  const switcher = page.getByRole("tablist", { name: "工作區切換" });
+  const cullTab = switcher.getByRole("tab", { name: "選片" });
+  const ingestTab = switcher.getByRole("tab", { name: "備份" });
+
+  // Defaults to the Culling workspace on startup.
+  await expect(cullTab).toHaveAttribute("aria-selected", "true");
+  await expect(ingestTab).toHaveAttribute("aria-selected", "false");
+
+  // Open a library in Culling workspace.
+  await page.getByRole("button", { name: "開啟照片資料夾" }).click();
+  await page.locator(".card").first().waitFor();
+  await expect(page.getByRole("group", { name: "指令分類" })).toBeVisible();
+
+  // Switch to Backup workspace via header segmented tab.
+  await ingestTab.click();
+  await expect(ingestTab).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("heading", { name: "記憶卡備份工作區" })).toBeVisible();
+
+  // Culling chrome, gallery, and bottom dock are completely isolated/hidden.
+  await expect(page.getByRole("group", { name: "指令分類" })).toHaveCount(0);
+  await expect(page.locator(".card")).toHaveCount(0);
+  await expect(page.locator(".bottom-dock")).toHaveCount(0);
+
+  // Culling shortcuts (e.g. Z/X/5) must not mutate background library decisions while in Backup workspace.
+  await page.keyboard.press("x");
+  await page.keyboard.press("5");
+
+  // Switch back to Culling workspace via Ctrl+1: library & unreviewed state are preserved without rescan.
+  await page.keyboard.press("Control+1");
+  await expect(cullTab).toHaveAttribute("aria-selected", "true");
+  await expect(page.locator(".card").first()).toBeVisible();
+  await expect(page.getByRole("group", { name: "指令分類" })).toBeVisible();
+  await expect(page.locator(".card").first()).not.toHaveClass(/reject/);
+
+  // Switch back to Backup workspace via Ctrl+2.
+  await page.keyboard.press("Control+2");
+  await expect(ingestTab).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("heading", { name: "記憶卡備份工作區" })).toBeVisible();
+});

@@ -1,9 +1,11 @@
 import { useEffect, useRef, type Dispatch, type SetStateAction } from "react";
 import { shortcutGroups } from "../lib/constants";
 import { normalizeShortcut, shortcutLabel } from "../lib/format";
-import type { ColorLabel, Decision, ShortcutAction, ShortcutMap, View } from "../types/photo";
+import type { ColorLabel, Decision, ShortcutAction, ShortcutMap, View, Workspace } from "../types/photo";
 
 type UsePhotoKeyboardOptions = {
+  workspace: Workspace;
+  onSwitchWorkspace: (workspace: Workspace) => void;
   editingShortcut: ShortcutAction | null;
   setEditingShortcut: Dispatch<SetStateAction<ShortcutAction | null>>;
   shortcuts: ShortcutMap;
@@ -14,7 +16,6 @@ type UsePhotoKeyboardOptions = {
   commandPaletteOpen: boolean;
   modalOpen: boolean;
   onToggleCommandPalette: () => void;
-  onOpenIngest?: () => void;
   onToggleFilmstrip: () => void;
   onToggleClipping: () => void;
   onToggleFocusPeaking: () => void;
@@ -59,10 +60,16 @@ export function usePhotoKeyboard(initialOptions: UsePhotoKeyboardOptions) {
         if (!options.modalOpen) options.onToggleCommandPalette();
         return;
       }
-      if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "i") {
-        if (!options.modalOpen && !options.commandPaletteOpen && options.onOpenIngest) {
+      if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && !options.editingShortcut) {
+        const keyLower = event.key.toLowerCase();
+        if (keyLower === "1" && !options.modalOpen && !options.commandPaletteOpen) {
           event.preventDefault();
-          options.onOpenIngest();
+          options.onSwitchWorkspace("cull");
+          return;
+        }
+        if ((keyLower === "2" || keyLower === "i") && !options.modalOpen && !options.commandPaletteOpen) {
+          event.preventDefault();
+          options.onSwitchWorkspace("ingest");
           return;
         }
       }
@@ -90,6 +97,9 @@ export function usePhotoKeyboard(initialOptions: UsePhotoKeyboardOptions) {
           event.preventDefault();
           options.onCloseSettings();
         }
+        return;
+      }
+      if (options.workspace !== "cull") {
         return;
       }
       if (
