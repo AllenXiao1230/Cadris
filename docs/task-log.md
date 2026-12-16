@@ -4,6 +4,15 @@
 
 ---
 
+## 2026-12-17
+
+### 任務 41　啟用 Tauri 簽章更新管線、結構化 Release Notes 與發布 v1.2.0
+
+- 配置 GitHub Actions Updater 簽章金鑰 Secrets，修正 `.github/workflows/ci.yml` 在無密碼私鑰環境下未輸出 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` 空字串導致簽章阻塞的問題。
+- 升級 `.github/workflows/ci.yml` `publish` 工作：自動產生結構化中文 Release Notes（優先讀取 `docs/release-notes/<tag>.md`，無自訂檔時自動依前一個 `v*` 標籤後的 commit 分類為新功能／修正項目／最佳化與重構／其他更新），並同步寫入 GitHub Release 與 `latest.json`。
+- 更新 `.agents/skills/cadris-release-check/scripts/check.py`，支援啟用更新簽章後的 macOS `Cadris.app.tar.gz` 檔名，並自動驗證 `latest.json` 版本、下載網址與對應 `.sig` 簽章一致。
+- 補齊 macOS Apple M4（16 GB RAM）release 冷縮圖基準（`cold_gallery_memory_probe` 3 次中位數 `120.79 ms`、Max RSS `470.78 MiB`、Peak Memory Footprint `462.06 MiB`），並同步升版至 `1.2.0` 與新增 `docs/release-notes/v1.2.0.md`。
+
 ## 2026-12-16
 
 ### 任務 40　準備 v1.1.1 發行

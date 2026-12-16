@@ -204,9 +204,7 @@ jobs:
           if [[ -n "${SECRET_TAURI_SIGNING_PRIVATE_KEY:-}" && -n "${SECRET_TAURI_SIGNING_PUBLIC_KEY:-}" ]]; then
             export TAURI_SIGNING_PRIVATE_KEY="$SECRET_TAURI_SIGNING_PRIVATE_KEY"
             export CADRIS_UPDATER_PUBKEY="$SECRET_TAURI_SIGNING_PUBLIC_KEY"
-            if [[ -n "${SECRET_TAURI_SIGNING_PRIVATE_KEY_PASSWORD:-}" ]]; then
-              export TAURI_SIGNING_PRIVATE_KEY_PASSWORD="$SECRET_TAURI_SIGNING_PRIVATE_KEY_PASSWORD"
-            fi
+            export TAURI_SIGNING_PRIVATE_KEY_PASSWORD="${SECRET_TAURI_SIGNING_PRIVATE_KEY_PASSWORD:-}"
             EXTRA_ARGS+=(--config '{"bundle":{"createUpdaterArtifacts":true}}')
           fi
           if [[ ${#EXTRA_ARGS[@]} -gt 0 ]]; then
@@ -254,9 +252,7 @@ jobs:
           if [[ -n "${SECRET_TAURI_SIGNING_PRIVATE_KEY:-}" && -n "${SECRET_TAURI_SIGNING_PUBLIC_KEY:-}" ]]; then
             export TAURI_SIGNING_PRIVATE_KEY="$SECRET_TAURI_SIGNING_PRIVATE_KEY"
             export CADRIS_UPDATER_PUBKEY="$SECRET_TAURI_SIGNING_PUBLIC_KEY"
-            if [[ -n "${SECRET_TAURI_SIGNING_PRIVATE_KEY_PASSWORD:-}" ]]; then
-              export TAURI_SIGNING_PRIVATE_KEY_PASSWORD="$SECRET_TAURI_SIGNING_PRIVATE_KEY_PASSWORD"
-            fi
+            export TAURI_SIGNING_PRIVATE_KEY_PASSWORD="${SECRET_TAURI_SIGNING_PRIVATE_KEY_PASSWORD:-}"
             EXTRA_ARGS+=(--config '{"bundle":{"createUpdaterArtifacts":true}}')
           fi
           if [[ ${#EXTRA_ARGS[@]} -gt 0 ]]; then
@@ -326,12 +322,109 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
       - name: Download installer artifacts
         uses: actions/download-artifact@v8
         with:
           pattern: release-*
           path: release-assets
           merge-multiple: true
+      - name: Generate structured release notes
+        env:
+          VERSION: ${{ needs.detect.outputs.version }}
+          TAG: ${{ needs.detect.outputs.tag }}
+          GH_REPO: ${{ github.repository }}
+          TARGET_SHA: ${{ github.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          node - <<'EOF'
+          const { execFileSync } = require('child_process');
+          const fs = require('fs');
+          const path = require('path');
+
+          const version = process.env.VERSION;
+          const tag = process.env.TAG;
+          const repo = process.env.GH_REPO;
+          const targetSha = process.env.TARGET_SHA;
+          const customPath = path.join('docs', 'release-notes', `${tag}.md`);
+
+          const runGit = (args) =>
+            execFileSync('git', args, { encoding: 'utf8' }).trim();
+
+          let prevTag = '';
+          try {
+            const tags = runGit(['tag', '--list', 'v*', '--sort=-v:refname'])
+              .split('\n')
+              .map((t) => t.trim())
+              .filter((t) => t && t !== tag);
+            prevTag = tags[0] || '';
+          } catch {
+            prevTag = '';
+          }
+
+          let notes = '';
+          if (fs.existsSync(customPath)) {
+            notes = fs.readFileSync(customPath, 'utf8').trim();
+          } else {
+            const range = prevTag ? `${prevTag}..${targetSha}` : targetSha;
+            let raw = '';
+            try {
+              raw = runGit(['log', range, '--no-merges', '--pretty=format:%h%x09%s']);
+            } catch {
+              raw = '';
+            }
+            const buckets = {
+              feat: [],
+              fix: [],
+              improve: [],
+              other: [],
+            };
+            for (const line of raw.split('\n').filter(Boolean)) {
+              const [hash, subject] = line.split('\t');
+              if (!subject) continue;
+              const entry = `- ${subject} (\`${hash}\`)`;
+              if (/^feat(\(.+\))?!?:/i.test(subject)) {
+                buckets.feat.push(entry);
+              } else if (/^fix(\(.+\))?!?:/i.test(subject)) {
+                buckets.fix.push(entry);
+              } else if (/^(perf|refactor|style)(\(.+\))?!?:/i.test(subject)) {
+                buckets.improve.push(entry);
+              } else {
+                buckets.other.push(entry);
+              }
+            }
+            const sections = [`## Cadris ${tag} 更新內容`];
+            if (buckets.feat.length > 0) {
+              sections.push(`### 新功能\n\n${buckets.feat.join('\n')}`);
+            }
+            if (buckets.fix.length > 0) {
+              sections.push(`### 修正項目\n\n${buckets.fix.join('\n')}`);
+            }
+            if (buckets.improve.length > 0) {
+              sections.push(`### 最佳化與重構\n\n${buckets.improve.join('\n')}`);
+            }
+            if (buckets.other.length > 0) {
+              sections.push(`### 其他更新\n\n${buckets.other.join('\n')}`);
+            }
+            if (sections.length === 1) {
+              sections.push(`- 發布 Cadris ${tag}（\`${targetSha.slice(0, 7)}\`）。`);
+            }
+            notes = sections.join('\n\n');
+          }
+
+          if (prevTag && !notes.includes(`/compare/${prevTag}...${tag}`)) {
+            notes += `\n\n### 完整變更紀錄\n\n- https://github.com/${repo}/compare/${prevTag}...${tag}`;
+          }
+          if (!notes.includes('SHA256SUMS.txt')) {
+            notes += `\n\n### 檔案校驗\n\n- 下載安裝檔後可對照本頁附件 \`SHA256SUMS.txt\` 驗證 SHA-256 摘要。`;
+          }
+
+          fs.writeFileSync('release-notes.md', notes.trim() + '\n', 'utf8');
+          console.log('Generated release-notes.md:\n' + notes.trim());
+          EOF
       - name: Generate signed updater manifest (latest.json)
         env:
           VERSION: ${{ needs.detect.outputs.version }}
@@ -363,10 +456,13 @@ jobs:
           addPlatform('darwin-aarch64', /\.app\.tar\.gz\.sig$/);
           addPlatform('windows-x86_64', /-setup\.exe\.sig$/);
           addPlatform('linux-x86_64', /\.AppImage\.sig$/);
+          const notes = fs.existsSync('release-notes.md')
+            ? fs.readFileSync('release-notes.md', 'utf8').trim()
+            : `Cadris ${tag}`;
           if (Object.keys(platforms).length > 0) {
             const manifest = {
               version,
-              notes: `Cadris ${tag}`,
+              notes,
               pub_date: new Date().toISOString(),
               platforms,
             };
@@ -401,17 +497,19 @@ jobs:
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" release-assets/* --clobber
             if [[ "${INPUT_DRAFT:-false}" != "true" ]]; then
-              gh release edit "$TAG" --draft=false
+              gh release edit "$TAG" --notes-file release-notes.md --draft=false
+            else
+              gh release edit "$TAG" --notes-file release-notes.md
             fi
           elif [[ "${INPUT_DRAFT:-false}" == "true" ]]; then
             gh release create "$TAG" release-assets/* \
               --target "$TARGET_SHA" \
               --title "Cadris ${TAG}" \
-              --generate-notes \
+              --notes-file release-notes.md \
               --draft
           else
             gh release create "$TAG" release-assets/* \
               --target "$TARGET_SHA" \
               --title "Cadris ${TAG}" \
-              --generate-notes
+              --notes-file release-notes.md
           fi

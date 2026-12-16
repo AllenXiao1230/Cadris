@@ -1,13 +1,15 @@
-2026-12-16 21:38 UTC+8 - Cadris v1.1.1 release handoff
+2026-12-17 00:20 UTC+8 - Cadris v1.2.0 release handoff
 
 This snapshot reflects the state at preparation time. Branches, PRs, issues, release assets and CI may have changed. Recheck them before acting.
 
 ## Release
 
-- Prepared master for v1.1.1 on top of ab8bdcb. See docs/task-log.md tasks 39 and 40, docs/project-review-2026-12-16.md and .agents/skill-sources.json. The local design-taste-frontend skill remains ignored as configured.
-- The master push triggers .github/workflows/ci.yml. Verify the push run by SHA, remote tag and public v1.1.1 assets. Do not duplicate the workflow's tag creation. The post-push result belongs to GitHub Actions and the release record.
-- Use docs/release-smoke-test.md for native device checks. Package hashes alone do not establish platform signing, installation, physical card ejection or updater readiness.
+- Prepared master for v1.2.0. See `docs/task-log.md` task 41, `docs/release-notes/v1.2.0.md`, `.github/workflows/ci.yml`, and `.agents/skills/cadris-release-check/scripts/check.py`.
+- GitHub Actions repository secrets for Tauri updater signing are configured. Do not expose or commit private keys.
+- Pushing `master` triggers `.github/workflows/ci.yml`, which builds all three platforms with updater signing enabled, generates structured Release Notes (from `docs/release-notes/<tag>.md` or categorized commits since the previous tag), produces `.sig` files and `latest.json`, and publishes tag `v1.2.0` and the GitHub Release. Do not manually create or push tags.
+- After CI completes, run `cadris-release-check` (`check.py --published`) to verify SHA-256 checksums, `latest.json`, platform `.sig` signatures, and Release Notes.
+- Remaining hardware/OS verification items (physical SD card ejection/swap, physical dual-display, Windows native WIC HEIC/RAW, Linux `.AppImage`/`.deb` smoke tests) are tracked in `docs/release-smoke-test.md`.
 
 ## Suggested Skills
 
-Use cadris-release-check for release verification, cadris-backup-integrity for disposable card tests, cadris-tauri-contracts for IPC and migrations, cadris-image-performance for profiling, and handoff before future commits.
+Use `cadris-release-check` for post-push v1.2.0 verification (including `latest.json` and `.sig`), `cadris-backup-integrity` for disposable card tests, `cadris-tauri-contracts` for IPC and migrations, `cadris-image-performance` for profiling, and `handoff` before future commits.
