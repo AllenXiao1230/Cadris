@@ -889,6 +889,45 @@ fn create_platform_thumbnail(
     Ok(None)
 }
 
+fn create_jxl_thumbnail(
+    photo_path: &Path,
+    temporary_path: &Path,
+    variant: ThumbnailVariant,
+    profile: &str,
+) -> Result<Option<GeneratedFormat>, String> {
+    if image_extension(photo_path).as_deref() != Some("jxl") {
+        return Ok(None);
+    }
+    let Some((decoded, icc_profile)) = crate::core::raw_engine::decode_jxl_image(photo_path) else {
+        return Ok(None);
+    };
+    write_preview_image(
+        decoded,
+        temporary_path,
+        variant,
+        profile,
+        icc_profile.as_deref(),
+    )
+}
+
+fn create_rawler_thumbnail(
+    photo_path: &Path,
+    temporary_path: &Path,
+    variant: ThumbnailVariant,
+    profile: &str,
+) -> Result<Option<GeneratedFormat>, String> {
+    let Some(extension) = image_extension(photo_path) else {
+        return Ok(None);
+    };
+    if !RAW_EXTENSIONS.contains(&extension.as_str()) {
+        return Ok(None);
+    }
+    let Some(decoded) = crate::core::raw_engine::decode_rawler_image(photo_path) else {
+        return Ok(None);
+    };
+    write_preview_image(decoded, temporary_path, variant, profile, None)
+}
+
 pub(super) fn generate_thumbnail_file(
     photo_path: &Path,
     temporary_path: &Path,
@@ -906,6 +945,9 @@ pub(super) fn generate_thumbnail_file(
     if let Some(format) = create_rust_thumbnail(photo_path, temporary_path, variant, profile)? {
         return Ok(Some(format));
     }
+    if let Some(format) = create_jxl_thumbnail(photo_path, temporary_path, variant, profile)? {
+        return Ok(Some(format));
+    }
     {
         // Native codecs can allocate the full frame even for a scaled thumbnail.
         let _permit =
@@ -921,7 +963,11 @@ pub(super) fn generate_thumbnail_file(
         }
     }
     if matches!(variant, ThumbnailVariant::Original) {
-        return create_embedded_raw_thumbnail(photo_path, temporary_path, variant, profile);
+        if let Some(format) =
+            create_embedded_raw_thumbnail(photo_path, temporary_path, variant, profile)?
+        {
+            return Ok(Some(format));
+        }
     }
-    Ok(None)
+    create_rawler_thumbnail(photo_path, temporary_path, variant, profile)
 }

@@ -55,7 +55,8 @@ Cadris/
 │       ├── dialogs/                   # 延遲載入彈窗與對話框（CommandPalette、AnalyticsReportDialog、CopyPicksDialog、AiBatchApplyDialog、PeopleDialog、IptcDialog）
 │       ├── layout/                    # 殼層版面元件（AppHeader、LibraryToolbar、BottomDock、EmptyLibraryState、BackgroundActivity、ReviewCompleteBanner、CommandMenus、ResumeSessionBanner）
 │       ├── gallery/                   # 虛擬化圖庫與錨定浮動進階篩選（GalleryView、AdvancedFilters）
-│       ├── review/                    # 無遮擋單張檢視、直方圖、底片帶、比較與雙螢幕視窗（LoupeView、LoupeHistogram、LoupeFilmstrip、CompareView、SecondaryLoupeApp）
+│       ├── ingest/                    # 多卡讀取雙備份與拍攝時間重命名視窗（IngestDialog）
+│       ├── review/                    # 無遮擋單張檢視、WebGL2 GPU 著色器診斷（GpuLoupeCanvas）、直方圖（含真 RAW 切換）、底片帶、比較與雙螢幕視窗（LoupeView、LoupeHistogram、LoupeFilmstrip、CompareView、SecondaryLoupeApp）
 │       └── settings/                  # 設定頁面、分區導覽與說明框（SettingsPage、SettingsLayout、SettingsHelp）
 ├── src-tauri/                         # Rust + Tauri 2 桌面核心
 │   ├── capabilities/default.json      # 主視窗權限設定
@@ -77,14 +78,16 @@ Cadris/
 │       │   ├── paths.rs               # 路徑邊界檢查、副檔名過濾與安全枚舉
 │       │   ├── scan.rs                # 並行掃描、EXIF 解析、BLAKE3 指紋與重命名遷移
 │       │   ├── thumbnails/            # 模組化影像解碼與快取子系統
-│       │   │   ├── mod.rs             # 執行緒池、in-flight 鎖與縮圖生成入口
+│       │   │   ├── mod.rs             # 執行緒池、in-flight 鎖、AVIF 原圖 MIME 與縮圖生成入口
 │       │   │   ├── raw_preview.rs     # TIFF / RAF / Canon CR3 內嵌 JPEG 預覽擷取
-│       │   │   ├── decode.rs          # Rust 解碼、macOS ImageIO FFI（含 sips 退路）與 Windows WIC COM 解碼
+│       │   │   ├── decode.rs          # Rust / jxl-oxide / rawler 解碼、macOS ImageIO FFI（含 sips 退路）與 Windows WIC COM 解碼
 │       │   │   └── cache.rs           # BLAKE3 快取鍵、魔術位元組驗證與 LRU 修剪
+│       │   ├── raw_engine.rs          # 純 Rust jxl-oxide 解碼、rawler 跨平台 RAW 顯影退路與按需真 RAW 感測器直方圖（含 LRU 快取）
+│       │   ├── ingest/                # 多卡唯讀雙目的地備份、多機時差同步、RAW+JPG 同號配對、BLAKE3 回讀校驗與 MHL/Markdown 報告
 │       │   ├── image_budget.rs        # 跨預覽、縮圖及 AI 工作池的影像記憶體排程
 │       │   ├── protocol.rs            # 自訂 cadris-photo URI 協定與 token 映射
 │       │   ├── sync.rs                # macOS Finder xattr 旗標／色標合併寫入與非同步重試佇列
-│       │   ├── watcher.rs             # 外部資料夾變更監看與事件節流
+│       │   ├── watcher.rs             # 外部資料夾變更監看、寫入穩定性檢查（防半截破圖）與棚拍 Live Ingest 事件派發
 │       │   ├── ai.rs                  # ONNX Runtime（CoreML / DirectML / CPU）與離線模型管理（Standard / Pro 雙等級、Dynamic Batching 美學／閉眼批次推論、BLAKE3 校驗）
 │       │   ├── assistance.rs          # Producer-Consumer 單次解碼合併管線（品質＋語意共用 512px 影像）、多尺度清晰度、人像對焦、SQLite 增量快取與最佳推薦
 │       │   ├── color.rs               # 廣色域 ICC Profile 解析（desc / mluc）與 JPEG/PNG/EXIF 色彩空間偵測
@@ -238,6 +241,6 @@ Cadris 採「前端管理檢視與互動狀態、Rust 負責檔案系統與持�
 | 前端型別與打包 | `pnpm build` | TypeScript strict 檢查與 Vite 正式建置 |
 | 前端單元測試 | `pnpm test` | Vitest（Node 與 jsdom 環境）驗證 RAW 配對、連拍分組、多選、快取鍵、影像診斷、縮圖排程器與關鍵元件 |
 | 瀏覽器流程測試 | `pnpm test:e2e`（另於 macOS CI 以 `CADRIS_WEBKIT=1` 執行 WebKit 檢核） | Playwright 模擬 Tauri IPC 驗證鍵盤工作流、單張 1:1 縮放與 Retina 截圖像素清晰度、曝光／峰值疊層、AI 批次預覽、交付對話框與響應式版面 |
-| Rust 靜態與單元測試 | `cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test` | SQLite Schema v14（含色彩空間、AF／MakerNotes、IPTC 關鍵字、AI 快取、`f16` 語意與人臉向量、VIP 人物聚類）、路徑與符號連結安全、快取修剪、`original-v3` JPEG 95＋ICC、四大家 MakerNotes 與旋轉校正、Canon CR3／RAF／TIFF 預覽、macOS `ImageIO`、Windows WIC、`quick-xml` 完整 IPTC XMP 合併、Copy Picks、ONNX 推論與 MIDI 訊息解析 |
+| Rust 靜態與單元測試 | `cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test` | SQLite Schema v14（含色彩空間、AF／MakerNotes、IPTC 關鍵字、AI 快取、`f16` 語意與人臉向量、VIP 人物聚類）、路徑與符號連結安全、快取修剪、`original-v3` JPEG 95＋ICC、純 Rust `jxl-oxide` 與 `rawler` 真 RAW 感測器直方圖、多卡雙備份 BLAKE3／配對保護與 `watcher.rs` 寫入穩定性檢查、四大家 MakerNotes 與旋轉校正、Canon CR3／RAF／TIFF 預覽、macOS `ImageIO`、Windows WIC、`quick-xml` 完整 IPTC XMP 合併、Copy Picks、ONNX 推論與 MIDI 訊息解析 |
 | CI 與雙平台發行統一管線 | `.github/workflows/ci.yml` | 單一工作流程僅於 `master` push、pull request 與手動觸發執行（不重複監聽 tag push），自動檢查三檔版本一致性與遠端標籤，通過前端、Rust、相依套件稽核、Windows 建置與 macOS WebKit Retina 檢查；偵測到新版本號時於同一輪直接產出 macOS（`.dmg`／`.app.tar.gz`）與 Windows（`.msi`／NSIS `.exe`）、`SHA256SUMS.txt` 並自動建立標籤與公開 GitHub Release |
 | 發行前實機驗收 | 見 [release-smoke-test.md](release-smoke-test.md) | 實體 macOS／Windows 封裝程式與真實 JPEG / HEIC / RAW 測試圖庫驗證 |

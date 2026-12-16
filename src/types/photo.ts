@@ -405,3 +405,20 @@ export type MidiInputEvent = {
   value: number;
   key: string;
 };
+
+export type RawHistogramData = {
+  r: number[];
+  g: number[];
+  b: number[];
+  luma: number[];
+  maxCount: number;
+  highlightClipPct: number;
+  shadowClipPct: number;
+  redClipPct: number;
+  greenClipPct: number;
+  blueClipPct: number;
+  bitDepth: number;
+  width: number;
+  height: number;
+  cameraModel?: string | null;
+};

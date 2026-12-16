@@ -9,8 +9,8 @@ use std::{
 use walkdir::{DirEntry, WalkDir};
 
 pub const IMAGE_EXTENSIONS: &[&str] = &[
-    "jpg", "jpeg", "png", "heic", "heif", "tif", "tiff", "webp", "dng", "raf", "cr3", "cr2", "nef",
-    "arw", "orf", "rw2",
+    "jpg", "jpeg", "png", "heic", "heif", "avif", "jxl", "tif", "tiff", "webp", "dng", "raf",
+    "cr3", "cr2", "nef", "arw", "orf", "rw2",
 ];
 
 pub fn worker_count(maximum: usize) -> usize {

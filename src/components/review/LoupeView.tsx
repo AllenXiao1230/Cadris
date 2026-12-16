@@ -1,7 +1,17 @@
-import { useLayoutEffect, useEffect, useRef, useState, type PointerEvent, type RefObject } from "react";
+import { useCallback, useLayoutEffect, useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent, type RefObject } from "react";
 import { expandCodeReplacements } from "../../lib/codeReplacement";
 import { colorLabels, defaultShortcuts, labels, LOUPE_MIN_SCALE } from "../../lib/constants";
-import { bytes, isMacPlatform, photoFormats, ratingLabel, shortcutLabel } from "../../lib/format";
+import { bytes, isMacPlatform, isRawExtension, photoFormats, ratingLabel, shortcutLabel } from "../../lib/format";
+import { tauriApi } from "../../lib/tauriApi";
+import {
+  clampExposureEv,
+  clampShadowBoost,
+  fallbackLoupeFilterCss,
+  hasTemporaryGradeAdjustment,
+  isGpuLoupeActive,
+  type ChannelInspectionMode,
+  type GpuLoupeParams,
+} from "../../lib/gpuLoupe";
 import { loupeFrame, measureLoupe } from "../../lib/loupe";
 import { runImageDiagnostics } from "../../lib/diagnosticsRunner";
 import type { HistogramData } from "../../lib/imageDiagnostics";
@@ -14,9 +24,11 @@ import type {
   LibraryItem,
   Photo,
   PreviewProfile,
+  RawHistogramData,
   ShortcutMap,
 } from "../../types/photo";
 import { CachedPhotoImage } from "../common/CachedPhotoImage";
+import { GpuLoupeCanvas } from "./GpuLoupeCanvas";
 import { LoupeHistogram } from "./LoupeHistogram";
 
 function FaceCropTile({
@@ -159,10 +171,40 @@ export function LoupeView({
   const [loaded, setLoaded] = useState<{ image: HTMLImageElement; src: string } | null>(null);
   const loadedImage = loaded?.image ?? null;
   const [histogram, setHistogram] = useState<HistogramData | null>(null);
+  const [histogramMode, setHistogramMode] = useState<"preview" | "raw">("preview");
+  const [rawHistogram, setRawHistogram] = useState<RawHistogramData | null>(null);
+  const [rawHistogramLoading, setRawHistogramLoading] = useState(false);
+  const [rawHistogramError, setRawHistogramError] = useState<string | null>(null);
+  const isCurrentRaw = isRawExtension(current.extension);
+  const [exposureEv, setExposureEv] = useState(0);
+  const [shadowBoost, setShadowBoost] = useState(0);
+  const [channelMode, setChannelMode] = useState<ChannelInspectionMode>("rgb");
+  const [autoResetInspection, setAutoResetInspection] = useState(true);
+  const [inspectionExpanded, setInspectionExpanded] = useState(false);
+  const [gpuSupported, setGpuSupported] = useState(true);
   const [noteDraft, setNoteDraft] = useState(current.note ?? "");
   const [keywordDraft, setKeywordDraft] = useState("");
   const noteTimerRef = useRef<number | null>(null);
   const overlayCanvasRef = useRef<HTMLCanvasElement>(null);
+  const autoResetInspectionRef = useRef(autoResetInspection);
+  autoResetInspectionRef.current = autoResetInspection;
+  const handleGpuSupportChange = useCallback((supported: boolean) => {
+    setGpuSupported(supported);
+  }, []);
+  const gpuParams = useMemo<GpuLoupeParams>(
+    () => ({
+      exposureEv,
+      shadowBoost,
+      channelMode,
+      showClipping,
+      showFocusPeaking,
+    }),
+    [exposureEv, shadowBoost, channelMode, showClipping, showFocusPeaking],
+  );
+  const gpuActive = isGpuLoupeActive(gpuParams);
+  const gradeActive = hasTemporaryGradeAdjustment(gpuParams);
+  const useGpuPipeline = gpuActive && gpuSupported;
+  const useCpuFallbackOverlay = !useGpuPipeline && (showClipping || showFocusPeaking);
   const sampleCacheRef = useRef<{
     key: string;
     maxEdge: number;
@@ -182,9 +224,17 @@ export function LoupeView({
     setSize(null);
     setLoaded(null);
     setHistogram(null);
+    setRawHistogram(null);
+    setRawHistogramError(null);
+    setRawHistogramLoading(false);
     onMetricsChangeRef.current?.(null);
     sampleCacheRef.current = null;
     histogramKeyRef.current = null;
+    if (autoResetInspectionRef.current) {
+      setExposureEv(0);
+      setShadowBoost(0);
+      setChannelMode("rgb");
+    }
     if (noteTimerRef.current !== null) {
       window.clearTimeout(noteTimerRef.current);
       noteTimerRef.current = null;
@@ -254,7 +304,34 @@ export function LoupeView({
   };
 
   useEffect(() => {
-    const needOverlay = showClipping || showFocusPeaking;
+    if (!isCurrentRaw || histogramMode !== "raw" || !root) {
+      setRawHistogramLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setRawHistogramLoading(true);
+    setRawHistogramError(null);
+    void tauriApi
+      .computeRawHistogram(root, current.relativePath)
+      .then((data) => {
+        if (cancelled) return;
+        setRawHistogram(data ?? null);
+      })
+      .catch((error) => {
+        if (cancelled) return;
+        setRawHistogram(null);
+        setRawHistogramError(typeof error === "string" ? error : "無法解析此 RAW 的感測器直方圖");
+      })
+      .finally(() => {
+        if (!cancelled) setRawHistogramLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [root, current.relativePath, isCurrentRaw, histogramMode]);
+
+  useEffect(() => {
+    const needOverlay = useCpuFallbackOverlay;
     const canvas = overlayCanvasRef.current;
     if (!loadedImage || !loadedImage.complete || loadedImage.naturalWidth < 2 || loadedImage.naturalHeight < 2) {
       if (canvas) {
@@ -310,8 +387,8 @@ export function LoupeView({
       width: sample.width,
       height: sample.height,
       needHistogram,
-      needClipping: showClipping,
-      needPeaking: showFocusPeaking,
+      needClipping: needOverlay && showClipping,
+      needPeaking: needOverlay && showFocusPeaking,
     }).then((result) => {
       if (cancelled) return;
       if (result.histogram) {
@@ -343,9 +420,14 @@ export function LoupeView({
     return () => {
       cancelled = true;
     };
-  }, [loaded, loadedImage, current.relativePath, showClipping, showFocusPeaking]);
+  }, [loaded, loadedImage, current.relativePath, showClipping, showFocusPeaking, useCpuFallbackOverlay]);
 
   const frame = size ? loupeFrame(size, scale, pan) : undefined;
+  const fallbackFilter = !gpuSupported && gradeActive ? fallbackLoupeFilterCss(gpuParams) : undefined;
+  const imageStyle: CSSProperties | undefined = fallbackFilter
+    ? { ...frame, filter: fallbackFilter }
+    : frame;
+  const gpuImageKey = loaded ? `${current.relativePath}|${loaded.src}` : current.relativePath;
   const fitScale = size?.fit ?? 1;
   const actualScale = fitScale * scale;
   const nativeScale = size?.nativeScale ?? 1;
@@ -393,9 +475,18 @@ export function LoupeView({
           alt={current.name}
           draggable={false}
           onLoad={(event) => handleImageLoad(event.currentTarget)}
-          style={frame}
+          style={imageStyle}
         />
-        {(showClipping || showFocusPeaking) && (
+        {useGpuPipeline && (
+          <GpuLoupeCanvas
+            image={loadedImage}
+            imageKey={gpuImageKey}
+            params={gpuParams}
+            style={frame}
+            onSupportChange={handleGpuSupportChange}
+          />
+        )}
+        {useCpuFallbackOverlay && (
           <canvas
             ref={overlayCanvasRef}
             className="loupe-diagnostic-overlay"
@@ -432,7 +523,121 @@ export function LoupeView({
         {current.relativePath !== current.name && (
           <p className="loupe-relative-path">{current.relativePath}</p>
         )}
-        <LoupeHistogram histogram={histogram} />
+        <LoupeHistogram
+          histogram={histogram}
+          isRaw={isCurrentRaw}
+          mode={isCurrentRaw ? histogramMode : "preview"}
+          rawHistogram={rawHistogram}
+          rawLoading={rawHistogramLoading}
+          rawError={rawHistogramError}
+          onModeChange={setHistogramMode}
+        />
+        <section className="loupe-inspection-card" aria-label="暫時曝光與通道檢視">
+          <div className="loupe-inspection-head">
+            <button
+              type="button"
+              className="loupe-inspection-toggle"
+              aria-expanded={inspectionExpanded || gradeActive}
+              onClick={() => setInspectionExpanded((prev) => !prev)}
+            >
+              <b>曝光／通道檢視</b>
+              <span className="loupe-inspection-badge">
+                {gradeActive
+                  ? [
+                      Math.abs(exposureEv) > 0.001
+                        ? `${exposureEv > 0 ? "+" : ""}${exposureEv.toFixed(2)} EV`
+                        : null,
+                      shadowBoost > 0 ? `暗部 +${shadowBoost}` : null,
+                      channelMode !== "rgb" ? channelMode.toUpperCase() : null,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")
+                  : gpuSupported
+                    ? "WebGL2"
+                    : "退路"}
+              </span>
+            </button>
+            {gradeActive && (
+              <button
+                type="button"
+                className="loupe-inspection-reset"
+                onClick={() => {
+                  setExposureEv(0);
+                  setShadowBoost(0);
+                  setChannelMode("rgb");
+                }}
+              >
+                歸零
+              </button>
+            )}
+          </div>
+          {(inspectionExpanded || gradeActive) && (
+            <div className="loupe-inspection-body">
+              <label className="loupe-ev-row">
+                <span>
+                  暫時曝光 <b>{exposureEv > 0 ? `+${exposureEv.toFixed(2)}` : exposureEv.toFixed(2)} EV</b>
+                </span>
+                <input
+                  type="range"
+                  min={-2}
+                  max={2}
+                  step={0.25}
+                  value={exposureEv}
+                  aria-label="暫時曝光 EV 調整"
+                  onChange={(event) => setExposureEv(clampExposureEv(Number(event.target.value)))}
+                />
+              </label>
+              <div className="loupe-pill-row" role="group" aria-label="暗部提亮段位">
+                <span className="loupe-pill-label">暗部提亮</span>
+                <div className="loupe-pill-group">
+                  {[0, 1, 2, 3].map((level) => (
+                    <button
+                      key={level}
+                      type="button"
+                      aria-pressed={shadowBoost === level}
+                      className={shadowBoost === level ? "loupe-pill active" : "loupe-pill"}
+                      onClick={() => setShadowBoost(clampShadowBoost(level))}
+                    >
+                      {level === 0 ? "關閉" : `+${level}`}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="loupe-pill-row" role="group" aria-label="單通道檢視模式">
+                <span className="loupe-pill-label">通道</span>
+                <div className="loupe-pill-group">
+                  {(
+                    [
+                      ["rgb", "RGB"],
+                      ["r", "R"],
+                      ["g", "G"],
+                      ["b", "B"],
+                      ["luma", "灰階"],
+                    ] as const
+                  ).map(([mode, label]) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      aria-pressed={channelMode === mode}
+                      className={channelMode === mode ? "loupe-pill active" : "loupe-pill"}
+                      onClick={() => setChannelMode(mode)}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <label className="loupe-auto-reset-check">
+                <input
+                  type="checkbox"
+                  checked={autoResetInspection}
+                  onChange={(event) => setAutoResetInspection(event.target.checked)}
+                />
+                <span>切圖時自動歸零（僅暫時檢視，不寫入原檔或 XMP）</span>
+              </label>
+            </div>
+          )}
+        </section>
         {assistance?.faces && assistance.faces.length > 0 && onFocusFace && (
           <section className="face-focus-strip" aria-label="人臉對焦檢視">
             <b>人臉對焦（按 {shortcutLabel(shortcuts["cycle-face-focus"])} 巡檢）</b>

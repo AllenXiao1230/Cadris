@@ -593,3 +593,22 @@ pub struct MidiInputEvent {
     pub value: u8,
     pub key: String,
 }
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RawHistogramData {
+    pub r: Vec<u32>,
+    pub g: Vec<u32>,
+    pub b: Vec<u32>,
+    pub luma: Vec<u32>,
+    pub max_count: u32,
+    pub highlight_clip_pct: f32,
+    pub shadow_clip_pct: f32,
+    pub red_clip_pct: f32,
+    pub green_clip_pct: f32,
+    pub blue_clip_pct: f32,
+    pub bit_depth: u16,
+    pub width: u32,
+    pub height: u32,
+    pub camera_model: Option<String>,
+}

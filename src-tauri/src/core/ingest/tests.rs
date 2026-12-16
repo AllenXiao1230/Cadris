@@ -1,0 +1,350 @@
+use crate::core::ingest::{
+    datetime::CivilDateTime,
+    engine::{execute_ingest_plan, export_ingest_report, retry_failed_entries},
+    planner::{build_ingest_plan, sanitize_segment, scan_sources},
+    types::{
+        IngestExtCase, IngestFolderMode, IngestPlanRequest, IngestRenameMode, IngestSourceInput,
+        IngestVerifyMode,
+    },
+};
+use std::{
+    collections::HashMap,
+    fs,
+    path::{Path, PathBuf},
+    sync::{atomic::AtomicBool, Arc},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+fn unique_temp_dir(name: &str) -> PathBuf {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("cadris-ingest-test-{name}-{nanos}"));
+    fs::create_dir_all(&dir).expect("create temp dir");
+    dir
+}
+
+fn write_test_file(path: &Path, data: &[u8], mtime_secs: u64) {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).expect("create parent");
+    }
+    fs::write(path, data).expect("write test file");
+    let mtime = UNIX_EPOCH + Duration::from_secs(mtime_secs);
+    let _ = fs::File::options()
+        .write(true)
+        .open(path)
+        .and_then(|f| f.set_modified(mtime));
+}
+
+/// Builds a minimal valid JPEG containing an EXIF APP1 block with DateTimeOriginal & SubSecTimeOriginal.
+fn minimal_jpeg_with_exif(date_str: &str, subsec: &str) -> Vec<u8> {
+    // TIFF little-endian header + IFD0 (1 entry: ExifIFD pointer) + ExifIFD (2 entries: DateTimeOriginal, SubSecTimeOriginal).
+    let mut tiff = Vec::new();
+    tiff.extend_from_slice(b"II"); // Little endian
+    tiff.extend_from_slice(&42u16.to_le_bytes());
+    tiff.extend_from_slice(&8u32.to_le_bytes()); // IFD0 offset = 8
+
+    // IFD0 at offset 8: 1 entry (12 bytes) + next IFD (4 bytes) = 18 bytes -> ends at offset 26
+    let exif_ifd_offset: u32 = 26;
+    tiff.extend_from_slice(&1u16.to_le_bytes());
+    // Tag 0x8769 (ExifIFDPointer), LONG (4), count 1, value = exif_ifd_offset
+    tiff.extend_from_slice(&0x8769u16.to_le_bytes());
+    tiff.extend_from_slice(&4u16.to_le_bytes());
+    tiff.extend_from_slice(&1u32.to_le_bytes());
+    tiff.extend_from_slice(&exif_ifd_offset.to_le_bytes());
+    tiff.extend_from_slice(&0u32.to_le_bytes()); // next IFD = 0
+
+    // ExifIFD at offset 26: 2 entries (2*12=24) + count(2) + next(4) = 30 -> ends at offset 56
+    let date_bytes = format!("{date_str}\0").into_bytes();
+    let subsec_bytes = format!("{subsec}\0").into_bytes();
+    let date_offset: u32 = 56;
+    let subsec_offset: u32 = date_offset + date_bytes.len() as u32;
+
+    tiff.extend_from_slice(&2u16.to_le_bytes());
+    // Tag 0x9003 (DateTimeOriginal), ASCII (2)
+    tiff.extend_from_slice(&0x9003u16.to_le_bytes());
+    tiff.extend_from_slice(&2u16.to_le_bytes());
+    tiff.extend_from_slice(&(date_bytes.len() as u32).to_le_bytes());
+    tiff.extend_from_slice(&date_offset.to_le_bytes());
+    // Tag 0x9291 (SubSecTimeOriginal), ASCII (2)
+    tiff.extend_from_slice(&0x9291u16.to_le_bytes());
+    tiff.extend_from_slice(&2u16.to_le_bytes());
+    tiff.extend_from_slice(&(subsec_bytes.len() as u32).to_le_bytes());
+    if subsec_bytes.len() <= 4 {
+        let mut inline = [0u8; 4];
+        inline[..subsec_bytes.len()].copy_from_slice(&subsec_bytes);
+        tiff.extend_from_slice(&inline);
+    } else {
+        tiff.extend_from_slice(&subsec_offset.to_le_bytes());
+    }
+    tiff.extend_from_slice(&0u32.to_le_bytes());
+
+    tiff.extend_from_slice(&date_bytes);
+    if subsec_bytes.len() > 4 {
+        tiff.extend_from_slice(&subsec_bytes);
+    }
+
+    let mut app1_payload = b"Exif\0\0".to_vec();
+    app1_payload.extend_from_slice(&tiff);
+    let app1_len = (app1_payload.len() + 2) as u16;
+
+    let mut jpeg = Vec::new();
+    jpeg.extend_from_slice(&[0xFF, 0xD8]); // SOI
+    jpeg.extend_from_slice(&[0xFF, 0xE1]); // APP1
+    jpeg.extend_from_slice(&app1_len.to_be_bytes());
+    jpeg.extend_from_slice(&app1_payload);
+    jpeg.extend_from_slice(&[0xFF, 0xD9]); // EOI
+    jpeg
+}
+
+#[test]
+fn civil_datetime_leap_year_and_offsets() {
+    let dt = CivilDateTime::parse("2024:02:28 23:59:30").expect("parse leap date");
+    let next = dt.add_seconds(60);
+    assert_eq!(next.format_display(), "2024-02-29 00:00:30");
+
+    let prev_year = CivilDateTime::parse("2026-01-01 00:00:10")
+        .expect("parse new year")
+        .add_seconds(-20);
+    assert_eq!(prev_year.format_display(), "2025-12-31 23:59:50");
+
+    let ancient = CivilDateTime::parse("2000:01:01 00:00:00").expect("parse 2000");
+    assert!(ancient.is_anomalous().is_some());
+}
+
+#[test]
+fn sanitize_segment_blocks_traversal_and_reserved_names() {
+    assert_eq!(sanitize_segment("../evil/path", "IMG"), "evil_path");
+    assert_eq!(sanitize_segment("CON", "IMG"), "_CON");
+    assert_eq!(sanitize_segment("nul", "IMG"), "_nul");
+    assert_eq!(sanitize_segment("...", "IMG"), "IMG");
+    assert_eq!(
+        sanitize_segment("Wedding:Taipei*2026?", "IMG"),
+        "Wedding_Taipei_2026"
+    );
+}
+
+#[test]
+fn multi_card_pair_protection_prefix_seq_dedup_and_dual_write() {
+    let base = unique_temp_dir("full-flow");
+    let card_a = base.join("card-a");
+    let card_b = base.join("card-b");
+    let primary = base.join("primary");
+    let secondary = base.join("secondary");
+
+    // Card A: RAW + JPG pair + video
+    let jpg_1 = minimal_jpeg_with_exif("2026:12:16 10:00:05", "42");
+    write_test_file(
+        &card_a.join("DCIM/100MSDCF/DSC00100.JPG"),
+        &jpg_1,
+        1_797_415_205,
+    );
+    write_test_file(
+        &card_a.join("DCIM/100MSDCF/DSC00100.ARW"),
+        b"RAW-PAYLOAD-FOR-DSC00100-UNIQUE",
+        1_797_415_205,
+    );
+    write_test_file(
+        &card_a.join("PRIVATE/CLIP01.MP4"),
+        b"VIDEO-PAYLOAD-001",
+        1_797_415_210,
+    );
+
+    // Card B: contains 1 duplicate of DSC00100.JPG (simulating dual-slot backup!) + 1 new photo taken 60s earlier on a drifted clock (+65s -> becomes 10:00:07, AFTER DSC00100!)
+    write_test_file(
+        &card_b.join("DCIM/100MSDCF/DSC00100.JPG"),
+        &jpg_1,
+        1_797_415_205,
+    );
+    let jpg_2 = minimal_jpeg_with_exif("2026:12:16 09:59:02", "15");
+    write_test_file(
+        &card_b.join("DCIM/100MSDCF/DSC00200.JPG"),
+        &jpg_2,
+        1_797_415_142,
+    );
+
+    let sources = vec![
+        IngestSourceInput {
+            id: "card-a".into(),
+            label: "CardA".into(),
+            path: card_a.to_string_lossy().into_owned(),
+            removable: false,
+            offset_seconds: 0,
+        },
+        IngestSourceInput {
+            id: "card-b".into(),
+            label: "CardB".into(),
+            path: card_b.to_string_lossy().into_owned(),
+            removable: false,
+            offset_seconds: 65, // Shifts 09:59:02 -> 10:00:07
+        },
+    ];
+
+    let (cached_scan, scan_summary) =
+        scan_sources("scan-1".into(), &sources).expect("scan sources");
+    assert_eq!(scan_summary.total_files, 5);
+
+    // Test PrefixSeq mode ("Wedding_0010", "Wedding_0011", ...) + MediaTypeSplit + Dual destinations + ReadBack
+    let req = IngestPlanRequest {
+        scan_id: "scan-1".into(),
+        sources: sources.clone(),
+        camera_offsets: HashMap::new(),
+        primary_destination: primary.to_string_lossy().into_owned(),
+        secondary_destination: Some(secondary.to_string_lossy().into_owned()),
+        include_videos: true,
+        include_sidecars: true,
+        rename_mode: IngestRenameMode::PrefixSeq,
+        custom_template: String::new(),
+        prefix: "Wedding".into(),
+        job_name: "Taipei".into(),
+        seq_digits: 4,
+        start_seq: 10,
+        continue_seq_from_ledger: true,
+        ext_case: IngestExtCase::Upper,
+        folder_mode: IngestFolderMode::MediaTypeSplit,
+        custom_folder_template: String::new(),
+        skip_duplicates: true,
+        verify_mode: IngestVerifyMode::ReadBack,
+        hdd_serial_write: false,
+        auto_eject: false,
+    };
+
+    let plan = build_ingest_plan("plan-1".into(), &cached_scan, req.clone()).expect("build plan");
+    // 5 scanned files: 1 dual-slot duplicate skipped -> 4 files to copy.
+    assert_eq!(plan.summary.skipped_dual_slot_count, 1);
+    assert_eq!(plan.summary.to_copy_count, 4);
+
+    // Verify RAW + JPG pair share exact same sequence number Wedding_0010 in RAW/ and JPG/!
+    let targets: Vec<String> = plan
+        .items
+        .iter()
+        .map(|i| i.target_relative.clone())
+        .collect();
+    assert!(targets.contains(&"2026-12-16/RAW/Wedding_0010.ARW".to_string()));
+    assert!(targets.contains(&"2026-12-16/JPG/Wedding_0010.JPG".to_string()));
+    // Card B's photo shifted by +65s (10:00:07) comes AFTER Card A's 10:00:05 pair -> Wedding_0011!
+    assert!(targets.contains(&"2026-12-16/JPG/Wedding_0011.JPG".to_string()));
+    // Video at 10:00:10 -> Wedding_0012 in VIDEO/!
+    assert!(targets.contains(&"2026-12-16/VIDEO/Wedding_0012.MP4".to_string()));
+
+    // Execute ingest to both primary & secondary with ReadBack verification.
+    let cancel = Arc::new(AtomicBool::new(false));
+    let completed =
+        execute_ingest_plan("job-1".into(), &plan, cancel, None).expect("execute ingest");
+    assert!(!completed.result.cancelled);
+    assert_eq!(completed.result.failed_entries.len(), 0);
+    assert_eq!(completed.result.copied_files, 4);
+    assert_eq!(completed.result.verified_files, 4);
+    assert!(primary.join("2026-12-16/RAW/Wedding_0010.ARW").is_file());
+    assert!(secondary.join("2026-12-16/RAW/Wedding_0010.ARW").is_file());
+
+    // Re-plan identical cards -> all remaining 4 files should be skipped via ledger!
+    let plan2 = build_ingest_plan("plan-2".into(), &cached_scan, req).expect("build plan 2");
+    assert_eq!(plan2.summary.to_copy_count, 0);
+    assert_eq!(plan2.summary.skipped_ledger_count, 4);
+    assert_eq!(plan2.summary.skipped_dual_slot_count, 1);
+    assert_eq!(plan2.summary.effective_start_seq, 13);
+
+    // Export ASC MHL and Markdown reports
+    let mhl_path = base.join("report.mhl");
+    let md_path = base.join("report.md");
+    let mhl_res =
+        export_ingest_report(&completed, "mhl", &mhl_path.to_string_lossy()).expect("export mhl");
+    assert_eq!(mhl_res.entry_count, 4);
+    let mhl_xml = fs::read_to_string(&mhl_path).expect("read mhl");
+    assert!(mhl_xml.contains("<hashlist version=\"1.1\">"));
+    assert!(mhl_xml.contains("<blake3>"));
+
+    let md_res = export_ingest_report(&completed, "markdown", &md_path.to_string_lossy())
+        .expect("export md");
+    assert_eq!(md_res.entry_count, 4);
+    let md_text = fs::read_to_string(&md_path).expect("read md");
+    assert!(md_text.contains("Wedding_0010.ARW"));
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn secondary_failure_is_isolated_and_retryable() {
+    let base = unique_temp_dir("retry-sec");
+    let card_a = base.join("card-a");
+    let primary = base.join("primary");
+    let secondary_file_blocker = base.join("secondary-is-a-file");
+
+    let jpg_1 = minimal_jpeg_with_exif("2026:12:16 12:30:00", "05");
+    write_test_file(&card_a.join("DCIM/DSC00001.JPG"), &jpg_1, 1_797_424_200);
+    // Put a regular file where secondary directory is expected to force secondary failure while primary succeeds!
+    fs::write(&secondary_file_blocker, b"blocker").expect("write blocker");
+
+    let sources = vec![IngestSourceInput {
+        id: "card-a".into(),
+        label: "CardA".into(),
+        path: card_a.to_string_lossy().into_owned(),
+        removable: true,
+        offset_seconds: 0,
+    }];
+    let (cached_scan, _) = scan_sources("scan-retry".into(), &sources).expect("scan");
+    let req = IngestPlanRequest {
+        scan_id: "scan-retry".into(),
+        sources,
+        camera_offsets: HashMap::new(),
+        primary_destination: primary.to_string_lossy().into_owned(),
+        secondary_destination: Some(secondary_file_blocker.to_string_lossy().into_owned()),
+        include_videos: false,
+        include_sidecars: false,
+        rename_mode: IngestRenameMode::TimestampSubsec,
+        custom_template: String::new(),
+        prefix: String::new(),
+        job_name: String::new(),
+        seq_digits: 4,
+        start_seq: 1,
+        continue_seq_from_ledger: false,
+        ext_case: IngestExtCase::Keep,
+        folder_mode: IngestFolderMode::Date,
+        custom_folder_template: String::new(),
+        skip_duplicates: true,
+        verify_mode: IngestVerifyMode::ReadBack,
+        hdd_serial_write: false,
+        auto_eject: false,
+    };
+
+    let plan = build_ingest_plan("plan-r".into(), &cached_scan, req).expect("plan");
+    // Override space check only in test by executing after plan exists:
+    let mut plan_exec = plan.clone();
+    for s in &mut plan_exec.summary.spaces {
+        s.sufficient = true;
+    }
+
+    let completed = execute_ingest_plan(
+        "job-r".into(),
+        &plan_exec,
+        Arc::new(AtomicBool::new(false)),
+        None,
+    )
+    .expect("execute");
+
+    // Primary succeeded, Secondary failed, Safe Eject MUST be locked!
+    assert!(primary.join("2026-12-16/20261216_123000_05.JPG").is_file());
+    assert_eq!(completed.result.failed_entries.len(), 1);
+    assert_eq!(
+        completed.result.failed_entries[0].destination_role,
+        "secondary"
+    );
+    assert!(completed.result.safe_to_eject_sources.is_empty());
+
+    // Remove the file blocker so secondary can now succeed, then retry failed destination only!
+    fs::remove_file(&secondary_file_blocker).expect("remove blocker");
+    let retried = retry_failed_entries(&completed, Arc::new(AtomicBool::new(false)), None)
+        .expect("retry failed");
+    assert!(retried.result.failed_entries.is_empty());
+    assert!(secondary_file_blocker
+        .join("2026-12-16/20261216_123000_05.JPG")
+        .is_file());
+    assert_eq!(
+        retried.result.safe_to_eject_sources,
+        vec!["card-a".to_string()]
+    );
+
+    let _ = fs::remove_dir_all(&base);
+}

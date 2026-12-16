@@ -29,6 +29,7 @@ import { useAiAssistance } from "./hooks/useAiAssistance";
 import { useCommandPaletteItems } from "./hooks/useCommandPaletteItems";
 import { useDeliveryTools } from "./hooks/useDeliveryTools";
 import { useHardwareController } from "./hooks/useHardwareController";
+import { useIngest } from "./hooks/useIngest";
 import { usePeopleClustering } from "./hooks/usePeopleClustering";
 import { usePhotoKeyboard } from "./hooks/usePhotoKeyboard";
 import { usePreferences } from "./hooks/usePreferences";
@@ -60,6 +61,7 @@ import {
   thumbnailCacheKeys,
   verticalGridTarget,
 } from "./lib/library";
+import { findLibraryItemIndexForPath, pickLatestIngestedPhoto } from "./lib/liveIngest";
 import { tauriApi } from "./lib/tauriApi";
 import { acquireThumbnail, clearThumbnailCache, preloadThumbnail, readThumbnailSource, rememberThumbnailSource } from "./lib/thumbnailCache";
 import type {
@@ -124,6 +126,11 @@ const PeopleDialog = lazy(() =>
 const IptcDialog = lazy(() =>
   import("./components/dialogs/IptcDialog").then((module) => ({
     default: module.IptcDialog,
+  })),
+);
+const IngestDialog = lazy(() =>
+  import("./components/ingest/IngestDialog").then((module) => ({
+    default: module.IngestDialog,
   })),
 );
 
@@ -223,6 +230,9 @@ export default function App() {
   const [search, setSearch] = useState("");
   const [searchResults, setSearchResults] = useState<string[] | null>(null);
   const [externalChanges, setExternalChanges] = useState(0);
+  const [liveIngest, setLiveIngest] = useState(false);
+  const [liveIngestPaused, setLiveIngestPaused] = useState(false);
+  const [liveIngestNewCount, setLiveIngestNewCount] = useState(0);
   const [status, setStatus] = useState("開啟一個照片資料夾，開始篩選。");
   const [cacheStatus, setCacheStatus] = useState<CacheStatus | null>(null);
   const [syncStatus, setSyncStatus] = useState<NativeSyncStatus | null>(null);
@@ -284,6 +294,15 @@ export default function App() {
   const preferredActivePathRef = useRef<string | null>(null);
   const followActiveRef = useRef(false);
   const autoAnalyzedRootsRef = useRef<Set<string>>(new Set());
+  const photosRef = useRef<Photo[]>(photos);
+  photosRef.current = photos;
+  const liveIngestRef = useRef(liveIngest);
+  liveIngestRef.current = liveIngest;
+  const liveIngestPausedRef = useRef(liveIngestPaused);
+  liveIngestPausedRef.current = liveIngestPaused;
+  const liveIngestLatestPathRef = useRef<string | null>(null);
+  const liveIngestRefreshingRef = useRef(false);
+  const liveIngestPendingPathsRef = useRef<string[]>([]);
 
   const notify = useCallback((message: string, undo = false) => {
     setToast({ message, undo });
@@ -731,6 +750,11 @@ export default function App() {
       if (changedLibrary) {
         setActive(0);
         setView("grid");
+        setLiveIngest(false);
+        setLiveIngestPaused(false);
+        setLiveIngestNewCount(0);
+        liveIngestLatestPathRef.current = null;
+        liveIngestPendingPathsRef.current = [];
         setUndoStack([]);
         setComparison([]);
         setSelection([]);
@@ -956,12 +980,115 @@ export default function App() {
     };
   }, [root, search, semanticMode]);
 
+  const refreshLiveIngest = useCallback(async (changedPaths: string[]) => {
+    if (!root || !liveIngestRef.current) return;
+    if (liveIngestRefreshingRef.current) {
+      liveIngestPendingPathsRef.current.push(...changedPaths);
+      return;
+    }
+    const targetRoot = root;
+    const expectedGen = libraryGenerationRef.current;
+    liveIngestRefreshingRef.current = true;
+    try {
+      let batch = [...changedPaths];
+      while (batch.length > 0 || liveIngestPendingPathsRef.current.length > 0) {
+        if (liveIngestPendingPathsRef.current.length > 0) {
+          batch = [...batch, ...liveIngestPendingPathsRef.current];
+          liveIngestPendingPathsRef.current = [];
+        }
+        const previousPaths = new Set(photosRef.current.map((photo) => photo.relativePath));
+        const data = await tauriApi.scanLibrary(targetRoot, previewProfile);
+        if (libraryGenerationRef.current !== expectedGen || !liveIngestRef.current) {
+          return;
+        }
+        const availablePaths = indexPhotos(data);
+        const reviewedCount = data.filter((photo) => photo.decision !== "unreviewed").length;
+        setLibrary({ photos: data, photoIndex: availablePaths });
+        rememberRecentLibrary(targetRoot, data.length, reviewedCount);
+        setExternalChanges(0);
+
+        const newlyAddedCount = data.filter((photo) => !previousPaths.has(photo.relativePath)).length;
+        const latest = pickLatestIngestedPhoto(data, batch, previousPaths);
+        if (latest) {
+          liveIngestLatestPathRef.current = latest.relativePath;
+          if (!liveIngestPausedRef.current) {
+            preferredActivePathRef.current = latest.relativePath;
+            followActiveRef.current = true;
+            setSelection([latest.relativePath]);
+            setLiveIngestNewCount(0);
+            if (newlyAddedCount > 0) {
+              setStatus(`即時追隨：已匯入最新照片 ${latest.name}（共 ${data.length} 張）`);
+            }
+          } else if (newlyAddedCount > 0) {
+            setLiveIngestNewCount((count) => Math.min(999, count + newlyAddedCount));
+          }
+        }
+        batch = [];
+      }
+    } catch {
+      // Keep live ingest active and fall back to external change badge if scan fails transiently.
+      setExternalChanges((count) => Math.min(999, count + Math.max(1, changedPaths.length)));
+    } finally {
+      liveIngestRefreshingRef.current = false;
+    }
+  }, [previewProfile, rememberRecentLibrary, root]);
+
+  const toggleLiveIngest = useCallback(() => {
+    if (!root) return;
+    setLiveIngest((currentEnabled) => {
+      const next = !currentEnabled;
+      setLiveIngestPaused(false);
+      setLiveIngestNewCount(0);
+      if (next) {
+        const latest = pickLatestIngestedPhoto(photosRef.current, [], new Set());
+        if (latest) {
+          liveIngestLatestPathRef.current = latest.relativePath;
+          const idx = findLibraryItemIndexForPath(libraryItems, latest.relativePath);
+          if (idx >= 0) {
+            followActiveRef.current = true;
+            setActive(idx);
+            setSelection(libraryItems[idx].photos.map((photo) => photo.relativePath));
+          } else {
+            preferredActivePathRef.current = latest.relativePath;
+          }
+        }
+        notify("已開啟棚拍即時追隨：新寫入完成的照片將自動顯示並同步第二螢幕");
+      } else {
+        notify("已停止棚拍即時追隨");
+      }
+      return next;
+    });
+  }, [libraryItems, notify, root]);
+
+  const resumeLiveIngest = useCallback(() => {
+    setLiveIngestPaused(false);
+    setLiveIngestNewCount(0);
+    const targetPath =
+      liveIngestLatestPathRef.current ??
+      pickLatestIngestedPhoto(photosRef.current, [], new Set())?.relativePath ??
+      null;
+    if (!targetPath) return;
+    const idx = findLibraryItemIndexForPath(libraryItems, targetPath);
+    if (idx >= 0) {
+      followActiveRef.current = true;
+      setActive(idx);
+      setSelection(libraryItems[idx].photos.map((photo) => photo.relativePath));
+      setSelectionAnchor(idx);
+      resetLoupe();
+    } else {
+      preferredActivePathRef.current = targetPath;
+    }
+  }, [libraryItems, resetLoupe]);
+
   useEffect(() => {
     if (!root) return;
     let disposed = false;
     let unlisten: (() => void) | undefined;
     void listen<LibraryChange>("cadris://library-changed", (event) => {
-      if (!disposed && event.payload.root === root) {
+      if (disposed || event.payload.root !== root) return;
+      if (liveIngestRef.current) {
+        void refreshLiveIngest(event.payload.paths);
+      } else {
         setExternalChanges((count) => Math.min(999, count + Math.max(1, event.payload.paths.length)));
       }
     }).then((stop) => {
@@ -972,7 +1099,7 @@ export default function App() {
       disposed = true;
       unlisten?.();
     };
-  }, [root]);
+  }, [refreshLiveIngest, root]);
 
   useEffect(() => {
     if (!root) {
@@ -1024,6 +1151,13 @@ export default function App() {
     if (nextItem) {
       setSelection(nextItem.photos.map((photo) => photo.relativePath));
       setSelectionAnchor(bounded);
+      if (
+        liveIngestRef.current &&
+        liveIngestLatestPathRef.current &&
+        !nextItem.photos.some((photo) => photo.relativePath === liveIngestLatestPathRef.current)
+      ) {
+        setLiveIngestPaused(true);
+      }
     }
     resetLoupe();
   }, [libraryItems, resetLoupe]);
@@ -1660,6 +1794,14 @@ export default function App() {
     [root, notify],
   );
 
+  const ingest = useIngest({
+    notify,
+    onOpenLibraryFolder: async (folder) => {
+      setSettings(false);
+      await scan(folder);
+    },
+  });
+
   const commandPaletteItems = useCommandPaletteItems({
     root,
     scanning,
@@ -1711,6 +1853,10 @@ export default function App() {
     openPeopleDialog: () => setPeopleDialogOpen(true),
     peopleCount: people.length,
     openIptcDialog: () => setIptcDialogOpen(true),
+    openIngest: ingest.openIngestDialog,
+    ingestRunning: ingest.running,
+    liveIngest,
+    toggleLiveIngest,
     secondaryOpen,
     toggleSecondaryDisplay: () => void toggleSecondaryDisplay(),
     semanticMode,
@@ -1865,7 +2011,7 @@ export default function App() {
   } = useHardwareController({
     enabled: hardwareEnabled,
     bindings: hardwareBindings,
-    suppressed: settings || commandPaletteOpen || aiBatchDialogOpen || copyPicksOpen || analyticsOpen || peopleDialogOpen || iptcDialogOpen,
+    suppressed: settings || commandPaletteOpen || aiBatchDialogOpen || copyPicksOpen || analyticsOpen || peopleDialogOpen || iptcDialogOpen || ingest.dialogOpen,
     onAction: handleHardwareAction,
     onAnalogPan: (dx, dy) => {
       if (view === "loupe" && loupeScale > 1) nudgeLoupePan({ x: dx, y: dy });
@@ -1907,8 +2053,9 @@ export default function App() {
     settings,
     onCloseSettings: closeSettings,
     commandPaletteOpen,
-    modalOpen: aiBatchDialogOpen || copyPicksOpen || analyticsOpen || peopleDialogOpen || iptcDialogOpen,
+    modalOpen: aiBatchDialogOpen || copyPicksOpen || analyticsOpen || peopleDialogOpen || iptcDialogOpen || ingest.dialogOpen,
     onToggleCommandPalette: () => setCommandPaletteOpen((openState) => !openState),
+    onOpenIngest: ingest.openIngestDialog,
     onToggleFilmstrip: toggleFilmstrip,
     onToggleClipping: () => setShowClipping((on) => {
       notify(on ? "已關閉過曝／死黑警示" : "已開啟過曝／死黑警示");
@@ -1964,6 +2111,8 @@ export default function App() {
             index={semanticIndexProgress}
             aiDownload={aiDownloadProgress}
             semanticDownload={semanticDownloadProgress}
+            ingest={ingest.progress}
+            onOpenIngest={ingest.openIngestDialog}
           />
         }
         externalChanges={externalChanges}
@@ -2013,6 +2162,9 @@ export default function App() {
               semanticMode={semanticMode}
               semanticReady={Boolean(semanticModelStatus?.allInstalled)}
               searchingSemantic={searchingSemantic}
+              liveIngest={liveIngest}
+              liveIngestPaused={liveIngestPaused}
+              liveIngestNewCount={liveIngestNewCount}
               sortBy={sortBy}
               onFilterChange={setFilter}
               onToggleAdvancedFilters={() => setShowAdvancedFilters((shown) => !shown)}
@@ -2021,8 +2173,26 @@ export default function App() {
               onVisualSimilarityThresholdChange={setVisualSimilarityThreshold}
               onSearchChange={setSearch}
               onToggleSemanticMode={toggleSemanticMode}
+              onToggleLiveIngest={toggleLiveIngest}
+              onResumeLiveIngest={resumeLiveIngest}
               onSortChange={setSortBy}
             />
+          )}
+
+          {liveIngest && !filterBarOpen && (
+            <section className="similar-filter-banner" role="status" aria-live="polite">
+              <span>
+                <strong>棚拍即時追隨中</strong> · {liveIngestPaused ? "已暫停自動跳轉（手動檢視舊照）" : "新拍入照片將自動跳至最新並同步第二螢幕"}
+              </span>
+              <div>
+                {liveIngestPaused && (
+                  <button type="button" onClick={resumeLiveIngest}>
+                    {liveIngestNewCount > 0 ? `新進 ${liveIngestNewCount} 張 · 回到最新` : "回到最新"}
+                  </button>
+                )}
+                <button type="button" onClick={toggleLiveIngest}>停止追隨</button>
+              </div>
+            </section>
           )}
 
           {activePerson && (
@@ -2204,6 +2374,7 @@ export default function App() {
           shortcuts={shortcuts}
           recentLibraries={recentLibraries}
           onChooseFolder={() => void choose()}
+          onOpenIngest={ingest.openIngestDialog}
           onOpenRecent={(path) => void scan(path)}
           onRemoveRecent={removeRecentLibrary}
         />
@@ -2419,6 +2590,49 @@ export default function App() {
             lastResult={copyPicksResult}
             onStartCopy={(params) => void startCopyPicks(params)}
             onClose={() => setCopyPicksOpen(false)}
+          />
+        </Suspense>
+      )}
+
+      {ingest.dialogOpen && (
+        <Suspense fallback={null}>
+          <IngestDialog
+            open={ingest.dialogOpen}
+            volumes={ingest.volumes}
+            loadingVolumes={ingest.loadingVolumes}
+            sources={ingest.sources}
+            selectedSourceIds={ingest.selectedSourceIds}
+            cameraOffsets={ingest.cameraOffsets}
+            config={ingest.config}
+            presets={ingest.presets}
+            scanningSources={ingest.scanningSources}
+            scanResult={ingest.scanResult}
+            planning={ingest.planning}
+            planSummary={ingest.planSummary}
+            planError={ingest.planError}
+            running={ingest.running}
+            progress={ingest.progress}
+            lastResult={ingest.lastResult}
+            ejectedIds={ingest.ejectedIds}
+            onRefreshVolumes={() => void ingest.refreshVolumes()}
+            onToggleSource={ingest.toggleSourceSelection}
+            onAddManualFolder={() => void ingest.addManualFolderSource()}
+            onRemoveManualSource={ingest.removeManualSource}
+            onSetSourceOffset={ingest.setSourceOffset}
+            onSetCameraOffset={ingest.setCameraOffset}
+            onCompareReferenceShots={ingest.compareReferenceShots}
+            onChangeConfig={ingest.setConfig}
+            onChooseDestination={(role) => void ingest.chooseDestination(role)}
+            onSavePreset={ingest.saveCurrentAsPreset}
+            onApplyPreset={ingest.applyPreset}
+            onDeletePreset={ingest.deletePreset}
+            onStartIngest={() => void ingest.startIngest()}
+            onRetryFailed={() => void ingest.retryFailed()}
+            onCancelIngest={() => void ingest.cancelIngest()}
+            onEjectCard={(sid) => void ingest.ejectCard(sid)}
+            onExportReport={(fmt) => void ingest.exportReport(fmt)}
+            onOpenPrimaryLibrary={() => void ingest.openPrimaryAndStartCulling()}
+            onClose={ingest.closeIngestDialog}
           />
         </Suspense>
       )}

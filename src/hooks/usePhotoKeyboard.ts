@@ -14,6 +14,7 @@ type UsePhotoKeyboardOptions = {
   commandPaletteOpen: boolean;
   modalOpen: boolean;
   onToggleCommandPalette: () => void;
+  onOpenIngest?: () => void;
   onToggleFilmstrip: () => void;
   onToggleClipping: () => void;
   onToggleFocusPeaking: () => void;
@@ -57,6 +58,13 @@ export function usePhotoKeyboard(initialOptions: UsePhotoKeyboardOptions) {
         event.preventDefault();
         if (!options.modalOpen) options.onToggleCommandPalette();
         return;
+      }
+      if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "i") {
+        if (!options.modalOpen && !options.commandPaletteOpen && options.onOpenIngest) {
+          event.preventDefault();
+          options.onOpenIngest();
+          return;
+        }
       }
       if (options.commandPaletteOpen || options.modalOpen) return;
       const target = event.target;

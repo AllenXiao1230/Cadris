@@ -10,6 +10,7 @@ type EmptyLibraryStateProps = {
   shortcuts?: ShortcutMap;
   recentLibraries?: RecentLibrary[];
   onChooseFolder: () => void;
+  onOpenIngest?: () => void;
   onOpenRecent?: (path: string) => void;
   onRemoveRecent?: (path: string) => void;
 };
@@ -20,6 +21,7 @@ export function EmptyLibraryState({
   shortcuts = defaultShortcuts,
   recentLibraries = [],
   onChooseFolder,
+  onOpenIngest,
   onOpenRecent,
   onRemoveRecent,
 }: EmptyLibraryStateProps) {
@@ -41,18 +43,32 @@ export function EmptyLibraryState({
           ? "請選擇另一個含有 JPEG、PNG、HEIC、TIFF、WebP 或 RAW 照片的資料夾。"
           : "直接開啟資料夾選片，原始照片會留在原處。"}
       </p>
-      <button
-        type="button"
-        data-glass-host=""
-        className="primary open-library-button"
-        onClick={onChooseFolder}
-        disabled={scanning}
-        aria-label={root ? "選擇另一個照片資料夾" : "開啟照片資料夾"}
-      >
-        <GlassLayer material="tinted" pull />
-        <Icon name="folder" />
-        <span>{root ? "選擇另一個資料夾" : "開啟照片資料夾"}</span>
-      </button>
+      <div className="empty-actions">
+        <button
+          type="button"
+          data-glass-host=""
+          className="primary open-library-button"
+          onClick={onChooseFolder}
+          disabled={scanning}
+          aria-label={root ? "選擇另一個照片資料夾" : "開啟照片資料夾"}
+        >
+          <GlassLayer material="tinted" pull />
+          <Icon name="folder" />
+          <span>{root ? "選擇另一個資料夾" : "開啟照片資料夾"}</span>
+        </button>
+        {onOpenIngest && (
+          <button
+            type="button"
+            className="open-ingest-button"
+            onClick={onOpenIngest}
+            disabled={scanning}
+            aria-label="從記憶卡多卡讀取備份並依拍攝時間重命名"
+          >
+            <Icon name="layers" />
+            <span>從記憶卡讀取備份</span>
+          </button>
+        )}
+      </div>
       {root ? (
         <p className="empty-help">照片載入後即可使用 {keepKey}、{rejectKey}、{clearKey} 和 0–5 快速篩選。</p>
       ) : (

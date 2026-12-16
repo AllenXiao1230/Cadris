@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { bytes } from "../../lib/format";
+import { formatSpeed } from "../../lib/ingestPresets";
+import type { IngestProgressEvent } from "../../types/ingest";
 import type { AiAnalysisProgress, AiDownloadProgress, ScanProgress, SemanticIndexProgress, ThumbnailWarmupProgress } from "../../types/photo";
 
 type ActivityProps = {
@@ -10,6 +12,8 @@ type ActivityProps = {
   index: SemanticIndexProgress | null;
   aiDownload: AiDownloadProgress | null;
   semanticDownload: AiDownloadProgress | null;
+  ingest?: IngestProgressEvent | null;
+  onOpenIngest?: () => void;
 };
 
 type Job = {
@@ -19,10 +23,22 @@ type Job = {
   processed: number;
   total: number;
   download?: boolean;
+  onClick?: () => void;
 };
 
-function activeJobs({ root, scan, thumbnails, analysis, index, aiDownload, semanticDownload }: ActivityProps) {
+function activeJobs({ root, scan, thumbnails, analysis, index, aiDownload, semanticDownload, ingest, onOpenIngest }: ActivityProps) {
   const jobs: Job[] = [];
+  if (ingest && !ingest.done) {
+    jobs.push({
+      title: "多卡讀取備份",
+      label: "多卡讀取備份進度",
+      detail: `${ingest.processedFiles}/${ingest.totalFiles} 檔 · ${formatSpeed(ingest.speedBps)}`,
+      processed: ingest.copiedBytes,
+      total: ingest.totalBytes,
+      download: true,
+      onClick: onOpenIngest,
+    });
+  }
   if (scan) jobs.push({ ...scan, title: "掃描圖庫", label: scan.phase, detail: scan.phase });
   if (analysis && !analysis.done && analysis.root === root) {
     const engine = ({ "onnx-directml": "DirectML", "onnx-coreml": "CoreML", "onnx-cpu": "CPU" } as Record<string, string>)[analysis.engine] ?? "本機視覺引擎";
@@ -112,6 +128,18 @@ function ActivityMenu({ jobs }: { jobs: Job[] }) {
               <span>{describe(job).text}</span>
               <Meter job={job} />
               <small>{job.detail}</small>
+              {job.onClick && (
+                <button
+                  type="button"
+                  className="ingest-mini-btn"
+                  onClick={() => {
+                    setOpen(false);
+                    job.onClick?.();
+                  }}
+                >
+                  開啟備份視窗
+                </button>
+              )}
             </div>
           ))}
         </section>

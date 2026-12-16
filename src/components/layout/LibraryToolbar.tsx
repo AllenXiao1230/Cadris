@@ -23,6 +23,9 @@ type LibraryToolbarProps = {
   semanticMode?: boolean;
   semanticReady?: boolean;
   searchingSemantic?: boolean;
+  liveIngest?: boolean;
+  liveIngestPaused?: boolean;
+  liveIngestNewCount?: number;
   sortBy: SortOption;
   onFilterChange: (filter: "all" | Decision) => void;
   onToggleAdvancedFilters: () => void;
@@ -31,6 +34,8 @@ type LibraryToolbarProps = {
   onVisualSimilarityThresholdChange: (threshold: number) => void;
   onSearchChange: (search: string) => void;
   onToggleSemanticMode?: () => void;
+  onToggleLiveIngest?: () => void;
+  onResumeLiveIngest?: () => void;
   onSortChange: (sortBy: SortOption) => void;
 };
 
@@ -50,6 +55,9 @@ export function LibraryToolbar({
   semanticMode = false,
   semanticReady = false,
   searchingSemantic = false,
+  liveIngest = false,
+  liveIngestPaused = false,
+  liveIngestNewCount = 0,
   sortBy,
   onFilterChange,
   onToggleAdvancedFilters,
@@ -58,6 +66,8 @@ export function LibraryToolbar({
   onVisualSimilarityThresholdChange,
   onSearchChange,
   onToggleSemanticMode,
+  onToggleLiveIngest,
+  onResumeLiveIngest,
   onSortChange,
 }: LibraryToolbarProps) {
   const filterAnchorRef = useRef<HTMLDivElement>(null);
@@ -184,6 +194,28 @@ export function LibraryToolbar({
         )}
       </div>
       <div className="library-tools-end">
+        {onToggleLiveIngest && (
+          <button
+            type="button"
+            className={liveIngest ? "live-ingest-toggle active" : "live-ingest-toggle"}
+            aria-pressed={liveIngest}
+            onClick={onToggleLiveIngest}
+            title="棚拍即時追隨（Live Ingest）：偵測到新照片寫入完成時自動背景匯入、跳至最新畫面並同步第二螢幕"
+          >
+            <span className="live-ingest-dot" aria-hidden="true" />
+            <span>{liveIngest ? "即時追隨中" : "即時追隨"}</span>
+          </button>
+        )}
+        {liveIngest && liveIngestPaused && onResumeLiveIngest && (
+          <button
+            type="button"
+            className="live-ingest-paused-pill"
+            onClick={onResumeLiveIngest}
+            title="恢復自動追隨並跳至最新拍入的照片"
+          >
+            {liveIngestNewCount > 0 ? `新進 ${liveIngestNewCount} 張 · 回到最新` : "暫停追隨 · 回到最新"}
+          </button>
+        )}
         {onToggleSemanticMode && (
           <button
             type="button"

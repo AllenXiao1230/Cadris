@@ -13,6 +13,7 @@ use crate::{
             update_person_cluster as update_person_impl, FaceIdState,
         },
         protocol::{evict_preview_outside_root, register_preview_source, PreviewState},
+        raw_engine::compute_raw_sensor_histogram,
         scan::scan_library_worker,
         semantic::{
             cluster_library_visual_similarity, find_similar_library_photos,
@@ -28,8 +29,9 @@ use crate::{
     },
     models::{
         AiModelStatus, AssistanceResult, FaceClusterResult, FaceIdModelStatus,
-        PersonClusterSummary, Photo, PreviewSource, SemanticIndexResult, SemanticModelStatus,
-        SemanticSearchMatch, SemanticTagSuggestion, ThumbnailVariant, VisualSimilarityCluster,
+        PersonClusterSummary, Photo, PreviewSource, RawHistogramData, SemanticIndexResult,
+        SemanticModelStatus, SemanticSearchMatch, SemanticTagSuggestion, ThumbnailVariant,
+        VisualSimilarityCluster,
     },
 };
 use std::path::{Path, PathBuf};
@@ -482,4 +484,12 @@ pub async fn suggest_semantic_tags(
         )
     })
     .await
+}
+
+#[tauri::command]
+pub async fn compute_raw_histogram(
+    root: String,
+    relative_path: String,
+) -> Result<RawHistogramData, String> {
+    run_blocking(move || compute_raw_sensor_histogram(Path::new(&root), &relative_path)).await
 }

@@ -8,6 +8,7 @@ use core::{
     ai::AiState,
     db::DbState,
     faces::FaceIdState,
+    ingest::IngestState,
     midi::MidiState,
     protocol::{preview_source_for_token, read_preview_response, PreviewState, PROTOCOL_POOL},
     secondary::{close_secondary_window, SecondaryDisplayManager},
@@ -67,6 +68,7 @@ pub fn run() {
         .manage(PreviewState::default())
         .manage(SecondaryDisplayManager::default())
         .manage(MidiState::default())
+        .manage(IngestState::default())
         .on_window_event(|window, event| {
             if window.label() == "main" && matches!(event, WindowEvent::Destroyed) {
                 let _ = close_secondary_window(window.app_handle());
@@ -115,6 +117,7 @@ pub fn run() {
             commands::library::update_person_cluster,
             commands::library::merge_person_clusters,
             commands::library::suggest_semantic_tags,
+            commands::library::compute_raw_histogram,
             commands::decisions::save_decisions_batch,
             commands::decisions::save_ratings_batch,
             commands::decisions::save_color_labels_batch,
@@ -155,7 +158,16 @@ pub fn run() {
             commands::tools::list_midi_ports,
             commands::tools::connect_midi_port,
             commands::tools::disconnect_midi_port,
-            commands::tools::connected_midi_port
+            commands::tools::connected_midi_port,
+            commands::ingest::list_ingest_volumes,
+            commands::ingest::scan_ingest_sources,
+            commands::ingest::preview_ingest_plan,
+            commands::ingest::compare_clock_sync_shots,
+            commands::ingest::start_ingest_job,
+            commands::ingest::retry_failed_ingest,
+            commands::ingest::cancel_ingest_job,
+            commands::ingest::eject_ingest_volume,
+            commands::ingest::export_ingest_report
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

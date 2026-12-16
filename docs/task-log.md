@@ -6,6 +6,13 @@
 
 ## 2026-12-16
 
+### 任務 35　Phase 3A GPU 診斷、次世代格式／真 RAW 引擎與棚拍 Live Ingest（`v0.13.0`）
+
+- **C1：WebGL2 GPU Loupe 即時診斷管線**：新增 `src/lib/gpuLoupe.ts` 與 `src/components/review/GpuLoupeCanvas.tsx`，以單一 WebGL2 Fragment Shader 直接上傳 `HTMLImageElement` 紋理（零 CPU `getImageData` 複製），即時合成線性空間暫時 `±2 EV` 曝光模擬、亮部保護暗部提亮（`+1`–`+3`）、`R / G / B / 灰階` 單通道檢視、溢位警示（`J`）與全解析度 3×3 Sobel 對焦峰值（`P`），不支援 WebGL2 時自動退回 2D Canvas Worker 與 CSS 退路；於 `LoupeView.tsx` 整合「曝光／通道檢視」收合卡片與預設開啟的「切圖時自動歸零」（嚴守非破壞，絕不寫入原檔或 XMP）。
+- **C2：次世代格式（`.jxl`／`.avif`）與純 Rust `rawler` 真 RAW 引擎**：於 `paths.rs` 與 `thumbnails/mod.rs` 擴充 `.jxl` 與 `.avif`（AVIF 原圖透過 `image/avif` 直接串流至 WebView，macOS/Windows 縮圖走原生 ImageIO/WIC）；新增純 Rust `src-tauri/src/core/raw_engine.rs` 整合 `jxl-oxide = "0.12.6"`（純 Rust `moxcms`＋`rayon`，納入 `image_budget` 與解析度上限防 DoS）與 `rawler = "0.8.0"` 雙用途（1. Windows 無 Raw Image Extension／Linux 完整 RAW 顯影退路；2. `compute_raw_histogram` 指令按需讀取預解馬賽克感測器資料，扣除 `blacklevel`、正規化 `whitelevel` 計算真 RAW R/G/B 感測器直方圖與各通道溢位比例，含 64 筆記憶體 LRU 快取），並於 `LoupeHistogram.tsx` 新增 `預覽 JPG`／`真 RAW` 一鍵切換。
+- **C3：多卡雙備份 Ingest 防護強化與棚拍 Live Ingest 即時追隨**：整合並強化 `src-tauri/src/core/ingest/` 與 `IngestDialog.tsx`（多卡唯讀、主／副雙目的地同步串流、BLAKE3 回讀校驗、多機時差校準、RAW+JPG 同號配對、雙卡槽去重、MHL／Markdown 報表；補強主／副目錄巢狀重疊防護、未模擬 IPC 陣列防禦與指令選單排序）；升級 `watcher.rs` 加入雙次大小＋檔案鎖寫入穩定性檢查（避免棚拍連線寫入大 RAW 時顯示半截破圖）；新增 `src/lib/liveIngest.ts` 與工具列／命令面板「棚拍即時追隨（Live Ingest）」開關，新照片寫入完成即無閃爍背景增量掃描、跳至最新畫面並同步第二螢幕，手動檢視舊照時自動暫停追隨並顯示「回到最新」按鈕。
+- **安全 Diff 審查與驗證**：執行 `security-audit` Diff 審查並修補 3 項發現（`ingest/volumes.rs` Linux `eject_volume` 掛載路徑深度驗證、`ingest/engine.rs` Markdown 交接報告控制字元與表格跳脫、`raw_engine.rs` `rawler` 色矩陣長度守門防 release abort）；`pnpm audit:dependencies` 0 漏洞、`pnpm test:contrast` 64/64、`pnpm build` 0 錯誤、Vitest `53/53`、Playwright E2E `55/55`、`cargo fmt --check`、`cargo clippy --all-targets -- -D warnings` 0 警告與 `cargo test` `60/60` 全數通過。
+
 ### 任務 34　Phase 2 專業選片殺手功能組（`v0.12.0`）
 
 - **B1：VIP 人物識別聚類與同臉並排**：新增獨立選配離線人物辨識模型包（`immich-app/buffalo_s` `w600k_mbf.onnx` ~13 MB，鎖定不可變 Commit SHA 與 BLAKE3 校驗）；於 `ai.rs` 保留 SCRFD-10G 完整 5 點關鍵點、新增 `core/faces.rs` 實作精準 2D Umeyama 相似變換 112×112 對齊（Standard 自動退回臉框裁切）、SQLite Schema v14（`person_clusters` + `face_embeddings` `f16` 向量）增量聚類、VIP 主角權重（背景路人閉眼／失焦不影響 VIP 評分、`E` 鍵優先跳 VIP、`AiBatchApplyDialog` 加權 VIP）；新增延遲載入 `PeopleDialog.tsx`（改名、設 VIP、合併與人物篩選）、`LoupeView` 人物名稱與 VIP 星標，以及 `CompareView`「同臉並排」自動臉部鎖定對比。

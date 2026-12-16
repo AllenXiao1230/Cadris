@@ -42,7 +42,7 @@ Cadris 是以鍵盤為中心的本機照片篩選工具，使用同一套 React�
 
 ### 單張、比較與連拍
 
-- 單張檢視完整保留無遮擋畫面，初次開啟呈現完整構圖；底部評等欄旁整合「1:1」原始像素檢查與縮放控制，「輔助」彈出選單整合曝光溢位（`J`）、對焦峰值（`P`）、相機主動 AF 對焦點疊層（`A`，純 Rust 解析 Sony／Canon／Nikon／Fujifilm MakerNotes 與標準 EXIF SubjectArea 並自動校正 EXIF 旋轉）與底部底片帶（`F`），並支援滑桿／滾輪縮放、拖曳或方向鍵平移、EXIF／對焦模式／快門數／軟片模擬資訊。缺少的拍攝時間、相機、鏡頭或曝光資料會顯示為 `—`。
+- 單張檢視完整保留無遮擋畫面，初次開啟呈現完整構圖；底部評等欄旁整合「1:1」原始像素檢查與縮放控制，「輔助」彈出選單整合 **WebGL2 GPU 著色器即時診斷**（零 CPU `getImageData` 複製，全解析度計算曝光溢位 `J` 與 Sobel 對焦峰值 `P`，不支援 WebGL2 時自動退回 2D Canvas Worker）、側欄「曝光／通道檢視」提供非破壞暫時 `±2 EV` 曝光模擬、暗部提亮 (`+1`–`+3`) 與 `R / G / B / 灰階` 單通道檢視（可選切圖自動歸零，絕不寫入原檔或 XMP），以及相機主動 AF 對焦點疊層（`A`，純 Rust 解析 Sony／Canon／Nikon／Fujifilm MakerNotes 與標準 EXIF SubjectArea 並自動校正 EXIF 旋轉）、底部底片帶（`F`）與 **按需「真 RAW 感測器直方圖」切換**（`預覽 JPG`／`真 RAW`，直接以 `rawler` 讀取原始感測器位元深度與 R/G/B 通道溢位比例）。缺少的拍攝時間、相機、鏡頭或曝光資料會顯示為 `—`。
 - 最多 8 張同步比較，支援「同臉並排」一鍵鎖定比較照片中同一位人物（優先 VIP）的臉部裁切並列對比，並可同步縮放、拖曳或方向鍵平移，以及切換中央或四角檢查區域。
 - 同一資料夾內，同主檔名的 RAW 與 JPEG／HEIC 等已算圖格式會合併為配對項目；配對操作會一起更新其旗標與星等。
 - 依拍攝時間將同一資料夾內至少 3 張相鄰照片歸為連拍組（預設間隔 1.5 秒，可於設定調整為 0.5–5 秒），並可透過圖庫堆疊切換「不折疊／時間連拍／視覺場景」以即時相似度滑桿（75%–95%）收合相似畫面（未建語意索引時自動退回本機 pHash），亦可從命令面板執行「找相似照片」以圖找圖、加入比較並手動指定最佳照片。
@@ -53,7 +53,7 @@ Cadris 是以鍵盤為中心的本機照片篩選工具，使用同一套 React�
 
 - 支援最多 50 步的旗標與星等復原堆疊（`⌘Z`／`Ctrl+Z`）；單張檢視另提供已保存的決策歷程與單筆還原入口。
 - 設定頁可保存／暫停／繼續工作階段、建立決定快照，以及將快照中較舊的旗標與星等安全合併回仍存在的照片。
-- 監看外部新增、刪除、重新命名或改寫照片，顯示重新整理提示；由使用者決定何時重掃。外部重命名若出現多個相同檔案指紋的候選，會在「設定 → 路徑變更」交由使用者手動決定套用、保留舊記錄或捨棄。
+- 監看外部新增、刪除、重新命名或改寫照片（內建寫入穩定性檢查，防止連線拍攝大檔寫到一半顯示破圖），預設顯示重新整理提示由使用者決定何時重掃；另於圖庫工具列與命令面板提供 **「棚拍即時追隨（Live Ingest）」** 開關，開啟後新照片寫入完成即無閃爍背景增量更新、自動跳至最新畫面並即時同步至第二螢幕（手動切換檢視舊照時自動暫停追隨並顯示「回到最新」按鈕）。此外內建 **多卡讀取雙備份匯入（`⌘I`／`Ctrl+I`）**，記憶卡全程唯讀、單次讀卡同步寫入主／副目的地並回讀 BLAKE3 驗證、支援多機時差校準、RAW+JPG 同號配對、雙卡槽去重與 MHL／Markdown 交接報告匯出。外部重命名若出現多個相同檔案指紋的候選，會在「設定 → 路徑變更」交由使用者手動決定套用、保留舊記錄或捨棄。
 - 速度優先、平衡、品質優先三種預覽模式；可調整預載數量、快取容量上限（預設 2 GB）與清除縮圖快取，並顯示快取佔用與磁碟可用空間。
 - 本機 AI 影像評估（ONNX Runtime，macOS 支援 CoreML、Windows 支援 DirectML）：內建多尺度局部銳利度（保護淺景深散景）、曝光與相似畫面分組，支援 Producer-Consumer 動態批次推論（Batch 8）與「AI 品質＋SigLIP 2 語意單次解碼合併管線」，並可在「設定 → 本機 AI 模型與品質分析」一鍵下載核心離線模型（NIMA 美學品質 ~12.9 MB + UltraFace 人像對焦 ~1.3 MB + OCEC 閉眼偵測 ~1.7 MB，合計 ~15.8 MB）或切換為「專業高階 Pro」模型包（CLIP-IQA+ 畫質 ~153 MB + SCRFD-10G 人臉與五點眼部定位 ~16.9 MB + OCEC-L 閉眼偵測 ~6.4 MB，合計 ~176 MB，標準與 Pro 可各自下載、刪除與自由切換，Pro 於單張檢視按 `E` 會直接放大到最清晰的眼睛），另可於設定選配「開啟圖庫時自動於背景執行 AI 分析與語意索引」（預設關閉）。提供疑似模糊／閉眼標記、人臉 1:1 巡檢（`E` 鍵）與「依 AI 建議套用」預覽彈窗（支援「每組相似場景保留最佳 1 張」與「目標保留張數 Magic Number」，並可單步 `⌘Z` 復原）。
 - 本機人物識別聚類與 VIP 主角權重（選配獨立下載 **ArcFace MobileFaceNet `w600k_mbf.onnx`**，約 13 MB，BLAKE3 校驗）：Standard 透過臉框裁切即可運作，Pro 自動升級為 SCRFD-10G 5 點 Umeyama 仿射對齊；人臉 `f16` 向量獨立保存於每圖庫 SQLite（Schema v14），可透過「人物與 VIP 主角」視窗改名、合併重複人物、點選篩選，標記 **VIP ★** 後 AI 閉眼／模糊評估自動聚焦主角並忽略背景路人、`E` 鍵優先跳臉、`Compare` 支援同臉並排，且批次套用優先保留清晰 VIP 畫面。
@@ -68,16 +68,16 @@ Cadris 是以鍵盤為中心的本機照片篩選工具，使用同一套 React�
 
 | 格式／能力 | macOS | Windows |
 |---|---|---|
-| JPEG、PNG、TIFF、WebP 預覽 | Rust 影像解碼與本機快取 | 相同 Rust 解碼流程 |
-| HEIC／HEIF 預覽 | 原生 macOS `ImageIO` FFI 硬體解碼（`/usr/bin/sips` 為退路） | 原生 Windows WIC（`IWICImagingFactory`，需系統已安裝 HEIF Image Extensions） |
-| RAW 預覽 | 純 Rust 內嵌預覽（CR3 / RAF / DNG / NEF / ARW / CR2 / ORF / RW2）＋ 原生 `ImageIO` 完整解碼 | 純 Rust 內嵌預覽加速 `grid`／`detail` ＋ 原生 Windows WIC 完整解碼（需系統 Raw Image Extension） |
+| JPEG、PNG、TIFF、WebP、JPEG XL (`.jxl`) 預覽 | Rust 影像解碼（含純 Rust `jxl-oxide`＋ICC）與本機快取 | 相同 Rust 解碼流程 |
+| HEIC／HEIF、AVIF 預覽 | 原生 macOS `ImageIO` FFI 硬體解碼（`/usr/bin/sips` 為退路；AVIF 原圖直讀） | 原生 Windows WIC（需系統對應延伸模組；AVIF 原圖由 WebView2 原生直讀） |
+| RAW 預覽與真 RAW 直方圖 | 純 Rust 內嵌預覽 ＋ 原生 `ImageIO` ＋ 純 Rust `rawler` 解碼退路與按需感測器直方圖 | 純 Rust 內嵌預覽 ＋ 原生 Windows WIC ＋ 純 Rust `rawler` 完整解碼退路（無須 Raw Image Extension 亦可檢視）與按需感測器直方圖 |
 | 旗標、星等、色標與 AI 快取 | 圖庫內的 SQLite（Schema v14，含 AI 評分、`f16` SigLIP 2 語意向量、人臉聚類與 VIP、AF／MakerNotes 與 IPTC 關鍵字） | 相同 SQLite 資料格式 |
 | 原生檔案標籤／中繼資料互通 | 非同步佇列單次合併寫入 Finder 旗標與色彩標籤（`xattr` 不動原檔像素） | 不寫入原檔 EXIF／`IPropertyStore`（嚴守非破壞原則），改採標準同目錄 `.xmp` Sidecar 互通 |
 
 掃描接受的副檔名（不分大小寫）：
 
 ```text
-jpg jpeg png heic heif tif tiff webp
+jpg jpeg png heic heif avif jxl tif tiff webp
 dng raf cr3 cr2 nef arw orf rw2
 ```
 

@@ -1,58 +1,49 @@
-# Session Handoff — Cadris
+# Cadris Handoff
 
-**Written at:** 2026-12-16 14:32 +08:00  
-**Notice:** Every claim in this document was true at the timestamp above, but repository, branch, PR, issue, or working-tree state may have moved on. Verify current state (`git status`, `git log`, branch, open PRs/issues) before acting on anything below.
+> Written at: 2026-12-16 16:36 (UTC+8)
+> Note to next agent: Every claim below was verified at the timestamp above, but repository state (branches, CI runs, tags, releases, issues) may have moved on. Verify `git status`, `git log -n 5`, and GitHub Actions before acting.
 
----
+## Current State
 
-## 1. Summary of This Session
+- **Branch / Release**: `master` — **Phase 3A (`v0.13.0`)** implemented, security-reviewed, verified locally, version-bumped to `0.13.0` (`package.json`, `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`), and pushed to trigger unified CI & Release (`.github/workflows/ci.yml`).
+- **SQLite Schema**: Remains at **Schema v14** (100% forward-compatible with `v0.12.0` libraries; zero migration risk).
+- **What Shipped in `v0.13.0` (Phase 3A: C1 + C2 + C3)**:
+  - **C1 — WebGL2 GPU Loupe Diagnostics**: Added `src/lib/gpuLoupe.ts`, `src/components/review/GpuLoupeCanvas.tsx`, and `src/lib/gpuLoupe.test.ts`; integrated into `src/components/review/LoupeView.tsx` with single-pass GPU clipping (`J`), full-resolution Sobel focus peaking (`P`), linear-space temporary `±2 EV` exposure simulation, highlight-preserving Shadow Boost (`+1`–`+3`), `R / G / B / Luma` channel inspection, auto-reset on photo switch, and graceful 2D Canvas Worker / CSS fallback when WebGL2 is unavailable.
+  - **C2 — Next-Gen Formats (`.jxl` / `.avif`) & Pure-Rust `rawler` Engine**: Extended `src-tauri/src/core/paths.rs` (`IMAGE_EXTENSIONS`) and `src-tauri/src/core/thumbnails/mod.rs` (`image/avif` direct original serving). Added `src-tauri/src/core/raw_engine.rs` integrating pure-Rust `jxl-oxide = "0.12.6"` (`rayon` + `moxcms`) and `rawler = "0.8.0"` for both cross-platform RAW decode fallback (Windows without Raw Image Extension / Linux / missing embedded JPEG) and on-demand True RAW Sensor Histogram (`compute_raw_histogram` Tauri command with 64-entry memory LRU cache). Upgraded `src/components/review/LoupeHistogram.tsx` with `預覽 JPG` / `真 RAW` toggle, bit-depth badge, and per-channel R/G/B raw highlight clip percentages.
+  - **C3 — Multi-Card Dual-Destination Ingest & Studio Live Ingest**: Included and hardened the multi-card read-only Ingest workbench (`src-tauri/src/core/ingest/`, `src-tauri/src/commands/ingest.rs`, `src/hooks/useIngest.ts`, `src/components/ingest/IngestDialog.tsx`, `src/lib/ingestPresets.ts`, `src/types/ingest.ts`) with nested primary/secondary overlap rejection and non-Tauri mock safety; upgraded `src-tauri/src/core/watcher.rs` with two-sample size + file-lock write-stability probing; added `src/lib/liveIngest.ts` + Studio Live Ingest (`即時追隨`) toggle in `LibraryToolbar.tsx`, `useCommandPaletteItems.ts`, and `src/App.tsx` (flicker-free background incremental scan, auto-follow latest + secondary monitor sync, auto-pause on manual older-photo navigation with one-click resume).
+  - **Security Diff Review Fixes**: Hardened Linux `eject_volume` mount depth validation (`src-tauri/src/core/ingest/volumes.rs`), sanitized Markdown handover report cells against table breakout/control chars (`src-tauri/src/core/ingest/engine.rs`), and added color-matrix length pre-checks in `raw_engine.rs` (`can_safely_develop`) to prevent `rawler` `unimplemented!()` release aborts.
+- **Verification Status (Local before push)**:
+  - `pnpm audit:dependencies`: 0 vulnerabilities
+  - `pnpm test:contrast`: 64/64 passed
+  - `pnpm build`: 0 errors
+  - `pnpm test` (Vitest): 14 files, 53/53 passed
+  - Playwright E2E: 55/55 passed
+  - `cargo fmt --check`: 0 diffs
+  - `cargo clippy --all-targets -- -D warnings`: 0 warnings
+  - `cargo test`: 60/60 passed (1 ignored memory probe)
 
-- **Requests:**
-  1. Benchmark Cadris `v0.10.0` against leading photo culling apps and analyze high-leverage features and tech stack upgrades.
-  2. Run `/grill-me`, implement, security-review, and publish `v0.11.0` (Phase 1: AI Culling Brain & Speed Core).
-  3. Consolidate GitHub Actions into a single `.github/workflows/ci.yml` (`CI & Release`) so every push triggers strictly 1 workflow run and auto-publishes releases when the version bumps.
-  4. Audit and sync all project documentation.
-  5. Run `/grill-me` and implement all four Phase 2 (`v0.12.0`) modules (`B1 → B2 → B3 → B4`), run security diff review, verify all test suites, sync docs, and release `v0.12.0`.
-- **Completed (`v0.12.0`, Task 34):**
-  - **B1 — VIP Person Clustering & Face-Aligned Compare:** Added standalone optional Face ID pack (`immich-app/buffalo_s` `w600k_mbf.onnx`, ~13 MB, pinned commit SHA & BLAKE3 verified). Preserved all 5 SCRFD-10G landmarks in `ai.rs`, added `core/faces.rs` (exact 2D Umeyama 112×112 similarity alignment with bbox-crop fallback for Standard, SQLite Schema v14 `person_clusters` + `face_embeddings` `f16` store, incremental clustering, VIP-aware blink/blur/quality weighting & VIP-first `E` jump), `PeopleDialog.tsx`, VIP badges on `LoupeView`, and side-by-side face alignment mode in `CompareView`.
-  - **B2 — Pure-Rust AF Focus Point Overlay & MakerNotes:** Added `core/makernotes.rs` (zero external deps) parsing Fujifilm, Sony, Canon, Nikon MakerNotes + standard EXIF `SubjectArea` with EXIF Orientation `1–8` rotation correction, persisted in Schema v14. Added `A` shortcut + vector AF overlay synced to Loupe zoom/1:1 and focus mode / shutter count / film simulation in the EXIF rail.
-  - **B3 — IPTC Keywords, Code Replacement & Offline Auto-Tags:** Extended `decisions` (`keywords_json`, `iptc_json`) and `export.rs` `quick-xml` XMP merging/importing (`dc:subject`, `lr:hierarchicalSubject`, `dc:creator`, `dc:rights`, `photoshop:City`/`Country`, optional named-people inclusion), added `codeReplacement.ts` (`\code\` expansion in Loupe notes/keywords & `IptcDialog.tsx`), and added SigLIP 2 zero-shot offline auto-tagging (`suggest_semantic_tags`).
-  - **B4 — Cross-Platform Hardware Controllers (Gamepad + Native MIDI):** Added Web Gamepad API support in `useHardwareController.ts` (8BitDo Micro / Joy-Con / Xbox / DualSense presets, repeat, analog stick 1:1 panning) and native Rust `midir` (`core/midi.rs`, gated to macOS CoreMIDI / Windows WinMM so Linux CI adds zero ALSA deps) with interactive recording in `SettingsPage`.
-  - **Security Diff Review & Verification:** Hardened `parseCodeReplacementTable` with `Object.create(null)` (CWE-1321), control-char & count bounds in `faces.rs`/`semantic.rs`/`export.rs`, and array guards for unmocked IPC responses. All gates passed: `pnpm audit:dependencies` (0), `pnpm test:contrast` (64/64), `pnpm build`, Vitest (41/41), Playwright E2E (53/53), `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` (0 warnings), `cargo test` (53/53 + live `w600k_mbf.onnx` inference).
+## Next Planned Work — Phase 3B (`v1.0.0`: C4 + C5)
 
----
+The user already approved the Phase 3B scope during the `/grill-me` interview (recorded in the Phase 3A blueprint appendix). After confirming `v0.13.0` CI & Release passes cleanly on GitHub Actions, execute **Phase 3B (`v1.0.0`)**:
+1. **C4 — Offline Ecosystem Extensions**:
+   - Lightweight short video (`.mp4`/`.mov`) & Apple Live Photo (`HEIC+MOV` same-stem pairing badge) via chunked HTTP `Range` (`206 Partial Content`) streaming in `src-tauri/src/core/protocol.rs` and `media-src` CSP update in `src-tauri/tauri.conf.json` (no editing, zero FFmpeg dependency).
+   - EXIF GPS lat/lon parsing into SQLite (Schema v15) + embedded compact offline world cities reverse-geocoding dataset for 100% offline country/city filtering.
+   - Offline watermarked Client Proofing Pack exporter (self-contained single-file HTML for <=150 photos, optional folder bundle above 150) whose client selections export JSON re-importable directly via Cadris's existing `import_external_decisions`.
+2. **C5 — `v1.0.0` Release Engineering**:
+   - `tauri-plugin-updater` signed in-app auto-updater with conditional `latest.json` generation in `.github/workflows/ci.yml` (graceful fallback to GitHub Releases check when signing secrets are not configured).
+   - Official `ubuntu-22.04` Linux `.AppImage` / `.deb` desktop bundle job in `.github/workflows/ci.yml`.
 
-## 2. Repository & Workspace State (as of 2026-12-16 14:27 +08:00)
+## Environment & Workflow Reminders
 
-- **Branch:** `master`
-- **Target Release:** `v0.12.0` (auto-built, tagged, and published via single unified `.github/workflows/ci.yml` on push to `master`)
-- **SQLite Schema:** `v14`
+- **Unified CI**: `.github/workflows/ci.yml` auto-detects new versions on `master` push and creates the git tag + public GitHub Release in strictly 1 Actions run. Never push manual release tags separately.
+- **Windows PowerShell 5.1**: Use `pnpm.cmd` instead of `pnpm` (ExecutionPolicy blocks `pnpm.ps1`); run Playwright as `$env:CI = "1"; pnpm.cmd exec playwright test --workers=2`.
+- **Theme Contrast Gate**: `scripts/check-theme-contrast.mjs` rejects any hardcoded color literal or undefined `var(--...)` in `src/styles/App.css`.
+- **Graphify**: Refresh with `.\.venv\Scripts\graphify.exe update .` on Windows (`.venv/bin/graphify update .` on macOS/Linux).
+- **Non-Negotiables**: Strictly non-destructive (never move/delete/overwrite originals; Windows never writes EXIF/`IPropertyStore`), zero-account offline-first privacy.
 
----
+## Suggested Skills
 
-## 3. Reference Artifacts (Do Not Duplicate — Read Directly)
-
-- **Product & architecture docs:** `README.md`, `docs/product.md`, `docs/architecture.md`, `docs/release-smoke-test.md`, `docs/performance-ui-review.md`, `docs/task-log.md`
-- **Project agent rules (Graphify & Handoff):** `AGENTS.md`
-- **Unified CI & release workflow:** `.github/workflows/ci.yml`
-- **Releases:** https://github.com/AllenXiao1230/Cadris/releases
-
----
-
-## 4. Likely Next Steps
-
-1. Verify `CI & Release` single GitHub Actions run publishes `v0.12.0` cleanly with macOS & Windows installers + `SHA256SUMS.txt`.
-2. Run real-device macOS/Windows smoke tests on `v0.12.0` (`docs/release-smoke-test.md`: Face ID VIP clustering, AF focus points on real Sony/Canon/Nikon/Fuji RAWs, IPTC/Code Replacement, Gamepad & MIDI controllers).
-3. Plan Phase 3 (`v1.0.0`): WebGPU Loupe renderer (GPU diagnostics + ISO 21496-1 HDR), `rawler` true RAW histogram & ±EV / Shadow Boost, `jxl-oxide` + AVIF support, dual-destination memory card Ingest + Live Ingest, official code signing/notarization & `tauri-plugin-updater`.
-
----
-
-## 5. Suggested Skills
-
-Invoke the Skill tool (read `SKILL.md`) for the following project-installed skills as relevant:
-
-- **`handoff`** (`.agents/skills/handoff/SKILL.md`) — Automatically update `HANDOFF.md` before finishing a task or committing/pushing.
-- **`security-audit`** (`.agents/skills/security-audit/SKILL.md`) — Diff review or full security review on future changes.
-- **`graphify`** (`.agents/skills/graphify/SKILL.md`) — Query `graphify-out/` before broad codebase searches (see `AGENTS.md`).
-- **`impeccable`** (`.agents/skills/impeccable/SKILL.md`) — Product UI/UX review and polish.
-- **`ponytail`** (`.agents/skills/ponytail/SKILL.md`) — Minimal, focused code changes without over-engineering.
+- `security-audit`: Run diff-review on every substantive change before release.
+- `handoff`: Overwrite `HANDOFF.md` before every substantive commit and push.
+- `graphify`: Query/update the codebase knowledge graph (`graphify-out/`).
+- `ponytail`: Keep implementations minimal, crisp, and free of over-engineering.

@@ -1,6 +1,6 @@
 [package]
 name = "cadris"
-version = "0.12.0"
+version = "0.13.0"
 description = "Fast cross-platform photo culling"
 authors = ["Cadris"]
 edition = "2021"
@@ -36,6 +36,8 @@ quick-xml = "0.42"
 ureq = { version = "3.6", default-features = false, features = ["native-tls"] }
 half = "2.7"
 tokenizers = { version = "1.0", default-features = false, features = ["bpe", "normalizers", "convert", "regex"] }
+jxl-oxide = { version = "0.12.6", default-features = false, features = ["rayon", "moxcms"] }
+rawler = "0.8.0"
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
@@ -58,8 +60,12 @@ ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "
 windows = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Graphics_Imaging",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
+    "Win32_System_IO",
+    "Win32_System_Ioctl",
     "Win32_System_Variant",
     "Win32_UI_Shell",
     "Win32_UI_Shell_Common",

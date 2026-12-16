@@ -1153,3 +1153,42 @@ test("keeps settings navigation and contextual help usable in compact windows", 
   await page.getByRole("button", { name: "外觀", exact: true }).click();
   await expect(page.getByRole("menu", { name: "外觀" })).toBeInViewport({ ratio: 1 });
 });
+
+test("supports non-destructive GPU loupe exposure, shadow boost, and channel inspection with auto-reset", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "開啟照片資料夾" }).click();
+  await page.locator(".card").first().dblclick();
+
+  const toggle = page.getByRole("button", { name: /曝光／通道檢視/ });
+  await expect(toggle).toBeVisible();
+  await toggle.click();
+
+  const evSlider = page.getByLabel("暫時曝光 EV 調整");
+  await expect(evSlider).toBeVisible();
+  await evSlider.fill("1.25");
+  await page.getByRole("group", { name: "暗部提亮段位" }).getByRole("button", { name: "+2" }).click();
+  await page.getByRole("group", { name: "單通道檢視模式" }).getByRole("button", { name: "R", exact: true }).click();
+  await expect(page.getByRole("button", { name: "歸零" })).toBeVisible();
+  await expect(toggle).toContainText("+1.25 EV");
+  await expect(toggle).toContainText("暗部 +2");
+
+  // Switching photos resets temporary adjustments by default.
+  await page.getByLabel("照片檢視").focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(page.getByRole("button", { name: "歸零" })).toHaveCount(0);
+});
+
+test("toggles studio live ingest auto-follow mode from library toolbar", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "開啟照片資料夾" }).click();
+  await page.getByRole("button", { name: "篩選列" }).click();
+
+  const liveButton = page.getByRole("button", { name: /即時追隨/ });
+  await expect(liveButton).toHaveAttribute("aria-pressed", "false");
+  await liveButton.click();
+  await expect(liveButton).toHaveAttribute("aria-pressed", "true");
+  await expect(liveButton).toContainText("即時追隨中");
+
+  await liveButton.click();
+  await expect(liveButton).toHaveAttribute("aria-pressed", "false");
+});

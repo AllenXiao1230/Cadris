@@ -45,6 +45,10 @@ type UseCommandPaletteItemsOptions = {
   openPeopleDialog?: () => void;
   peopleCount?: number;
   openIptcDialog?: () => void;
+  openIngest?: () => void;
+  ingestRunning?: boolean;
+  liveIngest?: boolean;
+  toggleLiveIngest?: () => void;
   setTheme: (theme: Theme) => void;
   openSettings: () => void;
   closeSettings: () => void;
@@ -107,6 +111,10 @@ export function useCommandPaletteItems({
   openPeopleDialog,
   peopleCount = 0,
   openIptcDialog,
+  openIngest,
+  ingestRunning = false,
+  liveIngest = false,
+  toggleLiveIngest,
   setTheme,
   openSettings,
   closeSettings,
@@ -155,6 +163,14 @@ export function useCommandPaletteItems({
         disabled: !root || scanning,
         onSelect: () => { setSettings(false); void scan(root); },
       },
+      ...(openIngest ? [{
+        id: "action:open-ingest",
+        group: "圖庫",
+        label: ingestRunning ? "查看進行中的多卡讀取備份" : "多卡讀取備份（依拍攝時間重命名）",
+        shortcut: isMacPlatform() ? "⌘I" : "Ctrl+I",
+        keywords: "ingest card backup sd cfexpress rename import 記憶卡 讀卡 備份 重新命名",
+        onSelect: () => { setSettings(false); openIngest(); },
+      }] : []),
       {
         id: "action:view-grid",
         group: "檢視",
@@ -275,6 +291,16 @@ export function useCommandPaletteItems({
         disabled: !current,
         onSelect: () => { setSettings(false); setView("loupe"); setShowFocusPeaking((v) => !v); },
       },
+      ...(toggleLiveIngest
+        ? [{
+            id: "action:toggle-live-ingest",
+            group: "圖庫",
+            label: liveIngest ? "停止棚拍即時追隨（Live Ingest）" : "開啟棚拍即時追隨（Live Ingest）",
+            keywords: "live ingest tether studio auto follow latest 棚拍 即時 追隨 連線",
+            disabled: !root,
+            onSelect: () => { setSettings(false); toggleLiveIngest(); },
+          }]
+        : []),
       {
         id: "action:snapshot",
         group: "圖庫",
@@ -509,5 +535,7 @@ export function useCommandPaletteItems({
     toggleSemanticMode,
     indexSemanticLibrary,
     checkForUpdates,
+    liveIngest,
+    toggleLiveIngest,
   ]);
 }

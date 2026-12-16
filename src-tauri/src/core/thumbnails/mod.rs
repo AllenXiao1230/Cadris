@@ -136,6 +136,7 @@ fn original_image_mime(extension: &str) -> Option<&'static str> {
         "jpg" | "jpeg" => Some("image/jpeg"),
         "png" => Some("image/png"),
         "webp" => Some("image/webp"),
+        "avif" => Some("image/avif"),
         _ => None,
     }
 }

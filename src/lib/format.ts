@@ -19,6 +19,11 @@ export const formatStorageBytes = (value?: number) => {
   return `${value} B`;
 };
 
+const RAW_PHOTO_EXTENSIONS = new Set(["dng", "raf", "cr3", "cr2", "nef", "arw", "orf", "rw2"]);
+
+export const isRawExtension = (extension?: string) =>
+  Boolean(extension && RAW_PHOTO_EXTENSIONS.has(extension.toLowerCase()));
+
 export const photoFormats = (photos: { extension: string }[]) =>
   [...new Set(photos.map((photo) => photo.extension.toUpperCase()))].join(" + ");
 
