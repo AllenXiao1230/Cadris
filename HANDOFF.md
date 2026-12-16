@@ -1,11 +1,11 @@
 # Cadris Handoff
 
-> Written at: 2026-12-16 20:06 (UTC+8)
+> Written at: 2026-12-16 20:09 (UTC+8)
 > Note to next agent: Every claim below was verified at the timestamp above, but repository state (branches, CI runs, tags, releases, issues) may have moved on. Verify `git status`, `git log -n 5`, and GitHub Actions before acting.
 
 ## Current State
 
-- **Branch / Release**: `master` — **v1.0.0** is released; this follow-up commit separates Cadris into **two fully isolated full-page workspaces** (`選片` vs `備份`, modeled after Lightroom Classic modules) while keeping version at `1.0.0` (bump to `1.0.1` or `1.1.0` whenever ready to trigger a new release build in `.github/workflows/ci.yml`).
+- **Branch / Release**: `master` — bumped to **`v1.1.0`** (`package.json`, `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`) and pushed to trigger the unified three-platform CI & Release pipeline (`.github/workflows/ci.yml`), shipping the tasteskill GUI polish pass (Task 37) and isolated full-page `選片` / `備份` dual workspaces (Task 38).
 - **SQLite Schema**: **Schema v15** (`library_photos` includes `gps_lat`, `gps_lon`, `gps_place`).
 - **What Changed in This Dual-Workspace Isolation Pass** (see `docs/task-log.md` Task 38):
   - **Workspace State & Switcher (`src/types/photo.ts`, `src/components/layout/AppHeader.tsx`, `src/App.tsx`)**:
@@ -28,9 +28,9 @@
 
 ## Next Suggested Follow-Ups
 
-1. Monitor GitHub Actions `CI & Release` run on `master` to confirm CI checks pass across platforms.
-2. When ready to publish the GUI polish + dual-workspace isolation changes as a public desktop release, bump `package.json`, `src-tauri/tauri.conf.json`, and `src-tauri/Cargo.toml` to `1.0.1` (or `1.1.0`) and push to `master`.
-3. Optional signing setup for in-app auto-updater: generate a Tauri updater keypair (`pnpm tauri signer generate`) and add `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, and `TAURI_SIGNING_PUBLIC_KEY` to GitHub repository secrets.
+1. Monitor GitHub Actions `CI & Release` run for `v1.1.0` across all 3 platforms (macOS `aarch64`, Windows `x64`, Linux `ubuntu-22.04` `.AppImage`/`.deb`) and verify the auto-created `v1.1.0` GitHub Release assets + `SHA256SUMS.txt`.
+2. Optional signing setup for in-app auto-updater: generate a Tauri updater keypair (`pnpm tauri signer generate`) and add `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, and `TAURI_SIGNING_PUBLIC_KEY` to GitHub repository secrets.
+3. Real-device smoke verification using `docs/release-smoke-test.md` on macOS, Windows, and Linux.
 
 ## Environment & Workflow Reminders
 

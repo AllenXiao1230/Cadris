@@ -55,7 +55,7 @@ Cadris/
 │       ├── dialogs/                   # 延遲載入彈窗與對話框（CommandPalette、AnalyticsReportDialog、CopyPicksDialog、AiBatchApplyDialog、PeopleDialog、IptcDialog）
 │       ├── layout/                    # 殼層版面元件（AppHeader、LibraryToolbar、BottomDock、EmptyLibraryState、BackgroundActivity、ReviewCompleteBanner、CommandMenus、ResumeSessionBanner）
 │       ├── gallery/                   # 虛擬化圖庫與錨定浮動進階篩選（GalleryView、AdvancedFilters）
-│       ├── ingest/                    # 多卡讀取雙備份與拍攝時間重命名視窗（IngestDialog）
+│       ├── ingest/                    # 獨立全頁記憶卡備份工作區（IngestWorkspace）
 │       ├── review/                    # 無遮擋單張檢視、WebGL2 GPU 著色器診斷（GpuLoupeCanvas）、直方圖（含真 RAW 切換）、底片帶、比較與雙螢幕視窗（LoupeView、LoupeHistogram、LoupeFilmstrip、CompareView、SecondaryLoupeApp）
 │       └── settings/                  # 設定頁面、分區導覽與說明框（SettingsPage、SettingsLayout、SettingsHelp）
 ├── src-tauri/                         # Rust + Tauri 2 桌面核心
