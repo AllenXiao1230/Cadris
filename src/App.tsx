@@ -89,20 +89,20 @@ const SettingsPage = lazy(() =>
   import("./components/settings/SettingsPage").then((module) => ({ default: module.SettingsPage })),
 );
 const CommandPalette = lazy(() =>
-  import("./components/layout/CommandPalette").then((module) => ({ default: module.CommandPalette })),
+  import("./components/dialogs/CommandPalette").then((module) => ({ default: module.CommandPalette })),
 );
 const AiBatchApplyDialog = lazy(() =>
-  import("./components/gallery/AiBatchApplyDialog").then((module) => ({
+  import("./components/dialogs/AiBatchApplyDialog").then((module) => ({
     default: module.AiBatchApplyDialog,
   })),
 );
 const CopyPicksDialog = lazy(() =>
-  import("./components/layout/CopyPicksDialog").then((module) => ({
+  import("./components/dialogs/CopyPicksDialog").then((module) => ({
     default: module.CopyPicksDialog,
   })),
 );
 const AnalyticsReportDialog = lazy(() =>
-  import("./components/layout/AnalyticsReportDialog").then((module) => ({
+  import("./components/dialogs/AnalyticsReportDialog").then((module) => ({
     default: module.AnalyticsReportDialog,
   })),
 );

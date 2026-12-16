@@ -6,6 +6,12 @@
 
 ## 2026-12-16
 
+### 任務 30　專案資料夾架構整理
+
+- 清理空目錄 `.codex/`、過期審查紀錄 `.impeccable/critique/`（3 份）與早期圖示草稿 `docs/assets/icon-concepts/`（26 個檔案）。
+- 將根目錄 `PRODUCT.md` 歸位至 `docs/product.md`，集中專案產品與技術文件於 `docs/`。
+- 建立 `src/components/dialogs/`，統一收攏原先散落於 `layout/` 與 `gallery/` 的 4 個延遲載入彈窗元件與其測試（`CommandPalette`、`AnalyticsReportDialog`、`CopyPicksDialog`、`AiBatchApplyDialog`），並同步更新所有匯入路徑、`README.md` 與 `docs/architecture.md`。
+
 ### 任務 29　全介面視覺精修與安全審計修補（v0.10.0）
 
 - **全介面視覺精修**：修復彈窗開啟時提示氣泡遮擋底部按鈕的問題；導入 `--surface-elevated` 消除命令面板與彈窗文字穿透；補齊審片統計關閉按鈕與彈窗內開關樣式；收斂午夜藍預設光暈為中性冷藍、統一底片帶「保留」綠色徽章與底部縮放玻璃膠囊；優化單張資訊欄去重與排版節奏、3 張並排比較滿高並列與 390px 行動版篩選列配置。

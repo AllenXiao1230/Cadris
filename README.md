@@ -276,8 +276,9 @@ src/
 └── components/
     ├── liquid-glass/       WebGL2 液態玻璃引擎（engine、dom-snapshot、GlassLayer、GlassLens）
     ├── common/             共用元件（CachedPhotoImage、ErrorBoundary、Icon）
-    ├── layout/             標頭、工具列、分類選單、底部列、空白態、背景工作、續接橫幅、命令面板、統計報告與複製精選彈窗
-    ├── gallery/            虛擬化圖庫、進階篩選與 AI 建議批次套用預覽彈窗
+    ├── dialogs/            彈窗與對話框（CommandPalette、AnalyticsReportDialog、CopyPicksDialog、AiBatchApplyDialog，延遲載入 chunk）
+    ├── layout/             標頭、工具列、分類選單、底部列、空白態、背景工作與續接／完成橫幅
+    ├── gallery/            虛擬化圖庫與進階篩選
     ├── review/             單張檢視、直方圖、底片帶、多張比較與雙螢幕預覽視窗
     └── settings/           設定頁面、分區導覽與說明框（延遲載入 chunk）
 src-tauri/
@@ -292,20 +293,20 @@ src-tauri/
 ├── icons/                  macOS（觀景窗角標）／Windows（深色方形）Concept 09.1 單色桌面圖示
 └── tauri.conf.json         視窗、安全與打包設定
 docs/
+├── product.md              產品定位、選片工作流與互動原則
 ├── architecture.md         前後端分層、IPC 命令表與快取／資料流架構說明
 ├── task-log.md             專案任務完成紀錄
 ├── release-smoke-test.md   發行前實機驗收清單
 ├── performance-ui-review.md 選片效能與介面檢查紀錄
 └── assets/
-    ├── cadris-brand-banner.svg  Concept 09.1 單色橫式標語橫幅
-    └── icon-concepts/           早期圖示設計草稿（不參與打包）
+    └── cadris-brand-banner.svg  Concept 09.1 單色橫式標語橫幅
 public/                     靜態資源（Concept 09.1 介面標誌 `cadris-logo.svg` 與光學補償 `favicon.svg`）
 e2e/                        Playwright 瀏覽器流程測試（Chromium 與 WebKit Retina）
 scripts/                    主題對比檢查與 macOS 封裝簽章驗證（check-theme-contrast.mjs、verify-macos-bundle.sh）
 .github/workflows/          CI 品質檢查（quality.yml）與雙平台自動發行管線（release.yml）
 ```
 
-前端透過 Tauri 命令與 Rust 核心互動，影像經由本機 `cadris-photo` 自訂協定提供給介面。更完整的分層與 IPC 命令清單請見 [docs/architecture.md](docs/architecture.md)；產品定位與互動原則見 [PRODUCT.md](PRODUCT.md)。
+前端透過 Tauri 命令與 Rust 核心互動，影像經由本機 `cadris-photo` 自訂協定提供給介面。更完整的分層與 IPC 命令清單請見 [docs/architecture.md](docs/architecture.md)；產品定位與互動原則見 [docs/product.md](docs/product.md)。
 
 ## 疑難排解
 

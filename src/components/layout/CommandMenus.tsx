@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { Icon } from "../common/Icon";
-import type { CommandItem } from "./CommandPalette";
+import type { CommandItem } from "../dialogs/CommandPalette";
 
 const menus = [
   { name: "圖庫", groups: ["圖庫", "最近開啟的圖庫"] },

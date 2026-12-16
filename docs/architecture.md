@@ -50,8 +50,9 @@ Cadris/
 │   └── components/
 │       ├── liquid-glass/              # WebGL2 液態玻璃引擎（源自 bilalgursen/liquid-glass：engine、dom-snapshot、GlassLayer、GlassLens）
 │       ├── common/                    # 共用元件（CachedPhotoImage、ErrorBoundary、Icon）
-│       ├── layout/                    # 殼層版面元件（AppHeader 含審查進度與篩選列開關、可收合 LibraryToolbar、BottomDock 整合單張縮放與「輔助」選單、EmptyLibraryState、BackgroundActivity、ReviewCompleteBanner、CommandMenus、CommandPalette、ResumeSessionBanner、CopyPicksDialog、AnalyticsReportDialog）
-│       ├── gallery/                   # 虛擬化圖庫、錨定浮動進階篩選與 AI 批次預覽（GalleryView、AdvancedFilters、AiBatchApplyDialog）
+│       ├── dialogs/                   # 延遲載入彈窗與對話框（CommandPalette、AnalyticsReportDialog、CopyPicksDialog、AiBatchApplyDialog）
+│       ├── layout/                    # 殼層版面元件（AppHeader、LibraryToolbar、BottomDock、EmptyLibraryState、BackgroundActivity、ReviewCompleteBanner、CommandMenus、ResumeSessionBanner）
+│       ├── gallery/                   # 虛擬化圖庫與錨定浮動進階篩選（GalleryView、AdvancedFilters）
 │       ├── review/                    # 無遮擋單張檢視、直方圖、底片帶、比較與雙螢幕視窗（LoupeView、LoupeHistogram、LoupeFilmstrip、CompareView、SecondaryLoupeApp）
 │       └── settings/                  # 設定頁面、分區導覽與說明框（SettingsPage、SettingsLayout、SettingsHelp）
 ├── src-tauri/                         # Rust + Tauri 2 桌面核心
@@ -92,13 +93,13 @@ Cadris/
 │       │   └── updater.rs             # 手動 opt-in GitHub Releases 語意版本比對與安全開啟發行頁面
 │       └── tests.rs                   # Rust 單元與整合測試
 ├── docs/
+│   ├── product.md                     # 產品定位、工作流與互動原則
 │   ├── architecture.md                # 本文件
 │   ├── task-log.md                    # 專案任務完成紀錄
 │   ├── release-smoke-test.md          # 發行前實機驗收清單
 │   ├── performance-ui-review.md       # 選片效能與介面檢查紀錄
 │   └── assets/
-│       ├── cadris-brand-banner.svg    # Concept 09.1 單色橫式標語橫幅（GitHub README）
-│       └── icon-concepts/             # 早期應用程式圖示設計草稿（不參與打包）
+│       └── cadris-brand-banner.svg    # Concept 09.1 單色橫式標語橫幅（GitHub README）
 ├── e2e/cadris.spec.ts                 # Playwright 瀏覽器端對端流程測試（Chromium 與 WebKit Retina）
 ├── scripts/
 │   ├── check-theme-contrast.mjs       # WCAG 對比度與 CSS token 檢查腳本

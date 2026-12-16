@@ -1,5 +1,5 @@
 import { useCallback, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
-import type { AiBatchPlan } from "../components/gallery/AiBatchApplyDialog";
+import type { AiBatchPlan } from "../components/dialogs/AiBatchApplyDialog";
 import { colorLabels, labels } from "../lib/constants";
 import { ratingLabel } from "../lib/format";
 import { buildLibraryItems, type PhotoChange } from "../lib/library";

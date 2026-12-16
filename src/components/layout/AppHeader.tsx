@@ -3,7 +3,7 @@ import { isMacPlatform } from "../../lib/format";
 import { GLASS_CONTROL_GROUP_OPTICS } from "../../lib/glassOptics";
 import { Icon } from "../common/Icon";
 import { CommandMenus } from "./CommandMenus";
-import type { CommandItem } from "./CommandPalette";
+import type { CommandItem } from "../dialogs/CommandPalette";
 import { GlassLayer } from "../liquid-glass/glass-layer";
 
 type AppHeaderProps = {

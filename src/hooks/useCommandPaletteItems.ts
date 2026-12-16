@@ -1,5 +1,5 @@
 import { useMemo, type Dispatch, type SetStateAction } from "react";
-import type { CommandItem } from "../components/layout/CommandPalette";
+import type { CommandItem } from "../components/dialogs/CommandPalette";
 import { emptyAdvancedFilter, themeLabels } from "../lib/constants";
 import { isMacPlatform, shortcutLabel } from "../lib/format";
 import type {
