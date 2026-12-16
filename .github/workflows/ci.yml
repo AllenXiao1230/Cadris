@@ -4,7 +4,17 @@ on:
   push:
     branches:
       - master
+    paths-ignore:
+      - 'README.md'
+      - 'HANDOFF.md'
+      - 'AGENTS.md'
+      - 'docs/**'
   pull_request:
+    paths-ignore:
+      - 'README.md'
+      - 'HANDOFF.md'
+      - 'AGENTS.md'
+      - 'docs/**'
   workflow_dispatch:
     inputs:
       force_release:
@@ -85,25 +95,24 @@ jobs:
       - run: pnpm test:contracts
       - run: pnpm build
       - run: pnpm test
+      - name: Cache Playwright Chromium
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
       - run: pnpm exec playwright install --with-deps chromium
       - run: pnpm test:e2e
 
   rust:
-    name: Rust checks
+    name: Rust format check
     needs: detect
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev
       - uses: dtolnay/rust-toolchain@stable
         with:
-          components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: src-tauri -> target
+          components: rustfmt
       - run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
-      - run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
-      - run: cargo test --manifest-path src-tauri/Cargo.toml
 
   security:
     name: Dependency audit
@@ -125,7 +134,7 @@ jobs:
 
   desktop-build:
     name: Native build (${{ matrix.platform }})
-    needs: [detect, frontend, rust, security]
+    needs: [detect]
     strategy:
       fail-fast: false
       matrix:
@@ -165,6 +174,12 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
       - run: cargo test --manifest-path src-tauri/Cargo.toml
+      - name: Cache Playwright WebKit (macOS)
+        if: matrix.os == 'macos-latest'
+        uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/ms-playwright
+          key: playwright-webkit-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
       - name: Verify Retina loupe pixels in WebKit
         if: matrix.os == 'macos-latest'
         env:
@@ -323,7 +338,7 @@ jobs:
 
   publish:
     name: Generate checksums & GitHub Release
-    needs: [detect, desktop-build]
+    needs: [detect, frontend, rust, security, desktop-build]
     if: needs.detect.outputs.should_release == 'true'
     runs-on: ubuntu-latest
     permissions:

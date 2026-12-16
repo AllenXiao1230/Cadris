@@ -6,6 +6,12 @@
 
 ## 2026-12-17
 
+### 任務 43　GitHub Actions 與三平台 Release 建置加速（v1.3.1）
+
+- 將 `src-tauri/Cargo.toml` 的 `[profile.release]` 改為 `lto = "thin"` 與 `codegen-units = 4`，加快三平台多核連結建置速度。
+- 最佳化 `.github/workflows/ci.yml`：`desktop-build` 與 `frontend`／`rust`（精簡為 `cargo fmt`）／`security` 同步並行，由 `publish` 統一把關所有檢查通過才發布；新增 Playwright Chromium／WebKit `actions/cache` 快取，以及純文件變更的 `paths-ignore`。
+- 依 `docs/versioning.md` 判定為 `PATCH` 維護優化，同步升版至 `1.3.1` 並新增 `docs/release-notes/v1.3.1.md`。
+
 ### 任務 42　無障礙、交付明細、IPC 參數契約、E2E 拆分與文件對齊（v1.3.0）
 
 - **介面與無障礙細節**：為 `CommandPalette.tsx` 補齊 `role="combobox"`、`aria-controls` 與 `aria-activedescendant` 並擴充 `CommandPalette.test.tsx`；為 `CopyPicksDialog.tsx` 加入可展開完整失敗清單與一鍵複製按鈕並新增 `CopyPicksDialog.test.tsx`；於 `SettingsPage.tsx` 釐清同目錄 `.xmp` 合併與獨立 `Cadris XMP/` 匯出差異。
