@@ -582,6 +582,7 @@ pub struct MidiPortInfo {
     pub name: String,
 }
 
+#[cfg(any(test, target_os = "macos", target_os = "windows"))]
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MidiInputEvent {

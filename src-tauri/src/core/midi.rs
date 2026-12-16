@@ -1,4 +1,6 @@
-use crate::models::{MidiInputEvent, MidiPortInfo};
+#[cfg(any(test, target_os = "macos", target_os = "windows"))]
+use crate::models::MidiInputEvent;
+use crate::models::MidiPortInfo;
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 use midir::{Ignore, MidiInput, MidiInputConnection};
@@ -16,6 +18,7 @@ const MIDI_CC_THROTTLE_MS: u64 = 35;
 
 /// Parses a standard 2- or 3-byte MIDI message into a normalized event descriptor.
 /// Pure function tested on all platforms (including Linux CI).
+#[cfg(any(test, target_os = "macos", target_os = "windows"))]
 pub fn parse_midi_message(port_name: &str, message: &[u8]) -> Option<MidiInputEvent> {
     if message.len() < 2 {
         return None;
