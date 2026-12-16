@@ -13,7 +13,7 @@ pub(crate) use decode::create_macos_imageio_thumbnail;
 #[cfg(target_os = "windows")]
 #[cfg(test)]
 pub(crate) use decode::create_windows_wic_thumbnail;
-#[cfg(test)]
+#[cfg(all(test, any(target_os = "macos", target_os = "windows")))]
 pub(crate) use decode::GeneratedFormat;
 pub use raw_preview::extract_embedded_jpeg_preview;
 pub(crate) use raw_preview::read_raw_exif_orientation;
