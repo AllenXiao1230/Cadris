@@ -2,23 +2,24 @@ use crate::{
     commands::run_blocking,
     core::{
         ai::{AiState, AiTier},
-        assistance::{analyze_library_assistance, load_cached_library_assistance},
+        assistance::{analyze_library_assistance_with_semantic, load_cached_library_assistance},
         db::{search_index, DbState},
         protocol::{evict_preview_outside_root, register_preview_source, PreviewState},
         scan::scan_library_worker,
         semantic::{
-            index_library_semantics, library_semantic_index_count, search_library_semantics,
-            SemanticState,
+            cluster_library_visual_similarity, find_similar_library_photos,
+            index_library_semantics, library_legacy_semantic_index_count,
+            library_semantic_index_count, search_library_semantics, SemanticState,
         },
         thumbnails::{
-            build_thumbnail_with_refresh, original_image_source, ForegroundThumbnailGuard,
-            THUMBNAIL_POOL,
+            build_thumbnail_with_refresh, cache_mime_for_path, original_image_source,
+            ForegroundThumbnailGuard, THUMBNAIL_POOL,
         },
         watcher::{start_watching, LibraryWatchState},
     },
     models::{
         AiModelStatus, AssistanceResult, Photo, PreviewSource, SemanticIndexResult,
-        SemanticModelStatus, SemanticSearchMatch, ThumbnailVariant,
+        SemanticModelStatus, SemanticSearchMatch, ThumbnailVariant, VisualSimilarityCluster,
     },
 };
 use std::path::{Path, PathBuf};
@@ -66,11 +67,13 @@ pub async fn thumbnail_for(
                 else {
                     return Ok(None);
                 };
+                let path_buf = PathBuf::from(path);
+                let mime = cache_mime_for_path(&path_buf);
                 register_preview_source(
                     &preview_state,
                     PreviewSource {
-                        path: PathBuf::from(path),
-                        mime: variant.cache_mime(),
+                        path: path_buf,
+                        mime,
                     },
                 )
                 .map(Some)
@@ -135,23 +138,30 @@ pub fn watch_library(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn analyze_assistance(
     app: tauri::AppHandle,
     db: State<'_, DbState>,
     ai_state: State<'_, AiState>,
+    semantic_state: State<'_, SemanticState>,
     root: String,
     relative_paths: Vec<String>,
     tier: Option<String>,
+    include_semantic: Option<bool>,
 ) -> Result<Vec<AssistanceResult>, String> {
     let db = db.inner().clone();
     let ai_state = ai_state.inner().clone();
+    let semantic_state = semantic_state.inner().clone();
     let tier = AiTier::parse(tier.as_deref());
+    let include_semantic = include_semantic.unwrap_or(true);
     run_blocking(move || {
-        analyze_library_assistance(
+        analyze_library_assistance_with_semantic(
             Path::new(&root),
             relative_paths,
             Some(&ai_state),
             tier,
+            Some(&semantic_state),
+            include_semantic,
             Some(&db),
             Some(&app),
         )
@@ -300,4 +310,52 @@ pub async fn semantic_search_library(
 pub async fn semantic_index_count(db: State<'_, DbState>, root: String) -> Result<usize, String> {
     let db = db.inner().clone();
     run_blocking(move || library_semantic_index_count(Path::new(&root), &db)).await
+}
+
+#[tauri::command]
+pub async fn semantic_legacy_index_count(
+    db: State<'_, DbState>,
+    root: String,
+) -> Result<usize, String> {
+    let db = db.inner().clone();
+    run_blocking(move || library_legacy_semantic_index_count(Path::new(&root), &db)).await
+}
+
+#[tauri::command]
+pub async fn find_similar_photos(
+    db: State<'_, DbState>,
+    semantic_state: State<'_, SemanticState>,
+    root: String,
+    relative_path: String,
+    limit: Option<usize>,
+    min_similarity: Option<f32>,
+) -> Result<Vec<SemanticSearchMatch>, String> {
+    let db = db.inner().clone();
+    let semantic_state = semantic_state.inner().clone();
+    run_blocking(move || {
+        find_similar_library_photos(
+            Path::new(&root),
+            &relative_path,
+            limit.unwrap_or(100),
+            min_similarity,
+            &semantic_state,
+            &db,
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn cluster_visual_similarity(
+    db: State<'_, DbState>,
+    semantic_state: State<'_, SemanticState>,
+    root: String,
+    threshold: f32,
+) -> Result<Vec<VisualSimilarityCluster>, String> {
+    let db = db.inner().clone();
+    let semantic_state = semantic_state.inner().clone();
+    run_blocking(move || {
+        cluster_library_visual_similarity(Path::new(&root), threshold, &semantic_state, &db)
+    })
+    .await
 }

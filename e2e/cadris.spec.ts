@@ -45,10 +45,16 @@ test.beforeEach(async ({ page }) => {
       invoke: async (command, args) => {
         if (command === "plugin:dialog|open") return root;
         if (command === "plugin:dialog|save") return `${root}/report.md`;
-        if (command === "semantic_model_status") return { modelsDir: "/models/semantic", allInstalled: true, totalSizeBytes: 154943787, models: [{ id: "clip-vision-int8", name: "CLIP ViT-B/32 視覺編碼器（INT8）", description: "視覺向量", sizeBytes: 88648877, installed: true }] };
+        if (command === "semantic_model_status") return { modelsDir: "/models/semantic", allInstalled: true, totalSizeBytes: 412354647, models: [{ id: "siglip2-vision-int8", name: "SigLIP 2 Base 視覺編碼器（INT8）", description: "多語視覺向量", sizeBytes: 94553333, installed: true }] };
         if (command === "semantic_index_count") return 3;
+        if (command === "semantic_legacy_index_count") return 0;
         if (command === "index_semantic_library") return { totalPhotos: 3, indexedCount: 3, newlyComputed: 0 };
-        if (command === "semantic_search_library") return [{ relativePath: "three.JPG", score: 0.34 }, { relativePath: "one.JPG", score: 0.25 }];
+        if (command === "semantic_search_library") return [{ relativePath: "three.JPG", score: 0.14 }, { relativePath: "one.JPG", score: 0.09 }];
+        if (command === "find_similar_photos") return [{ relativePath: "three.JPG", score: 0.92 }];
+        if (command === "cluster_visual_similarity") {
+          const threshold = Number(args?.threshold ?? 0.86);
+          return threshold <= 0.9 ? [{ id: "visual:one.JPG", paths: ["one.JPG", "three.JPG"] }] : [];
+        }
         if (command === "check_app_update") return { currentVersion: "0.4.0", latestVersion: "1.0.0", hasUpdate: true, releaseUrl: "https://github.com/AllenXiao1230/Cadris/releases/tag/v1.0.0", releaseNotes: "Windows WIC + Dual Monitor + CLIP", publishedAt: "2026-12-09T00:00:00Z", message: "發現新版本 v1.0.0（目前為 v0.4.0）" };
         if (command === "open_release_url" || command === "export_report_file") return undefined;
         if (command === "open_secondary_display" || command === "sync_secondary_display") return true;
@@ -828,6 +834,37 @@ test("runs offline semantic search ranking and manual update check in settings",
   await page.getByRole("button", { name: "檢查更新" }).click();
   await expect(page.getByText("發現新版本 v1.0.0（目前為 v0.4.0）").first()).toBeVisible();
   await expect(page.getByRole("button", { name: "前往下載 v1.0.0" })).toBeVisible();
+});
+
+test("supports visual similarity stack slider and Find Similar via command palette", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "開啟照片資料夾" }).click();
+  await page.getByRole("button", { name: "篩選列" }).click();
+
+  // Switch to Visual Similarity Stacks and verify the slider collapses one.JPG + three.JPG into 場景 ×2
+  const stackSelect = page.getByLabel("堆疊分群模式");
+  await stackSelect.selectOption("visual");
+  const slider = page.getByLabel("視覺相似度門檻");
+  await expect(slider).toBeVisible();
+  await expect(page.getByRole("button", { name: "展開 2 張相似場景" })).toBeVisible();
+
+  // Raising threshold above 0.90 splits the cluster dynamically
+  await slider.fill("0.93");
+  await expect(page.getByRole("button", { name: "展開 2 張相似場景" })).toHaveCount(0);
+
+  // Switch back to none and trigger Find Similar from Command Palette
+  await stackSelect.selectOption("none");
+  await page.getByRole("button", { name: /命令面板/ }).click();
+  const paletteInput = page.getByRole("textbox", { name: "搜尋指令" });
+  await paletteInput.fill("找相似照片");
+  await page.getByRole("option", { name: /找相似照片/ }).click();
+
+  await expect(page.getByText(/找相似照片 · 以「one\.JPG」排序/)).toBeVisible();
+  const options = page.getByRole("listbox", { name: "照片選取清單" }).getByRole("option");
+  await expect(options).toHaveCount(2);
+
+  await page.getByRole("button", { name: "返回全部照片" }).click();
+  await expect(options).toHaveCount(3);
 });
 
 test("renders secondary dual-monitor preview window and toggles 1:1 mode", async ({ page }) => {

@@ -256,6 +256,7 @@ pub enum FaceDetectorKind {
 
 pub struct LoadedOnnxModels {
     pub aesthetic: Option<(AestheticKind, Mutex<Session>)>,
+    pub aesthetic_dynamic_batch: bool,
     pub face_detector: Option<(FaceDetectorKind, Mutex<Session>)>,
     pub eye_blink: Option<Mutex<Session>>,
     pub eye_blink_hw: (u32, u32),
@@ -535,6 +536,7 @@ impl AiState {
         let mut used_accelerator = false;
         let mut loaded_specs = Vec::with_capacity(specs.len());
         let mut aesthetic = None;
+        let mut aesthetic_dynamic_batch = false;
         let mut face_detector = None;
         let mut eye_blink = None;
         let mut eye_blink_hw = (24_u32, 40_u32);
@@ -553,6 +555,7 @@ impl AiState {
                     } else {
                         AestheticKind::Nima
                     };
+                    aesthetic_dynamic_batch = inspect_dynamic_batch(&session);
                     aesthetic = Some((kind, Mutex::new(session)));
                 }
                 ModelRole::Face => {
@@ -579,6 +582,7 @@ impl AiState {
 
         let loaded = Arc::new(LoadedOnnxModels {
             aesthetic,
+            aesthetic_dynamic_batch,
             face_detector,
             eye_blink,
             eye_blink_hw,
@@ -823,14 +827,119 @@ pub(crate) fn resize_rgb_letterbox(
 }
 
 impl LoadedOnnxModels {
-    /// Predicts an aesthetic / image-quality score in `0..=100` (NIMA or CLIP-IQA+).
-    pub fn predict_aesthetic_score(&self, rgb: &image::RgbImage) -> Option<u8> {
-        let (kind, session_mutex) = self.aesthetic.as_ref()?;
+    /// Preprocesses an RGB image into the exact flat f32 input buffer required by the active aesthetic model.
+    pub fn prepare_aesthetic_input(&self, rgb: &image::RgbImage) -> Option<Vec<f32>> {
+        let (kind, _) = self.aesthetic.as_ref()?;
         match kind {
-            AestheticKind::Nima => Self::predict_nima(session_mutex, rgb),
-            AestheticKind::ClipIqa => {
-                Self::predict_clipiqa_raw(session_mutex, rgb).map(clipiqa_to_score)
+            AestheticKind::Nima => Self::prepare_nima_input(rgb),
+            AestheticKind::ClipIqa => Self::prepare_clipiqa_input(rgb),
+        }
+    }
+
+    /// Predicts aesthetic scores for a batch of preprocessed inputs using dynamic batching when supported,
+    /// falling back per-item if the execution provider rejects dynamic batch dimensions.
+    pub fn predict_aesthetic_scores_from_inputs(
+        &self,
+        inputs: &[Option<Vec<f32>>],
+    ) -> Vec<Option<u8>> {
+        let mut results = vec![None; inputs.len()];
+        let Some((kind, session_mutex)) = self.aesthetic.as_ref() else {
+            return results;
+        };
+        let valid: Vec<(usize, &Vec<f32>)> = inputs
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, item)| item.as_ref().map(|vec| (idx, vec)))
+            .collect();
+        if valid.is_empty() {
+            return results;
+        }
+        if self.aesthetic_dynamic_batch && valid.len() > 1 {
+            if let Some(batch_scores) = Self::run_aesthetic_batch(*kind, session_mutex, &valid) {
+                for ((idx, _), score) in valid.iter().zip(batch_scores) {
+                    results[*idx] = score;
+                }
+                return results;
             }
+        }
+        for (idx, data) in valid {
+            results[idx] = Self::run_aesthetic_single(*kind, session_mutex, data);
+        }
+        results
+    }
+
+    fn run_aesthetic_batch(
+        kind: AestheticKind,
+        session_mutex: &Mutex<Session>,
+        valid: &[(usize, &Vec<f32>)],
+    ) -> Option<Vec<Option<u8>>> {
+        let batch = valid.len();
+        const EXPECTED_LEN: usize = 224 * 224 * 3;
+        let mut flat = Vec::with_capacity(batch * EXPECTED_LEN);
+        for (_, data) in valid {
+            if data.len() != EXPECTED_LEN {
+                return None;
+            }
+            flat.extend_from_slice(data);
+        }
+        let tensor = match kind {
+            AestheticKind::Nima => Tensor::from_array(([batch, 224_usize, 224, 3], flat)).ok()?,
+            AestheticKind::ClipIqa => {
+                Tensor::from_array(([batch, 3_usize, 224, 224], flat)).ok()?
+            }
+        };
+        let mut session = session_mutex.lock().ok()?;
+        let outputs = session.run(ort::inputs![tensor]).ok()?;
+        if outputs.len() == 0 {
+            return None;
+        }
+        let (_, values) = outputs[0].try_extract_tensor::<f32>().ok()?;
+        if values.len() < batch {
+            return None;
+        }
+        let stride = values.len() / batch;
+        let mut out = Vec::with_capacity(batch);
+        for i in 0..batch {
+            let slice = &values[i * stride..(i + 1) * stride];
+            let score = match kind {
+                AestheticKind::Nima => parse_nima_probs(slice),
+                AestheticKind::ClipIqa => slice
+                    .first()
+                    .copied()
+                    .filter(|v| v.is_finite())
+                    .map(|v| clipiqa_to_score(v.clamp(0.0, 1.0))),
+            };
+            out.push(score);
+        }
+        Some(out)
+    }
+
+    fn run_aesthetic_single(
+        kind: AestheticKind,
+        session_mutex: &Mutex<Session>,
+        data: &[f32],
+    ) -> Option<u8> {
+        let tensor = match kind {
+            AestheticKind::Nima => {
+                Tensor::from_array(([1_usize, 224, 224, 3], data.to_vec())).ok()?
+            }
+            AestheticKind::ClipIqa => {
+                Tensor::from_array(([1_usize, 3, 224, 224], data.to_vec())).ok()?
+            }
+        };
+        let mut session = session_mutex.lock().ok()?;
+        let outputs = session.run(ort::inputs![tensor]).ok()?;
+        if outputs.len() == 0 {
+            return None;
+        }
+        let (_, values) = outputs[0].try_extract_tensor::<f32>().ok()?;
+        match kind {
+            AestheticKind::Nima => parse_nima_probs(values),
+            AestheticKind::ClipIqa => values
+                .first()
+                .copied()
+                .filter(|v| v.is_finite())
+                .map(|v| clipiqa_to_score(v.clamp(0.0, 1.0))),
         }
     }
 
@@ -839,13 +948,22 @@ impl LoadedOnnxModels {
     pub fn predict_clip_iqa_raw(&self, rgb: &image::RgbImage) -> Option<f32> {
         match self.aesthetic.as_ref()? {
             (AestheticKind::ClipIqa, session_mutex) => {
-                Self::predict_clipiqa_raw(session_mutex, rgb)
+                let input_data = Self::prepare_clipiqa_input(rgb)?;
+                let tensor = Tensor::from_array(([1_usize, 3, 224, 224], input_data)).ok()?;
+                let mut session = session_mutex.lock().ok()?;
+                let outputs = session.run(ort::inputs![tensor]).ok()?;
+                if outputs.len() == 0 {
+                    return None;
+                }
+                let (_, values) = outputs[0].try_extract_tensor::<f32>().ok()?;
+                let raw = *values.first()?;
+                raw.is_finite().then(|| raw.clamp(0.0, 1.0))
             }
             _ => None,
         }
     }
 
-    fn predict_clipiqa_raw(session_mutex: &Mutex<Session>, rgb: &image::RgbImage) -> Option<f32> {
+    fn prepare_clipiqa_input(rgb: &image::RgbImage) -> Option<Vec<f32>> {
         const SIZE: usize = 224;
         const PLANE: usize = SIZE * SIZE;
         const MEAN: [f32; 3] = [0.481_454_66, 0.457_827_5, 0.408_210_73];
@@ -858,54 +976,18 @@ impl LoadedOnnxModels {
                     (chunk[channel] as f32 / 255.0 - MEAN[channel]) / STD[channel];
             }
         }
-        let tensor = Tensor::from_array(([1_usize, 3, SIZE, SIZE], input_data)).ok()?;
-        let mut session = session_mutex.lock().ok()?;
-        let outputs = session.run(ort::inputs![tensor]).ok()?;
-        if outputs.len() == 0 {
-            return None;
-        }
-        let (_, values) = outputs[0].try_extract_tensor::<f32>().ok()?;
-        let raw = *values.first()?;
-        raw.is_finite().then(|| raw.clamp(0.0, 1.0))
+        Some(input_data)
     }
 
-    /// NIMA MobileNet ONNX (`[1, 224, 224, 3]` NHWC).
-    fn predict_nima(session_mutex: &Mutex<Session>, rgb: &image::RgbImage) -> Option<u8> {
+    /// NIMA MobileNet ONNX (`[N, 224, 224, 3]` NHWC).
+    fn prepare_nima_input(rgb: &image::RgbImage) -> Option<Vec<f32>> {
         let (resized, _) = resize_rgb_letterbox(rgb, 224, 224, 128)?;
-        let input_data = resized
-            .into_iter()
-            .map(|px| (px as f32 / 127.5) - 1.0)
-            .collect::<Vec<_>>();
-        let tensor = Tensor::from_array(([1_usize, 224, 224, 3], input_data)).ok()?;
-
-        let mut session = session_mutex.lock().ok()?;
-        let outputs = session.run(ort::inputs![tensor]).ok()?;
-        if outputs.len() == 0 {
-            return None;
-        }
-        let (_, probs) = outputs[0].try_extract_tensor::<f32>().ok()?;
-        if probs.len() < 10 {
-            return None;
-        }
-        let mut expected = 0.0_f32;
-        let mut sum = 0.0_f32;
-        for (index, &prob) in probs.iter().take(10).enumerate() {
-            if !prob.is_finite() || prob < 0.0 {
-                return None;
-            }
-            expected += (index as f32 + 1.0) * prob;
-            sum += prob;
-        }
-        if !sum.is_finite() || sum <= 0.01 {
-            return None;
-        }
-        let mean_1_to_10 = expected / sum;
-        if !mean_1_to_10.is_finite() {
-            return None;
-        }
-        // Map typical AVA NIMA scores (~3.2–7.4) smoothly onto 0..100 for culling comparison.
-        let normalized = ((mean_1_to_10 - 3.0) / 4.2 * 100.0).clamp(0.0, 100.0);
-        Some(normalized.round() as u8)
+        Some(
+            resized
+                .into_iter()
+                .map(|px| (px as f32 / 127.5) - 1.0)
+                .collect(),
+        )
     }
 
     /// Detects human faces (UltraFace boxes, or SCRFD-10G boxes + eye landmarks).
@@ -1235,6 +1317,31 @@ impl LoadedOnnxModels {
 }
 
 /// Maps CLIP-IQA+ KonIQ quality (`0..=1`, typical photos ~0.25–0.85) onto `0..=100`.
+fn parse_nima_probs(probs: &[f32]) -> Option<u8> {
+    if probs.len() < 10 {
+        return None;
+    }
+    let mut expected = 0.0_f32;
+    let mut sum = 0.0_f32;
+    for (index, &prob) in probs.iter().take(10).enumerate() {
+        if !prob.is_finite() || prob < 0.0 {
+            return None;
+        }
+        expected += (index as f32 + 1.0) * prob;
+        sum += prob;
+    }
+    if !sum.is_finite() || sum <= 0.01 {
+        return None;
+    }
+    let mean_1_to_10 = expected / sum;
+    if !mean_1_to_10.is_finite() {
+        return None;
+    }
+    // Map typical AVA NIMA scores (~3.2–7.4) smoothly onto 0..100 for culling comparison.
+    let normalized = ((mean_1_to_10 - 3.0) / 4.2 * 100.0).clamp(0.0, 100.0);
+    Some(normalized.round() as u8)
+}
+
 fn clipiqa_to_score(raw: f32) -> u8 {
     ((raw - 0.20) / 0.65 * 100.0).clamp(0.0, 100.0).round() as u8
 }

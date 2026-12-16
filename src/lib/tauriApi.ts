@@ -24,6 +24,7 @@ import type {
   SemanticSearchMatch,
   SnapshotMergeResult,
   ThumbnailVariant,
+  VisualSimilarityCluster,
   XmpSyncResult,
 } from "../types/photo";
 
@@ -123,8 +124,12 @@ export const tauriApi = {
   downloadAiModels: (tier: AiTier = "standard") =>
     invoke<AiModelStatus>("download_ai_models", { tier }),
   deleteAiModels: (tier: AiTier = "standard") => invoke<AiModelStatus>("delete_ai_models", { tier }),
-  analyzeAssistance: (root: string, relativePaths: string[], tier: AiTier = "standard") =>
-    invoke<AssistanceResult[]>("analyze_assistance", { root, relativePaths, tier }),
+  analyzeAssistance: (
+    root: string,
+    relativePaths: string[],
+    tier: AiTier = "standard",
+    includeSemantic = true,
+  ) => invoke<AssistanceResult[]>("analyze_assistance", { root, relativePaths, tier, includeSemantic }),
   cachedAssistance: (root: string, tier: AiTier = "standard") =>
     invoke<AssistanceResult[]>("cached_assistance", { root, tier }),
 
@@ -137,6 +142,17 @@ export const tauriApi = {
     invoke<SemanticSearchMatch[]>("semantic_search_library", { root, query, limit: limit ?? 200 }),
   semanticIndexCount: (root: string) =>
     invoke<number>("semantic_index_count", { root }),
+  semanticLegacyIndexCount: (root: string) =>
+    invoke<number>("semantic_legacy_index_count", { root }),
+  findSimilarPhotos: (root: string, relativePath: string, limit?: number, minSimilarity?: number) =>
+    invoke<SemanticSearchMatch[]>("find_similar_photos", {
+      root,
+      relativePath,
+      limit: limit ?? 120,
+      minSimilarity: minSimilarity ?? 0.55,
+    }),
+  clusterVisualSimilarity: (root: string, threshold: number) =>
+    invoke<VisualSimilarityCluster[]>("cluster_visual_similarity", { root, threshold }),
 
   exportReportFile: (destination: string, content: string) =>
     invoke<void>("export_report_file", { destination, content }),

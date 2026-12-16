@@ -6,7 +6,9 @@ import {
   scanOrder,
   buildBurstGroups,
   buildLibraryItems,
+  buildVisualGroupsFromClusters,
   collapseBurstItems,
+  collapsePhotoStacks,
   galleryRowForIndex,
   selectionForItem,
   thumbnailCacheKeys,
@@ -151,5 +153,41 @@ describe("photo library model", () => {
     const expanded = collapseBurstItems(items, groups, new Map(), aiMap, new Set([groupId]));
     expect(expanded).toHaveLength(4);
     expect(expanded.every((item) => item.stackGroupId === undefined)).toBe(true);
+  });
+
+  it("builds visual similarity stacks from SigLIP 2 clusters and falls back to pHash when unindexed", () => {
+    const photos = [
+      photo("scene/a.JPG", "JPG"),
+      photo("scene/a.RAF", "RAF"),
+      photo("scene/b.JPG", "JPG"),
+      photo("scene/c.JPG", "JPG"),
+    ];
+    const items = buildLibraryItems(photos);
+    const aiMap = new Map<string, AssistanceResult>([
+      ["scene/a.JPG", { relativePath: "scene/a.JPG", blurHint: false, sharpnessScore: 70, qualityScore: 72, faceCount: 0, recommendedBest: false, similarGroup: "相似：scene/b.JPG", engine: "local-vision" }],
+      ["scene/b.JPG", { relativePath: "scene/b.JPG", blurHint: false, sharpnessScore: 88, qualityScore: 91, faceCount: 0, recommendedBest: true, similarGroup: "相似：scene/a.JPG", engine: "local-vision" }],
+    ]);
+
+    // SigLIP 2 clusters take precedence and deduplicate RAW+JPEG pairs cleanly.
+    const semanticResult = buildVisualGroupsFromClusters(
+      items,
+      [{ id: "visual:scene/a.JPG", paths: ["scene/a.JPG", "scene/a.RAF", "scene/b.JPG"] }],
+      aiMap,
+    );
+    expect(semanticResult.usedFallback).toBe(false);
+    expect(semanticResult.groups).toHaveLength(1);
+    expect(semanticResult.groups[0].photos.map((p) => p.relativePath)).toEqual(["scene/a.JPG", "scene/b.JPG"]);
+
+    const stacked = collapsePhotoStacks(items, semanticResult.groups, new Map(), aiMap, new Set(), "visual");
+    expect(stacked).toHaveLength(2);
+    expect(stacked[0].stackKind).toBe("visual");
+    expect(stacked[0].stackCount).toBe(2);
+    expect(stacked[0].primary.relativePath).toBe("scene/b.JPG");
+
+    // When no semantic clusters exist, fallback groups via pHash similarGroup hints.
+    const fallbackResult = buildVisualGroupsFromClusters(items, [], aiMap);
+    expect(fallbackResult.usedFallback).toBe(true);
+    expect(fallbackResult.groups).toHaveLength(1);
+    expect(fallbackResult.groups[0].photos.map((p) => p.relativePath)).toEqual(["scene/a.JPG", "scene/b.JPG"]);
   });
 });

@@ -2,16 +2,24 @@ use crate::{
     core::{
         ai::{AiState, AiTier, FaceBox, LoadedOnnxModels},
         db::{
-            read_ai_assistance_cache, read_indexed_photos, upsert_ai_assistance_cache,
-            CachedAssistanceFrame, DbState,
+            read_ai_assistance_cache, read_indexed_photos, semantic_file_versions,
+            upsert_ai_assistance_cache, upsert_semantic_embeddings, CachedAssistanceFrame,
+            CachedSemanticEmbedding, DbState,
         },
         paths::{library_photo_path, modified_at, unique_library_paths, worker_count},
+        semantic::{
+            preprocess_siglip2_image, LoadedSemanticModels, SemanticState,
+            SEMANTIC_MODEL_SIGNATURE, SIGLIP2_EMBEDDING_DIM,
+        },
         thumbnails::{
             extract_embedded_jpeg_preview, read_raw_exif_orientation, thumbnail_path,
             valid_thumbnail_cache,
         },
     },
-    models::{AiAnalysisProgress, AssistanceResult, FaceFocusMetric, ThumbnailVariant},
+    models::{
+        AiAnalysisProgress, AssistanceResult, FaceFocusMetric, SemanticIndexProgress,
+        ThumbnailVariant,
+    },
 };
 use fast_image_resize as fir;
 use image::ImageDecoder;
@@ -22,15 +30,13 @@ use std::{
     fs,
     io::Cursor,
     path::{Path, PathBuf},
-    sync::{
-        atomic::{AtomicUsize, Ordering},
-        Arc, LazyLock, Mutex,
-    },
+    sync::{mpsc, Arc, LazyLock},
     time::{Duration, Instant},
 };
 use tauri::Emitter;
 
 const ANALYSIS_MAX_EDGE: u32 = 512;
+const AI_BATCH_SIZE: usize = 8;
 
 static AI_POOL: LazyLock<ThreadPool> = LazyLock::new(|| {
     ThreadPoolBuilder::new()
@@ -499,74 +505,149 @@ impl AnalyzedFrame {
     }
 }
 
-fn analyze_single_frame(
+struct PreparedAssistanceFrame {
+    relative_path: String,
+    size: u64,
+    mtime: u64,
+    hash: u64,
+    exposure_score: f32,
+    exposure_hint: Option<String>,
+    composition_score: f32,
+    subject_sharpness: f32,
+    face_sharpness: Option<f32>,
+    blink_hint: bool,
+    faces: Vec<FaceFocusMetric>,
+    aesthetic_input: Option<Vec<f32>>,
+}
+
+struct PreparedWorkItem {
+    relative_path: String,
+    size: u64,
+    mtime: u64,
+    assistance: Option<PreparedAssistanceFrame>,
+    semantic_tensor: Option<Vec<f32>>,
+}
+
+fn prepare_work_item(
     root: &Path,
     relative_path: String,
     size: u64,
     mtime: u64,
+    need_assistance: bool,
+    need_semantic: bool,
     models: Option<&LoadedOnnxModels>,
-) -> Option<AnalyzedFrame> {
-    let original = library_photo_path(root, &relative_path).ok()?;
-    let source = preferred_analysis_source(root, &relative_path, &original);
-    let rgb = decode_rgb_for_analysis(&source)?;
-    let (width, height) = rgb.dimensions();
-    let luma = rgb_to_luma(&rgb);
-    let hash = compute_dhash(&rgb);
+) -> PreparedWorkItem {
+    let decoded_rgb = library_photo_path(root, &relative_path)
+        .ok()
+        .map(|original| preferred_analysis_source(root, &relative_path, &original))
+        .and_then(|source| decode_rgb_for_analysis(&source));
 
-    let (subject_sharpness, focus_ratio) =
-        subject_sharpness_score(&luma, width as usize, height as usize);
-    let (exposure_score, exposure_hint, color_score) = evaluate_exposure_and_color(&rgb, &luma);
-    let composition_score =
-        (0.55 * color_score + 0.45 * (focus_ratio * 100.0).clamp(20.0, 95.0)).clamp(0.0, 100.0);
-
-    let detected_faces = models
-        .map(|loaded| loaded.detect_faces(&rgb))
-        .unwrap_or_default();
-    let (faces, face_sharpness, blink_hint) = evaluate_faces(
-        &rgb,
-        &luma,
-        width as usize,
-        height as usize,
-        &detected_faces,
-        models,
-    );
-    let face_count = faces.len().min(u8::MAX as usize) as u8;
-
-    let aesthetic_score = models.and_then(|loaded| loaded.predict_aesthetic_score(&rgb));
-
-    let effective_sharpness = match face_sharpness {
-        Some(face_s) => 0.70 * face_s + 0.30 * subject_sharpness,
-        None => subject_sharpness,
+    let Some(rgb) = decoded_rgb else {
+        return PreparedWorkItem {
+            relative_path,
+            size,
+            mtime,
+            assistance: None,
+            semantic_tensor: None,
+        };
     };
 
-    let face_blurry = face_sharpness.is_some_and(|score| score < 30.0);
+    let semantic_tensor = if need_semantic {
+        preprocess_siglip2_image(&rgb).ok()
+    } else {
+        None
+    };
+
+    let assistance = if need_assistance {
+        let (width, height) = rgb.dimensions();
+        let luma = rgb_to_luma(&rgb);
+        let hash = compute_dhash(&rgb);
+        let (subject_sharpness, focus_ratio) =
+            subject_sharpness_score(&luma, width as usize, height as usize);
+        let (exposure_score, exposure_hint, color_score) = evaluate_exposure_and_color(&rgb, &luma);
+        let composition_score =
+            (0.55 * color_score + 0.45 * (focus_ratio * 100.0).clamp(20.0, 95.0)).clamp(0.0, 100.0);
+
+        let detected_faces = models
+            .map(|loaded| loaded.detect_faces(&rgb))
+            .unwrap_or_default();
+        let (faces, face_sharpness, blink_hint) = evaluate_faces(
+            &rgb,
+            &luma,
+            width as usize,
+            height as usize,
+            &detected_faces,
+            models,
+        );
+        let aesthetic_input = models.and_then(|loaded| loaded.prepare_aesthetic_input(&rgb));
+
+        Some(PreparedAssistanceFrame {
+            relative_path: relative_path.clone(),
+            size,
+            mtime,
+            hash,
+            exposure_score,
+            exposure_hint,
+            composition_score,
+            subject_sharpness,
+            face_sharpness,
+            blink_hint,
+            faces,
+            aesthetic_input,
+        })
+    } else {
+        None
+    };
+
+    PreparedWorkItem {
+        relative_path,
+        size,
+        mtime,
+        assistance,
+        semantic_tensor,
+    }
+}
+
+fn finalize_prepared_frame(
+    frame: PreparedAssistanceFrame,
+    aesthetic_score: Option<u8>,
+    models: Option<&LoadedOnnxModels>,
+) -> AnalyzedFrame {
+    let face_count = frame.faces.len().min(u8::MAX as usize) as u8;
+    let effective_sharpness = match frame.face_sharpness {
+        Some(face_s) => 0.70 * face_s + 0.30 * frame.subject_sharpness,
+        None => frame.subject_sharpness,
+    };
+
+    let face_blurry = frame.face_sharpness.is_some_and(|score| score < 30.0);
     let blur_hint = face_blurry || effective_sharpness < 32.0;
 
     let mut composite = if let Some(aesthetic) = aesthetic_score {
         0.40 * effective_sharpness
             + 0.35 * aesthetic as f32
-            + 0.15 * exposure_score
-            + 0.10 * composition_score
+            + 0.15 * frame.exposure_score
+            + 0.10 * frame.composition_score
     } else {
-        0.52 * effective_sharpness + 0.24 * exposure_score + 0.24 * composition_score
+        0.52 * effective_sharpness + 0.24 * frame.exposure_score + 0.24 * frame.composition_score
     };
     if blur_hint {
         composite = (composite * 0.68).min(48.0);
     }
-    if blink_hint {
+    if frame.blink_hint {
         composite = (composite * 0.72).min(54.0);
     }
-    let eyes_confirmed_open =
-        !faces.is_empty() && !blink_hint && faces.iter().any(|face| face.eye_open_prob.is_some());
-    if face_sharpness.is_some_and(|score| score >= 58.0) && !blur_hint && !blink_hint {
+    let eyes_confirmed_open = !frame.faces.is_empty()
+        && !frame.blink_hint
+        && frame.faces.iter().any(|face| face.eye_open_prob.is_some());
+    if frame.face_sharpness.is_some_and(|score| score >= 58.0) && !blur_hint && !frame.blink_hint {
         composite = (composite + if eyes_confirmed_open { 7.0 } else { 5.0 }).min(100.0);
     }
 
-    let focus_note = if blink_hint {
+    let focus_note = if frame.blink_hint {
         Some("疑似閉眼".into())
     } else if face_blurry {
         Some("人像主體失焦".into())
-    } else if face_sharpness.is_some_and(|score| score >= 58.0) {
+    } else if frame.face_sharpness.is_some_and(|score| score >= 58.0) {
         Some(
             if eyes_confirmed_open {
                 "人像清晰 · 睜眼"
@@ -581,7 +662,7 @@ fn analyze_single_frame(
         None
     };
 
-    let eye_hint = if blink_hint {
+    let eye_hint = if frame.blink_hint {
         Some("疑似閉眼".into())
     } else if face_blurry {
         Some("臉部區域偏模糊".into())
@@ -596,24 +677,24 @@ fn analyze_single_frame(
         .map(|loaded| loaded.model_signature.clone())
         .unwrap_or_else(|| "v1:local-vision".into());
 
-    Some(AnalyzedFrame {
-        relative_path,
-        size,
-        modified_at: mtime,
-        hash,
+    AnalyzedFrame {
+        relative_path: frame.relative_path,
+        size: frame.size,
+        modified_at: frame.mtime,
+        hash: frame.hash,
         blur_hint,
-        blink_hint,
-        exposure_hint,
+        blink_hint: frame.blink_hint,
+        exposure_hint: frame.exposure_hint,
         eye_hint,
         sharpness_score: effective_sharpness.round().clamp(0.0, 100.0) as u8,
         aesthetic_score,
         quality_score: composite.round().clamp(0.0, 100.0) as u8,
         face_count,
-        faces,
+        faces: frame.faces,
         focus_note,
         engine,
         model_signature,
-    })
+    }
 }
 
 struct SimilarityNode {
@@ -877,6 +958,7 @@ pub fn load_cached_library_assistance(
     Ok(finalize_assistance_results(frames))
 }
 
+#[cfg(test)]
 pub fn analyze_library_assistance(
     root_path: &Path,
     relative_paths: Vec<String>,
@@ -885,10 +967,38 @@ pub fn analyze_library_assistance(
     db: Option<&DbState>,
     app: Option<&tauri::AppHandle>,
 ) -> Result<Vec<AssistanceResult>, String> {
+    analyze_library_assistance_with_semantic(
+        root_path,
+        relative_paths,
+        ai_state,
+        tier,
+        None,
+        false,
+        db,
+        app,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn analyze_library_assistance_with_semantic(
+    root_path: &Path,
+    relative_paths: Vec<String>,
+    ai_state: Option<&AiState>,
+    tier: AiTier,
+    semantic_state: Option<&SemanticState>,
+    include_semantic: bool,
+    db: Option<&DbState>,
+    app: Option<&tauri::AppHandle>,
+) -> Result<Vec<AssistanceResult>, String> {
     let paths = unique_library_paths(root_path, relative_paths)?;
     let total = paths.len();
     let root_display = root_path.to_string_lossy().into_owned();
     let loaded_models = ai_state.and_then(|state| state.load_models(tier));
+    let semantic_models: Option<Arc<LoadedSemanticModels>> = if include_semantic {
+        semantic_state.and_then(SemanticState::load_models_if_installed)
+    } else {
+        None
+    };
     let engine_id = loaded_models
         .as_ref()
         .map(|models| models.engine_id.clone())
@@ -908,8 +1018,27 @@ pub fn analyze_library_assistance(
         })
         .unwrap_or_default();
 
+    let existing_semantics = if semantic_models.is_some() {
+        db.and_then(|state| {
+            state
+                .with_manifest(root_path, |connection, _| {
+                    semantic_file_versions(
+                        connection,
+                        SEMANTIC_MODEL_SIGNATURE,
+                        SIGLIP2_EMBEDDING_DIM,
+                    )
+                })
+                .ok()
+        })
+        .unwrap_or_default()
+    } else {
+        HashMap::new()
+    };
+
     let mut cached_frames = Vec::new();
-    let mut pending_paths: Vec<(String, u64, u64)> = Vec::new();
+    let mut pending_items: Vec<(String, u64, u64, bool, bool)> = Vec::new();
+    let mut semantic_valid_count = 0_usize;
+
     for relative_path in paths {
         let Ok(photo_path) = library_photo_path(root_path, &relative_path) else {
             continue;
@@ -919,20 +1048,34 @@ pub fn analyze_library_assistance(
         };
         let size = metadata.len();
         let mtime = modified_at(&metadata);
-        if let Some(cached) = cached_map.get(&relative_path) {
-            if cached.size == size
+        let assistance_cached = cached_map.get(&relative_path).filter(|cached| {
+            cached.size == size
                 && cached.modified_at == mtime
                 && cached.engine == engine_id
                 && cached.model_signature == model_signature
-            {
-                cached_frames.push(AnalyzedFrame::from(cached.clone()));
-                continue;
-            }
+        });
+        let need_assistance = assistance_cached.is_none();
+        if let Some(cached) = assistance_cached {
+            cached_frames.push(AnalyzedFrame::from(cached.clone()));
         }
-        pending_paths.push((relative_path, size, mtime));
+
+        let need_semantic = if semantic_models.is_some() {
+            if existing_semantics.get(&relative_path) == Some(&(size, mtime)) {
+                semantic_valid_count += 1;
+                false
+            } else {
+                true
+            }
+        } else {
+            false
+        };
+
+        if need_assistance || need_semantic {
+            pending_items.push((relative_path, size, mtime, need_assistance, need_semantic));
+        }
     }
 
-    let initial_processed = cached_frames.len();
+    let initial_processed = total.saturating_sub(pending_items.len());
     if let Some(app_handle) = app {
         let _ = app_handle.emit(
             "cadris://ai-analysis-progress",
@@ -941,70 +1084,223 @@ pub fn analyze_library_assistance(
                 processed: initial_processed.min(total),
                 total,
                 engine: engine_id.clone(),
-                done: total == 0 || pending_paths.is_empty(),
+                done: total == 0 || pending_items.is_empty(),
             },
         );
+        if semantic_models.is_some() && !pending_items.is_empty() {
+            let _ = app_handle.emit(
+                "cadris://semantic-index-progress",
+                SemanticIndexProgress {
+                    root: root_display.clone(),
+                    processed: semantic_valid_count.min(total),
+                    total,
+                    indexed: semantic_valid_count,
+                    done: false,
+                },
+            );
+        }
     }
 
-    let processed = Arc::new(AtomicUsize::new(initial_processed));
-    let last_emit = Arc::new(Mutex::new(Instant::now()));
+    let mut new_frames = Vec::new();
+    let mut newly_computed_semantics = 0_usize;
 
-    let new_frames = if pending_paths.is_empty() {
-        Vec::new()
-    } else {
-        AI_POOL.install(|| {
-            pending_paths
-                .into_par_iter()
-                .filter_map(|(relative_path, size, mtime)| {
-                    let analyzed = analyze_single_frame(
-                        root_path,
-                        relative_path,
-                        size,
-                        mtime,
+    if !pending_items.is_empty() {
+        let (tx, rx) = mpsc::sync_channel::<PreparedWorkItem>(AI_BATCH_SIZE * 2);
+        let root_owned = root_path.to_path_buf();
+        let producer_models = loaded_models.clone();
+
+        let producer = std::thread::spawn(move || {
+            AI_POOL.install(|| {
+                pending_items.into_par_iter().for_each_with(
+                    tx,
+                    |sender, (relative_path, size, mtime, need_assistance, need_semantic)| {
+                        let item = prepare_work_item(
+                            &root_owned,
+                            relative_path,
+                            size,
+                            mtime,
+                            need_assistance,
+                            need_semantic,
+                            producer_models.as_deref(),
+                        );
+                        let _ = sender.send(item);
+                    },
+                );
+            });
+        });
+
+        let mut processed = initial_processed;
+        let mut batch_buffer: Vec<PreparedWorkItem> = Vec::with_capacity(AI_BATCH_SIZE);
+        let mut pending_db_assistance: Vec<CachedAssistanceFrame> = Vec::with_capacity(24);
+        let mut pending_db_semantic: Vec<CachedSemanticEmbedding> = Vec::with_capacity(24);
+        let mut last_emit = Instant::now();
+
+        let flush_batch = |batch: &mut Vec<PreparedWorkItem>,
+                           new_frames: &mut Vec<AnalyzedFrame>,
+                           pending_db_assistance: &mut Vec<CachedAssistanceFrame>,
+                           pending_db_semantic: &mut Vec<CachedSemanticEmbedding>,
+                           newly_computed_semantics: &mut usize,
+                           semantic_valid_count: &mut usize| {
+            if batch.is_empty() {
+                return;
+            }
+            let items = std::mem::take(batch);
+
+            // 1) Batched aesthetic inference for all items requiring quality analysis.
+            let mut assist_frames: Vec<PreparedAssistanceFrame> = Vec::new();
+            let mut aesthetic_inputs: Vec<Option<Vec<f32>>> = Vec::new();
+            let mut semantic_meta: Vec<(String, u64, u64)> = Vec::new();
+            let mut semantic_tensors: Vec<Vec<f32>> = Vec::new();
+
+            for item in items {
+                if let Some(mut assist) = item.assistance {
+                    aesthetic_inputs.push(assist.aesthetic_input.take());
+                    assist_frames.push(assist);
+                }
+                if let Some(tensor) = item.semantic_tensor {
+                    semantic_meta.push((item.relative_path, item.size, item.mtime));
+                    semantic_tensors.push(tensor);
+                }
+            }
+
+            if !assist_frames.is_empty() {
+                let scores = match loaded_models.as_deref() {
+                    Some(models) => models.predict_aesthetic_scores_from_inputs(&aesthetic_inputs),
+                    None => vec![None; assist_frames.len()],
+                };
+                for (prepared, aesthetic_score) in assist_frames.into_iter().zip(scores) {
+                    let analyzed = finalize_prepared_frame(
+                        prepared,
+                        aesthetic_score,
                         loaded_models.as_deref(),
                     );
-                    let done_count = processed.fetch_add(1, Ordering::Relaxed) + 1;
-                    if let Some(app_handle) = app {
-                        let should_emit = done_count >= total
-                            || last_emit
-                                .try_lock()
-                                .map(|mut ts| {
-                                    if ts.elapsed() >= Duration::from_millis(100) {
-                                        *ts = Instant::now();
-                                        true
-                                    } else {
-                                        false
+                    pending_db_assistance.push(analyzed.to_cached());
+                    new_frames.push(analyzed);
+                }
+            }
+
+            // 2) Batched SigLIP 2 visual inference on the SAME decoded pixels (zero double-decode!).
+            if !semantic_tensors.is_empty() {
+                if let Some(sem_models) = semantic_models.as_deref() {
+                    let embeddings = match sem_models.embed_preprocessed_batch(&semantic_tensors) {
+                        Ok(vectors) => vectors,
+                        Err(_) => {
+                            let mut out = Vec::with_capacity(semantic_tensors.len());
+                            for tensor in &semantic_tensors {
+                                if let Ok(mut single) = sem_models
+                                    .embed_preprocessed_batch(std::slice::from_ref(tensor))
+                                {
+                                    if let Some(vec) = single.pop() {
+                                        out.push(vec);
                                     }
-                                })
-                                .unwrap_or(false);
-                        if should_emit {
-                            let _ = app_handle.emit(
-                                "cadris://ai-analysis-progress",
-                                AiAnalysisProgress {
-                                    root: root_display.clone(),
-                                    processed: done_count.min(total),
-                                    total,
-                                    engine: engine_id.clone(),
-                                    done: false,
-                                },
-                            );
+                                }
+                            }
+                            out
+                        }
+                    };
+                    if embeddings.len() == semantic_meta.len() {
+                        for ((relative_path, size, mtime), embedding) in
+                            semantic_meta.into_iter().zip(embeddings)
+                        {
+                            pending_db_semantic.push(CachedSemanticEmbedding {
+                                relative_path,
+                                size,
+                                modified_at: mtime,
+                                model_signature: SEMANTIC_MODEL_SIGNATURE.into(),
+                                embedding,
+                            });
+                            *newly_computed_semantics += 1;
+                            *semantic_valid_count += 1;
                         }
                     }
-                    analyzed
-                })
-                .collect::<Vec<_>>()
-        })
-    };
+                }
+            }
+        };
 
-    if let Some(db_state) = db {
-        if !new_frames.is_empty() {
-            let entries = new_frames
-                .iter()
-                .map(AnalyzedFrame::to_cached)
-                .collect::<Vec<_>>();
-            let _ = db_state.with_manifest(root_path, |connection, _| {
-                upsert_ai_assistance_cache(connection, &entries)
-            });
+        for item in rx {
+            processed += 1;
+            batch_buffer.push(item);
+            if batch_buffer.len() >= AI_BATCH_SIZE {
+                flush_batch(
+                    &mut batch_buffer,
+                    &mut new_frames,
+                    &mut pending_db_assistance,
+                    &mut pending_db_semantic,
+                    &mut newly_computed_semantics,
+                    &mut semantic_valid_count,
+                );
+            }
+
+            if let Some(db_state) = db {
+                if pending_db_assistance.len() >= 24 {
+                    let entries = std::mem::take(&mut pending_db_assistance);
+                    let _ = db_state.with_manifest(root_path, |connection, _| {
+                        upsert_ai_assistance_cache(connection, &entries)
+                    });
+                }
+                if pending_db_semantic.len() >= 24 {
+                    let entries = std::mem::take(&mut pending_db_semantic);
+                    let _ = db_state.with_manifest(root_path, |connection, _| {
+                        upsert_semantic_embeddings(connection, &entries)
+                    });
+                }
+            }
+
+            if let Some(app_handle) = app {
+                if processed >= total || last_emit.elapsed() >= Duration::from_millis(120) {
+                    last_emit = Instant::now();
+                    let _ = app_handle.emit(
+                        "cadris://ai-analysis-progress",
+                        AiAnalysisProgress {
+                            root: root_display.clone(),
+                            processed: processed.min(total),
+                            total,
+                            engine: engine_id.clone(),
+                            done: false,
+                        },
+                    );
+                    if semantic_models.is_some() {
+                        let _ = app_handle.emit(
+                            "cadris://semantic-index-progress",
+                            SemanticIndexProgress {
+                                root: root_display.clone(),
+                                processed: processed.min(total),
+                                total,
+                                indexed: semantic_valid_count,
+                                done: false,
+                            },
+                        );
+                    }
+                }
+            }
+        }
+
+        let _ = producer.join();
+        flush_batch(
+            &mut batch_buffer,
+            &mut new_frames,
+            &mut pending_db_assistance,
+            &mut pending_db_semantic,
+            &mut newly_computed_semantics,
+            &mut semantic_valid_count,
+        );
+
+        if let Some(db_state) = db {
+            if !pending_db_assistance.is_empty() {
+                let _ = db_state.with_manifest(root_path, |connection, _| {
+                    upsert_ai_assistance_cache(connection, &pending_db_assistance)
+                });
+            }
+            if !pending_db_semantic.is_empty() {
+                let _ = db_state.with_manifest(root_path, |connection, _| {
+                    upsert_semantic_embeddings(connection, &pending_db_semantic)
+                });
+            }
+        }
+        if newly_computed_semantics > 0 {
+            if let Some(sem_state) = semantic_state {
+                sem_state.invalidate_vector_cache(Some(root_path));
+            }
         }
     }
 
@@ -1019,13 +1315,25 @@ pub fn analyze_library_assistance(
         let _ = app_handle.emit(
             "cadris://ai-analysis-progress",
             AiAnalysisProgress {
-                root: root_display,
+                root: root_display.clone(),
                 processed: total,
                 total,
                 engine: engine_id,
                 done: true,
             },
         );
+        if semantic_models.is_some() {
+            let _ = app_handle.emit(
+                "cadris://semantic-index-progress",
+                SemanticIndexProgress {
+                    root: root_display,
+                    processed: total,
+                    total,
+                    indexed: semantic_valid_count,
+                    done: true,
+                },
+            );
+        }
     }
 
     Ok(result)

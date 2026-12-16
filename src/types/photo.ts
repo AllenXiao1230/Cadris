@@ -3,6 +3,7 @@ export type ColorLabel = "none" | "red" | "yellow" | "blue" | "purple";
 export type View = "grid" | "loupe" | "compare";
 export type GridMode = "square" | "photo";
 export type PreviewProfile = "speed" | "balanced" | "quality";
+export type StackMode = "none" | "burst" | "visual";
 export type SortOption = "name-asc" | "name-desc" | "captured-newest" | "captured-oldest" | "rating-desc" | "quality-desc";
 export type ShortcutAction =
   | "keep"
@@ -88,6 +89,7 @@ export type LibraryItem = {
   primary: Photo;
   photos: Photo[];
   stackGroupId?: string;
+  stackKind?: "burst" | "visual";
   stackCount?: number;
   stackMembers?: Photo[];
 };
@@ -292,4 +294,8 @@ export type SemanticIndexResult = {
 export type SemanticSearchMatch = {
   relativePath: string;
   score: number;
+};
+export type VisualSimilarityCluster = {
+  id: string;
+  paths: string[];
 };

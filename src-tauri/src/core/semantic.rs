@@ -2,11 +2,11 @@ use crate::{
     core::{
         ai::{build_download_agent, ensure_ort_env, file_blake3_hex},
         db::{
-            count_semantic_embeddings, read_indexed_photos, semantic_file_versions,
-            upsert_semantic_embeddings, visit_semantic_embeddings, CachedSemanticEmbedding,
-            DbState,
+            count_legacy_semantic_embeddings, count_semantic_embeddings, load_semantic_embeddings,
+            read_indexed_photos, semantic_file_versions, upsert_semantic_embeddings,
+            CachedSemanticEmbedding, DbState,
         },
-        paths::{library_photo_path, modified_at, unique_library_paths},
+        paths::{library_photo_path, modified_at, unique_library_paths, worker_count},
         thumbnails::{
             extract_embedded_jpeg_preview, read_raw_exif_orientation, thumbnail_path,
             valid_thumbnail_cache,
@@ -14,7 +14,7 @@ use crate::{
     },
     models::{
         AiDownloadProgress, AiModelInfo, SemanticIndexProgress, SemanticIndexResult,
-        SemanticModelStatus, SemanticSearchMatch, ThumbnailVariant,
+        SemanticModelStatus, SemanticSearchMatch, ThumbnailVariant, VisualSimilarityCluster,
     },
 };
 use fast_image_resize as fir;
@@ -23,28 +23,42 @@ use ort::{
     session::{builder::GraphOptimizationLevel, Session},
     value::Tensor,
 };
+use rayon::prelude::*;
 use std::{
     cell::RefCell,
     collections::HashMap,
     fs,
     io::{Cursor, Read, Write},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{mpsc, Arc, Mutex, OnceLock},
     time::Instant,
 };
 use tauri::Emitter;
+use tokenizers::{EncodeOptions, Tokenizer};
 
 thread_local! {
     static SEMANTIC_RESIZER: RefCell<fir::Resizer> = RefCell::new(fir::Resizer::new());
 }
 
-const CLIP_IMAGE_SIZE: u32 = 224;
-const CLIP_MAX_TOKENS: usize = 77;
-const CLIP_BOS_TOKEN: i64 = 49_406;
-const CLIP_EOS_TOKEN: i64 = 49_407;
-const CLIP_MEAN: [f32; 3] = [0.481_454_66, 0.457_827_5, 0.408_210_73];
-const CLIP_STD: [f32; 3] = [0.268_629_54, 0.261_302_6, 0.275_777_1];
-pub const SEMANTIC_MODEL_SIGNATURE: &str = "clip-vit-b32-int8-v1";
+pub const SIGLIP2_IMAGE_SIZE: u32 = 224;
+pub const SIGLIP2_MAX_TOKENS: usize = 64;
+pub const SIGLIP2_EMBEDDING_DIM: usize = 768;
+const SIGLIP2_PAD_TOKEN_ID: i64 = 0;
+const SIGLIP2_EOS_TOKEN_ID: i64 = 1;
+const SIGLIP2_MIN_TEXT_SCORE: f32 = 0.05;
+const SIGLIP2_MAX_QUERY_CHARS: usize = 512;
+const SPARSE_NEIGHBOR_FLOOR: f32 = 0.70;
+const SPARSE_NEIGHBOR_CAP: usize = 24;
+const MAX_PAIRWISE_CLUSTER_ITEMS: usize = 12_000;
+const LARGE_LIBRARY_WINDOW: usize = 512;
+pub const SEMANTIC_BATCH_SIZE: usize = 12;
+pub const SEMANTIC_MODEL_SIGNATURE: &str = "siglip2-base-p16-224-int8-v1";
+
+const LEGACY_CLIP_FILES: [&str; 3] = [
+    "clip_vit_b32_vision_int8.onnx",
+    "clip_vit_b32_text_int8.onnx",
+    "clip_tokenizer.json",
+];
 
 #[derive(Clone, Copy)]
 struct SemanticSpec {
@@ -57,308 +71,275 @@ struct SemanticSpec {
     blake3_hex: &'static str,
 }
 
-const CLIP_VISION_SPEC: SemanticSpec = SemanticSpec {
-    id: "clip-vision-int8",
-    file_name: "clip_vit_b32_vision_int8.onnx",
-    name: "CLIP ViT-B/32 視覺編碼器（INT8）",
-    description: "將每張照片轉換為 512 維本機語意向量並快取於圖庫 SQLite（MIT 授權）",
-    url: "https://huggingface.co/Xenova/clip-vit-base-patch32/resolve/6b7c523703ae26e39be4b03774966f8571c7f523/onnx/vision_model_int8.onnx",
-    size_bytes: 88_648_877,
-    blake3_hex: "124aafa8a57cd8f7dbe4714aaed642adf47539a960a65397f036f32207ddb3b7",
+const SIGLIP2_VISION_SPEC: SemanticSpec = SemanticSpec {
+    id: "siglip2-vision-int8",
+    file_name: "siglip2_base_p16_224_vision_int8.onnx",
+    name: "SigLIP 2 Base 視覺編碼器（INT8）",
+    description: "將照片轉換為 768 維多語語意向量（f16 快取於 SQLite），同時驅動搜尋與視覺分群（Apache 2.0）",
+    url: "https://huggingface.co/onnx-community/siglip2-base-patch16-224-ONNX/resolve/dedd1e35000301332db9d8d769b3c0f9d5af72ad/onnx/vision_model_int8.onnx",
+    size_bytes: 94_553_333,
+    blake3_hex: "85bfb080c82005a4423e3ddfac21ebd9e615499fca70fed7cb553eb296832ba2",
 };
 
-const CLIP_TEXT_SPEC: SemanticSpec = SemanticSpec {
-    id: "clip-text-int8",
-    file_name: "clip_vit_b32_text_int8.onnx",
-    name: "CLIP ViT-B/32 文字編碼器（INT8）",
-    description: "將自然語言搜尋詞轉換為 512 維向量，毫秒內比對全圖庫照片語意",
-    url: "https://huggingface.co/Xenova/clip-vit-base-patch32/resolve/6b7c523703ae26e39be4b03774966f8571c7f523/onnx/text_model_int8.onnx",
-    size_bytes: 64_070_791,
-    blake3_hex: "284baec104d1ff19d92496cb382f9ad1854eb8837bb1507ded4a3b12768ed9f7",
+const SIGLIP2_TEXT_SPEC: SemanticSpec = SemanticSpec {
+    id: "siglip2-text-int8",
+    file_name: "siglip2_base_p16_224_text_int8.onnx",
+    name: "SigLIP 2 Base 多語文字編碼器（INT8）",
+    description: "原生支援繁簡中文、英文與日文自然語言描述，毫秒內比對全圖庫照片語意",
+    url: "https://huggingface.co/onnx-community/siglip2-base-patch16-224-ONNX/resolve/dedd1e35000301332db9d8d769b3c0f9d5af72ad/onnx/text_model_int8.onnx",
+    size_bytes: 283_438_275,
+    blake3_hex: "a5c20b92a1217d4001c0f499e48e57c7f1f95eec59510dea87d62953b4008833",
 };
 
-const CLIP_TOKENIZER_SPEC: SemanticSpec = SemanticSpec {
-    id: "clip-tokenizer",
-    file_name: "clip_tokenizer.json",
-    name: "CLIP BPE 詞彙表",
-    description: "OpenAI CLIP Byte-Level BPE 斷詞字典（49,408 詞彙）",
-    url: "https://huggingface.co/Xenova/clip-vit-base-patch32/resolve/6b7c523703ae26e39be4b03774966f8571c7f523/tokenizer.json",
-    size_bytes: 2_224_119,
-    blake3_hex: "fce83ce4401d6659642c31e4d7f78b926b83e5f8f091be7f827c32f580d44712",
+const SIGLIP2_TOKENIZER_SPEC: SemanticSpec = SemanticSpec {
+    id: "siglip2-tokenizer",
+    file_name: "siglip2_tokenizer.json",
+    name: "SigLIP 2 多語分詞器",
+    description: "Gemma 256K 多語詞彙表，完整覆蓋繁簡中文、日文與英文細粒度描述",
+    url: "https://huggingface.co/onnx-community/siglip2-base-patch16-224-ONNX/resolve/dedd1e35000301332db9d8d769b3c0f9d5af72ad/tokenizer.json",
+    size_bytes: 34_363_039,
+    blake3_hex: "8a31cc8f07b9c073ae104d8c79302f5e325cd4e73df81cde2f7e07d05bf1bdab",
 };
 
-const SEMANTIC_SPECS: [SemanticSpec; 3] = [CLIP_VISION_SPEC, CLIP_TEXT_SPEC, CLIP_TOKENIZER_SPEC];
+const SEMANTIC_SPECS: [SemanticSpec; 3] = [
+    SIGLIP2_VISION_SPEC,
+    SIGLIP2_TEXT_SPEC,
+    SIGLIP2_TOKENIZER_SPEC,
+];
 
-#[derive(serde::Deserialize)]
-struct RawTokenizerFile {
-    model: RawTokenizerModel,
+pub struct Siglip2Tokenizer {
+    inner: Tokenizer,
 }
 
-#[derive(serde::Deserialize)]
-struct RawTokenizerModel {
-    vocab: HashMap<String, i64>,
-    merges: Vec<String>,
-}
-
-pub struct ClipTokenizer {
-    vocab: HashMap<String, i64>,
-    bpe_ranks: HashMap<(String, String), usize>,
-    byte_encoder: [char; 256],
-}
-
-impl ClipTokenizer {
+impl Siglip2Tokenizer {
     pub fn from_file(path: &Path) -> Result<Self, String> {
-        let raw =
-            fs::read_to_string(path).map_err(|error| format!("無法讀取 CLIP 詞彙表：{error}"))?;
-        let parsed: RawTokenizerFile =
-            serde_json::from_str(&raw).map_err(|error| format!("無法解析 CLIP 詞彙表：{error}"))?;
-        let mut bpe_ranks = HashMap::with_capacity(parsed.model.merges.len());
-        for (rank, line) in parsed.model.merges.into_iter().enumerate() {
-            if let Some((left, right)) = line.split_once(' ') {
-                bpe_ranks.insert((left.to_string(), right.to_string()), rank);
-            }
-        }
-        Ok(Self {
-            vocab: parsed.model.vocab,
-            bpe_ranks,
-            byte_encoder: build_gpt2_byte_encoder(),
-        })
+        let inner = tokenizers::from_file(path)
+            .map_err(|error| format!("無法載入 SigLIP 2 分詞器：{error}"))?;
+        Ok(Self { inner })
     }
 
-    fn bpe_word(&self, raw_word: &str) -> Vec<String> {
-        let mut symbols: Vec<String> = raw_word
-            .as_bytes()
-            .iter()
-            .map(|&byte| self.byte_encoder[byte as usize].to_string())
-            .collect();
-        if let Some(last) = symbols.last_mut() {
-            last.push_str("</w>");
+    pub fn encode(&self, text: &str) -> Result<Vec<i64>, String> {
+        // Cap query length before lowercasing/BPE tokenization (SigLIP 2 only uses 64 tokens).
+        let bounded: String = text.trim().chars().take(SIGLIP2_MAX_QUERY_CHARS).collect();
+        let normalized = bounded.to_lowercase();
+        let encodings = self
+            .inner
+            .encode(normalized.as_str(), &EncodeOptions::default())
+            .wait()
+            .map_err(|error| format!("無法對搜尋詞分詞：{error}"))?;
+        let raw_ids = encodings
+            .first()
+            .map(|encoding| encoding.ids())
+            .unwrap_or(&[]);
+        let mut ids = Vec::with_capacity(SIGLIP2_MAX_TOKENS);
+        if raw_ids.len() > SIGLIP2_MAX_TOKENS {
+            ids.extend(
+                raw_ids[..SIGLIP2_MAX_TOKENS - 1]
+                    .iter()
+                    .map(|&id| i64::from(id)),
+            );
+            ids.push(SIGLIP2_EOS_TOKEN_ID);
         } else {
-            return Vec::new();
-        }
-        if symbols.len() <= 1 {
-            return symbols;
-        }
-        loop {
-            let mut best_rank = usize::MAX;
-            let mut best_pair: Option<(String, String)> = None;
-            for pair in symbols.windows(2) {
-                let key = (pair[0].clone(), pair[1].clone());
-                if let Some(&rank) = self.bpe_ranks.get(&key) {
-                    if rank < best_rank {
-                        best_rank = rank;
-                        best_pair = Some(key);
-                    }
-                }
+            ids.extend(raw_ids.iter().map(|&id| i64::from(id)));
+            if ids.is_empty() {
+                ids.push(SIGLIP2_EOS_TOKEN_ID);
             }
-            let Some((first, second)) = best_pair else {
-                break;
-            };
-            let mut merged = Vec::with_capacity(symbols.len());
-            let mut i = 0;
-            while i < symbols.len() {
-                if i + 1 < symbols.len() && symbols[i] == first && symbols[i + 1] == second {
-                    let mut combined = String::with_capacity(first.len() + second.len());
-                    combined.push_str(&first);
-                    combined.push_str(&second);
-                    merged.push(combined);
-                    i += 2;
-                } else {
-                    merged.push(symbols[i].clone());
-                    i += 1;
-                }
-            }
-            symbols = merged;
-            if symbols.len() <= 1 {
-                break;
+            while ids.len() < SIGLIP2_MAX_TOKENS {
+                ids.push(SIGLIP2_PAD_TOKEN_ID);
             }
         }
-        symbols
-    }
-
-    pub fn encode(&self, text: &str) -> Vec<i64> {
-        let lowered = text
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
-            .to_lowercase();
-        let words = pretokenize_clip(&lowered);
-        let mut ids = Vec::with_capacity(CLIP_MAX_TOKENS);
-        ids.push(CLIP_BOS_TOKEN);
-        for word in words {
-            for piece in self.bpe_word(&word) {
-                if ids.len() >= CLIP_MAX_TOKENS - 1 {
-                    break;
-                }
-                let id = self.vocab.get(&piece).copied().unwrap_or(CLIP_EOS_TOKEN);
-                ids.push(id);
-            }
-            if ids.len() >= CLIP_MAX_TOKENS - 1 {
-                break;
-            }
-        }
-        ids.push(CLIP_EOS_TOKEN);
-        ids
-    }
-}
-
-fn build_gpt2_byte_encoder() -> [char; 256] {
-    let mut table = ['\0'; 256];
-    let mut is_direct = [false; 256];
-    for byte in (b'!'..=b'~')
-        .chain(0xA1_u8..=0xAC_u8)
-        .chain(0xAE_u8..=0xFF_u8)
-    {
-        is_direct[byte as usize] = true;
-        table[byte as usize] = char::from(byte);
-    }
-    let mut extra = 0_u32;
-    for byte in 0_u16..=255 {
-        if !is_direct[byte as usize] {
-            table[byte as usize] = char::from_u32(256 + extra).unwrap_or(' ');
-            extra += 1;
-        }
-    }
-    table
-}
-
-fn pretokenize_clip(text: &str) -> Vec<String> {
-    let chars: Vec<char> = text.chars().collect();
-    let mut tokens = Vec::new();
-    let mut i = 0;
-    while i < chars.len() {
-        let ch = chars[i];
-        if ch.is_whitespace() {
-            i += 1;
-            continue;
-        }
-        // Contractions: 's, 't, 're, 've, 'm, 'll, 'd
-        if ch == '\'' {
-            let rest: String = chars[i..chars.len().min(i + 3)].iter().collect();
-            let matched = ["'re", "'ve", "'ll", "'s", "'t", "'m", "'d"]
-                .iter()
-                .find(|suffix| rest.starts_with(**suffix));
-            if let Some(suffix) = matched {
-                tokens.push((*suffix).to_string());
-                i += suffix.chars().count();
-                continue;
-            }
-        }
-        if ch.is_alphabetic() {
-            let start = i;
-            i += 1;
-            while i < chars.len() && chars[i].is_alphabetic() {
-                i += 1;
-            }
-            tokens.push(chars[start..i].iter().collect());
-        } else if ch.is_numeric() {
-            tokens.push(ch.to_string());
-            i += 1;
-        } else {
-            let start = i;
-            i += 1;
-            while i < chars.len()
-                && !chars[i].is_whitespace()
-                && !chars[i].is_alphabetic()
-                && !chars[i].is_numeric()
-            {
-                i += 1;
-            }
-            tokens.push(chars[start..i].iter().collect());
-        }
-    }
-    tokens
-}
-
-/// Expand common Traditional/Simplified Chinese photography query terms into English CLIP concepts
-/// while preserving any English words already entered by the user.
-pub fn expand_semantic_query(raw: &str) -> String {
-    const GLOSSARY: &[(&str, &str)] = &[
-        ("夕陽", "sunset golden hour warm light"),
-        ("日落", "sunset golden hour"),
-        ("日出", "sunrise dawn"),
-        ("海邊", "beach ocean sea coast"),
-        ("海灘", "beach sand ocean"),
-        ("大海", "ocean sea waves"),
-        ("人像", "portrait person"),
-        ("人物", "person people portrait"),
-        ("微笑", "smiling happy person"),
-        ("笑臉", "smiling happy face"),
-        ("特寫", "close up portrait macro"),
-        ("合照", "group photo people together"),
-        ("婚禮", "wedding bride groom"),
-        ("新娘", "bride wedding dress"),
-        ("兒童", "child kid"),
-        ("小孩", "child kid"),
-        ("夜景", "night city lights evening"),
-        ("夜晚", "night dark lights"),
-        ("街拍", "street photography urban city"),
-        ("城市", "city skyline buildings urban"),
-        ("建築", "architecture building"),
-        ("逆光", "backlit silhouette golden light"),
-        ("剪影", "silhouette backlit"),
-        ("黑白", "black and white monochrome"),
-        ("風景", "landscape scenery nature"),
-        ("山景", "mountain landscape peak"),
-        ("山脈", "mountains landscape"),
-        ("森林", "forest woods trees"),
-        ("樹木", "trees forest nature"),
-        ("花朵", "flowers blossom floral"),
-        ("櫻花", "cherry blossom pink flowers"),
-        ("雪景", "snow winter white landscape"),
-        ("雨天", "rain rainy wet street"),
-        ("貓咪", "cat kitten"),
-        ("小貓", "cat kitten"),
-        ("貓", "cat"),
-        ("狗狗", "dog puppy"),
-        ("小狗", "dog puppy"),
-        ("狗", "dog"),
-        ("寵物", "pet animal"),
-        ("鳥類", "bird wildlife"),
-        ("美食", "food meal dish"),
-        ("食物", "food dish"),
-        ("咖啡", "coffee cup cafe"),
-        ("甜點", "dessert cake pastry"),
-        ("室內", "indoor interior room"),
-        ("戶外", "outdoor nature outside"),
-        ("汽車", "car vehicle automobile"),
-        ("星空", "night sky stars milky way"),
-        ("雲海", "clouds sky mountains"),
-        ("藍天", "blue sky clouds"),
-        ("湖泊", "lake water reflection"),
-        ("瀑布", "waterfall river nature"),
-    ];
-
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return String::new();
-    }
-    let mut additions: Vec<&'static str> = Vec::new();
-    for &(zh, en) in GLOSSARY {
-        if trimmed.contains(zh) {
-            additions.push(en);
-        }
-    }
-    if additions.is_empty() {
-        return format!("a photo of {trimmed}");
-    }
-    // Keep ASCII/English words from user input alongside expanded concepts
-    let ascii_words: String = trimmed
-        .split_whitespace()
-        .filter(|part| part.is_ascii())
-        .collect::<Vec<_>>()
-        .join(" ");
-    if ascii_words.is_empty() {
-        format!("a photo of {}", additions.join(", "))
-    } else {
-        format!("a photo of {ascii_words}, {}", additions.join(", "))
+        Ok(ids)
     }
 }
 
 pub struct LoadedSemanticModels {
     vision: Mutex<Session>,
     text: Mutex<Session>,
-    tokenizer: ClipTokenizer,
+    tokenizer: Siglip2Tokenizer,
+}
+
+pub struct LibraryVectorIndex {
+    root: PathBuf,
+    dimensions: usize,
+    paths: Vec<String>,
+    path_to_idx: HashMap<String, usize>,
+    matrix: Vec<f32>,
+    sparse_neighbors: OnceLock<Vec<Vec<(usize, f32)>>>,
+}
+
+impl LibraryVectorIndex {
+    pub fn from_rows(
+        root: PathBuf,
+        dimensions: usize,
+        paths: Vec<String>,
+        matrix: Vec<f32>,
+    ) -> Self {
+        let path_to_idx = paths
+            .iter()
+            .enumerate()
+            .map(|(index, path)| (path.clone(), index))
+            .collect();
+        Self {
+            root,
+            dimensions,
+            paths,
+            path_to_idx,
+            matrix,
+            sparse_neighbors: OnceLock::new(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.paths.is_empty()
+    }
+
+    fn row(&self, idx: usize) -> &[f32] {
+        let start = idx * self.dimensions;
+        &self.matrix[start..start + self.dimensions]
+    }
+
+    pub fn rank_query(
+        &self,
+        query: &[f32],
+        limit: usize,
+        min_score: f32,
+        exclude_path: Option<&str>,
+    ) -> Vec<SemanticSearchMatch> {
+        if self.is_empty() || query.len() != self.dimensions {
+            return Vec::new();
+        }
+        let limit = limit.clamp(1, 500);
+        let mut scored: Vec<SemanticSearchMatch> = self
+            .matrix
+            .par_chunks_exact(self.dimensions)
+            .enumerate()
+            .filter_map(|(idx, vector)| {
+                let path = &self.paths[idx];
+                if exclude_path.is_some_and(|excluded| excluded == path.as_str()) {
+                    return None;
+                }
+                let score = dot_product(query, vector);
+                (score.is_finite() && score >= min_score).then(|| SemanticSearchMatch {
+                    relative_path: path.clone(),
+                    score,
+                })
+            })
+            .collect();
+        let cmp = |a: &SemanticSearchMatch, b: &SemanticSearchMatch| {
+            b.score
+                .total_cmp(&a.score)
+                .then_with(|| a.relative_path.cmp(&b.relative_path))
+        };
+        if scored.len() > limit {
+            scored.select_nth_unstable_by(limit, cmp);
+            scored.truncate(limit);
+        }
+        scored.sort_unstable_by(cmp);
+        scored
+    }
+
+    pub fn find_similar(
+        &self,
+        target_relative_path: &str,
+        limit: usize,
+        min_similarity: f32,
+    ) -> Option<Vec<SemanticSearchMatch>> {
+        let &target_idx = self.path_to_idx.get(target_relative_path)?;
+        let query = self.row(target_idx);
+        Some(self.rank_query(query, limit, min_similarity, Some(target_relative_path)))
+    }
+
+    fn sparse_neighbors(&self) -> &[Vec<(usize, f32)>] {
+        self.sparse_neighbors.get_or_init(|| {
+            let n = self.paths.len();
+            let dims = self.dimensions;
+            if n < 2 || dims == 0 {
+                return vec![Vec::new(); n];
+            }
+            let max_span = if n <= MAX_PAIRWISE_CLUSTER_ITEMS {
+                n
+            } else {
+                LARGE_LIBRARY_WINDOW
+            };
+            (0..n)
+                .into_par_iter()
+                .map(|i| {
+                    let vi = &self.matrix[i * dims..(i + 1) * dims];
+                    let end = (i + 1 + max_span).min(n);
+                    let mut neighbors: Vec<(usize, f32)> = Vec::new();
+                    for j in (i + 1)..end {
+                        let vj = &self.matrix[j * dims..(j + 1) * dims];
+                        let sim = dot_product(vi, vj);
+                        if sim.is_finite() && sim >= SPARSE_NEIGHBOR_FLOOR {
+                            neighbors.push((j, sim));
+                        }
+                    }
+                    if neighbors.len() > SPARSE_NEIGHBOR_CAP {
+                        neighbors.select_nth_unstable_by(SPARSE_NEIGHBOR_CAP, |a, b| {
+                            b.1.total_cmp(&a.1)
+                        });
+                        neighbors.truncate(SPARSE_NEIGHBOR_CAP);
+                    }
+                    neighbors
+                })
+                .collect()
+        })
+    }
+
+    pub fn cluster_by_threshold(&self, threshold: f32) -> Vec<VisualSimilarityCluster> {
+        let n = self.paths.len();
+        if n < 2 {
+            return Vec::new();
+        }
+        let threshold = if threshold.is_finite() {
+            threshold.clamp(SPARSE_NEIGHBOR_FLOOR, 0.99)
+        } else {
+            0.86
+        };
+        let neighbors = self.sparse_neighbors();
+        let mut parent: Vec<usize> = (0..n).collect();
+        for (i, edges) in neighbors.iter().enumerate() {
+            for &(j, sim) in edges {
+                if sim >= threshold {
+                    union_sets(&mut parent, i, j);
+                }
+            }
+        }
+        let mut groups: HashMap<usize, Vec<String>> = HashMap::new();
+        for (i, path) in self.paths.iter().enumerate() {
+            let root = find_root(&mut parent, i);
+            groups.entry(root).or_default().push(path.clone());
+        }
+        let mut clusters: Vec<VisualSimilarityCluster> = groups
+            .into_values()
+            .filter_map(|mut paths| {
+                if paths.len() < 2 {
+                    return None;
+                }
+                paths.sort();
+                let id = format!("visual:{}", paths[0]);
+                Some(VisualSimilarityCluster { id, paths })
+            })
+            .collect();
+        clusters.sort_by(|a, b| a.id.cmp(&b.id));
+        clusters
+    }
+}
+
+fn find_root(parent: &mut [usize], mut index: usize) -> usize {
+    while parent[index] != index {
+        parent[index] = parent[parent[index]];
+        index = parent[index];
+    }
+    index
+}
+
+fn union_sets(parent: &mut [usize], a: usize, b: usize) {
+    let ra = find_root(parent, a);
+    let rb = find_root(parent, b);
+    if ra != rb {
+        parent[rb] = ra;
+    }
 }
 
 #[derive(Clone)]
@@ -366,6 +347,7 @@ pub struct SemanticState {
     models_dir: PathBuf,
     loaded: Arc<Mutex<Option<Arc<LoadedSemanticModels>>>>,
     download_lock: Arc<Mutex<()>>,
+    vector_cache: Arc<Mutex<Option<Arc<LibraryVectorIndex>>>>,
 }
 
 impl SemanticState {
@@ -374,7 +356,48 @@ impl SemanticState {
             models_dir,
             loaded: Arc::new(Mutex::new(None)),
             download_lock: Arc::new(Mutex::new(())),
+            vector_cache: Arc::new(Mutex::new(None)),
         }
+    }
+
+    pub fn invalidate_vector_cache(&self, root: Option<&Path>) {
+        if let Ok(mut guard) = self.vector_cache.lock() {
+            let should_clear = match (guard.as_ref(), root) {
+                (Some(cached), Some(target)) => cached.root == target,
+                (Some(_), None) => true,
+                (None, _) => false,
+            };
+            if should_clear {
+                *guard = None;
+            }
+        }
+    }
+
+    pub fn load_vector_index(
+        &self,
+        root: &Path,
+        db: &DbState,
+    ) -> Result<Arc<LibraryVectorIndex>, String> {
+        if let Ok(guard) = self.vector_cache.lock() {
+            if let Some(cached) = guard.as_ref() {
+                if cached.root == root {
+                    return Ok(cached.clone());
+                }
+            }
+        }
+        let (paths, matrix) = db.with_manifest(root, |connection, _| {
+            load_semantic_embeddings(connection, SEMANTIC_MODEL_SIGNATURE, SIGLIP2_EMBEDDING_DIM)
+        })?;
+        let index = Arc::new(LibraryVectorIndex::from_rows(
+            root.to_path_buf(),
+            SIGLIP2_EMBEDDING_DIM,
+            paths,
+            matrix,
+        ));
+        if let Ok(mut guard) = self.vector_cache.lock() {
+            *guard = Some(index.clone());
+        }
+        Ok(index)
     }
 
     fn model_path(&self, spec: SemanticSpec) -> PathBuf {
@@ -395,6 +418,15 @@ impl SemanticState {
             && file_blake3_hex(&path)
                 .map(|hash| hash.eq_ignore_ascii_case(spec.blake3_hex))
                 .unwrap_or(false)
+    }
+
+    fn cleanup_legacy_clip_files(&self) {
+        for legacy in LEGACY_CLIP_FILES {
+            let path = self.models_dir.join(legacy);
+            if fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_file()) {
+                let _ = fs::remove_file(path);
+            }
+        }
     }
 
     pub fn status(&self) -> SemanticModelStatus {
@@ -557,6 +589,7 @@ impl SemanticState {
             );
         }
 
+        self.cleanup_legacy_clip_files();
         if let Ok(mut guard) = self.loaded.lock() {
             *guard = None;
         }
@@ -571,6 +604,7 @@ impl SemanticState {
         if let Ok(mut loaded) = self.loaded.lock() {
             *loaded = None;
         }
+        self.invalidate_vector_cache(None);
         for spec in SEMANTIC_SPECS {
             let path = self.model_path(spec);
             if path.exists() {
@@ -578,6 +612,7 @@ impl SemanticState {
                     .map_err(|error| format!("無法刪除 {}：{error}", spec.name))?;
             }
         }
+        self.cleanup_legacy_clip_files();
         Ok(self.status())
     }
 
@@ -585,7 +620,7 @@ impl SemanticState {
         let mut guard = self
             .loaded
             .lock()
-            .map_err(|_| "無法鎖定 CLIP 模型".to_string())?;
+            .map_err(|_| "無法鎖定 SigLIP 2 模型".to_string())?;
         if let Some(existing) = guard.as_ref() {
             return Ok(existing.clone());
         }
@@ -594,31 +629,32 @@ impl SemanticState {
             .all(|spec| self.verify_installed(*spec))
         {
             return Err(
-                "尚未下載或語意搜尋模型完整性驗證失敗，請至「設定 → 離線語意搜尋」重新下載".into(),
+                "尚未下載或 SigLIP 2 語意模型完整性驗證失敗，請至「設定 → 離線語意搜尋」重新下載"
+                    .into(),
             );
         }
         let env = ensure_ort_env()?;
         let threads = std::thread::available_parallelism()
             .map(|n| n.get().clamp(2, 6))
             .unwrap_or(4);
-        // INT8 dynamic-quantized CLIP runs reliably and swiftly on CPU EP across all OSes.
+        // INT8 dynamic-quantized SigLIP 2 runs reliably and swiftly on CPU EP across all OSes.
         let vision = Session::builder(env)
-            .map_err(|error| format!("無法建立 CLIP 視覺工作階段：{error}"))?
+            .map_err(|error| format!("無法建立 SigLIP 2 視覺工作階段：{error}"))?
             .with_optimization_level(GraphOptimizationLevel::Level3)
-            .map_err(|error| format!("無法最佳化 CLIP 視覺模型：{error}"))?
+            .map_err(|error| format!("無法最佳化 SigLIP 2 視覺模型：{error}"))?
             .with_intra_threads(threads)
-            .map_err(|error| format!("無法設定 CLIP 視覺執行緒：{error}"))?
-            .commit_from_file(self.model_path(CLIP_VISION_SPEC))
-            .map_err(|error| format!("無法載入 CLIP 視覺模型：{error}"))?;
+            .map_err(|error| format!("無法設定 SigLIP 2 視覺執行緒：{error}"))?
+            .commit_from_file(self.model_path(SIGLIP2_VISION_SPEC))
+            .map_err(|error| format!("無法載入 SigLIP 2 視覺模型：{error}"))?;
         let text = Session::builder(env)
-            .map_err(|error| format!("無法建立 CLIP 文字工作階段：{error}"))?
+            .map_err(|error| format!("無法建立 SigLIP 2 文字工作階段：{error}"))?
             .with_optimization_level(GraphOptimizationLevel::Level3)
-            .map_err(|error| format!("無法最佳化 CLIP 文字模型：{error}"))?
+            .map_err(|error| format!("無法最佳化 SigLIP 2 文字模型：{error}"))?
             .with_intra_threads(threads)
-            .map_err(|error| format!("無法設定 CLIP 文字執行緒：{error}"))?
-            .commit_from_file(self.model_path(CLIP_TEXT_SPEC))
-            .map_err(|error| format!("無法載入 CLIP 文字模型：{error}"))?;
-        let tokenizer = ClipTokenizer::from_file(&self.model_path(CLIP_TOKENIZER_SPEC))?;
+            .map_err(|error| format!("無法設定 SigLIP 2 文字執行緒：{error}"))?
+            .commit_from_file(self.model_path(SIGLIP2_TEXT_SPEC))
+            .map_err(|error| format!("無法載入 SigLIP 2 文字模型：{error}"))?;
+        let tokenizer = Siglip2Tokenizer::from_file(&self.model_path(SIGLIP2_TOKENIZER_SPEC))?;
         let loaded = Arc::new(LoadedSemanticModels {
             vision: Mutex::new(vision),
             text: Mutex::new(text),
@@ -626,6 +662,10 @@ impl SemanticState {
         });
         *guard = Some(loaded.clone());
         Ok(loaded)
+    }
+
+    pub fn load_models_if_installed(&self) -> Option<Arc<LoadedSemanticModels>> {
+        self.load_models().ok()
     }
 }
 
@@ -641,92 +681,116 @@ pub fn dot_product(a: &[f32], b: &[f32]) -> f32 {
     a.iter().zip(b.iter()).map(|(x, y)| x * y).sum()
 }
 
-fn preprocess_clip_image(rgb: &image::RgbImage) -> Result<Vec<f32>, String> {
+pub fn preprocess_siglip2_image(rgb: &image::RgbImage) -> Result<Vec<f32>, String> {
     let (w, h) = rgb.dimensions();
     if w == 0 || h == 0 {
         return Err("影像尺寸無效".into());
     }
-    let scale = CLIP_IMAGE_SIZE as f64 / w.min(h) as f64;
-    let resized_w = ((w as f64 * scale).round() as u32).max(CLIP_IMAGE_SIZE);
-    let resized_h = ((h as f64 * scale).round() as u32).max(CLIP_IMAGE_SIZE);
-
-    // An extreme panorama can otherwise expand to a multi-gigabyte intermediate.
-    if u64::from(resized_w) * u64::from(resized_h) > 16 * 1024 * 1024 {
-        return Err("影像比例超出語意分析範圍".into());
-    }
-    let resized = if (resized_w, resized_h) == (w, h) {
+    let resized = if (w, h) == (SIGLIP2_IMAGE_SIZE, SIGLIP2_IMAGE_SIZE) {
         rgb.clone()
     } else {
         let src = fir::images::ImageRef::new(w, h, rgb.as_raw(), fir::PixelType::U8x3)
-            .map_err(|error| format!("無法準備 CLIP 影像：{error}"))?;
-        let mut dst = fir::images::Image::new(resized_w, resized_h, fir::PixelType::U8x3);
+            .map_err(|error| format!("無法準備 SigLIP 2 影像：{error}"))?;
+        let mut dst =
+            fir::images::Image::new(SIGLIP2_IMAGE_SIZE, SIGLIP2_IMAGE_SIZE, fir::PixelType::U8x3);
         let options = fir::ResizeOptions::new()
-            .resize_alg(fir::ResizeAlg::Convolution(fir::FilterType::CatmullRom));
+            .resize_alg(fir::ResizeAlg::Convolution(fir::FilterType::Bilinear));
         SEMANTIC_RESIZER
             .with(|resizer| resizer.borrow_mut().resize(&src, &mut dst, &options))
-            .map_err(|error| format!("無法縮放 CLIP 影像：{error}"))?;
-        image::RgbImage::from_raw(resized_w, resized_h, dst.into_vec())
+            .map_err(|error| format!("無法縮放 SigLIP 2 影像：{error}"))?;
+        image::RgbImage::from_raw(SIGLIP2_IMAGE_SIZE, SIGLIP2_IMAGE_SIZE, dst.into_vec())
             .ok_or_else(|| "無法建立縮放後影像".to_string())?
     };
 
-    let crop_x = (resized_w - CLIP_IMAGE_SIZE) / 2;
-    let crop_y = (resized_h - CLIP_IMAGE_SIZE) / 2;
-    let plane = (CLIP_IMAGE_SIZE * CLIP_IMAGE_SIZE) as usize;
+    let plane = (SIGLIP2_IMAGE_SIZE * SIGLIP2_IMAGE_SIZE) as usize;
     let mut tensor = vec![0.0_f32; 3 * plane];
-    for y in 0..CLIP_IMAGE_SIZE {
-        for x in 0..CLIP_IMAGE_SIZE {
-            let px = resized.get_pixel(crop_x + x, crop_y + y);
-            let idx = (y * CLIP_IMAGE_SIZE + x) as usize;
-            tensor[idx] = (px[0] as f32 / 255.0 - CLIP_MEAN[0]) / CLIP_STD[0];
-            tensor[plane + idx] = (px[1] as f32 / 255.0 - CLIP_MEAN[1]) / CLIP_STD[1];
-            tensor[2 * plane + idx] = (px[2] as f32 / 255.0 - CLIP_MEAN[2]) / CLIP_STD[2];
-        }
+    let raw = resized.as_raw();
+    for idx in 0..plane {
+        let base = idx * 3;
+        tensor[idx] = raw[base] as f32 / 127.5 - 1.0;
+        tensor[plane + idx] = raw[base + 1] as f32 / 127.5 - 1.0;
+        tensor[2 * plane + idx] = raw[base + 2] as f32 / 127.5 - 1.0;
     }
     Ok(tensor)
 }
 
 impl LoadedSemanticModels {
-    pub fn embed_image(&self, rgb: &image::RgbImage) -> Result<Vec<f32>, String> {
-        let data = preprocess_clip_image(rgb)?;
+    pub fn embed_preprocessed_batch(&self, batch: &[Vec<f32>]) -> Result<Vec<Vec<f32>>, String> {
+        let batch_size = batch.len();
+        if batch_size == 0 {
+            return Ok(Vec::new());
+        }
+        let per_image = 3 * (SIGLIP2_IMAGE_SIZE * SIGLIP2_IMAGE_SIZE) as usize;
+        let mut data = Vec::with_capacity(batch_size * per_image);
+        for item in batch {
+            if item.len() != per_image {
+                return Err("SigLIP 2 影像張量長度異常".into());
+            }
+            data.extend_from_slice(item);
+        }
         let input = Tensor::from_array((
             [
-                1_usize,
+                batch_size,
                 3,
-                CLIP_IMAGE_SIZE as usize,
-                CLIP_IMAGE_SIZE as usize,
+                SIGLIP2_IMAGE_SIZE as usize,
+                SIGLIP2_IMAGE_SIZE as usize,
             ],
             data,
         ))
-        .map_err(|error| format!("無法建立 CLIP 影像張量：{error}"))?;
+        .map_err(|error| format!("無法建立 SigLIP 2 批次影像張量：{error}"))?;
         let mut session = self
             .vision
             .lock()
-            .map_err(|_| "無法鎖定 CLIP 視覺工作階段".to_string())?;
+            .map_err(|_| "無法鎖定 SigLIP 2 視覺工作階段".to_string())?;
         let outputs = session
             .run(ort::inputs!["pixel_values" => input])
-            .map_err(|error| format!("CLIP 視覺推論失敗：{error}"))?;
-        let (_, slice) = outputs[0]
+            .map_err(|error| format!("SigLIP 2 視覺推論失敗：{error}"))?;
+        let output = outputs
+            .get("pooler_output")
+            .unwrap_or(&outputs[outputs.len() - 1]);
+        let (_, slice) = output
             .try_extract_tensor::<f32>()
-            .map_err(|error| format!("無法讀取 CLIP 影像向量：{error}"))?;
-        Ok(l2_normalize(slice))
+            .map_err(|error| format!("無法讀取 SigLIP 2 影像向量：{error}"))?;
+        if slice.len() != batch_size * SIGLIP2_EMBEDDING_DIM {
+            return Err(format!(
+                "SigLIP 2 影像向量維度不符（預期 {}，實際 {}）",
+                batch_size * SIGLIP2_EMBEDDING_DIM,
+                slice.len()
+            ));
+        }
+        Ok(slice
+            .as_chunks::<SIGLIP2_EMBEDDING_DIM>()
+            .0
+            .iter()
+            .map(|row| l2_normalize(row))
+            .collect())
     }
 
     pub fn embed_text(&self, query: &str) -> Result<Vec<f32>, String> {
-        let expanded = expand_semantic_query(query);
-        let ids = self.tokenizer.encode(&expanded);
+        let ids = self.tokenizer.encode(query)?;
         let seq_len = ids.len();
         let input = Tensor::from_array(([1_usize, seq_len], ids))
-            .map_err(|error| format!("無法建立 CLIP 文字張量：{error}"))?;
+            .map_err(|error| format!("無法建立 SigLIP 2 文字張量：{error}"))?;
         let mut session = self
             .text
             .lock()
-            .map_err(|_| "無法鎖定 CLIP 文字工作階段".to_string())?;
+            .map_err(|_| "無法鎖定 SigLIP 2 文字工作階段".to_string())?;
         let outputs = session
             .run(ort::inputs!["input_ids" => input])
-            .map_err(|error| format!("CLIP 文字推論失敗：{error}"))?;
-        let (_, slice) = outputs[0]
+            .map_err(|error| format!("SigLIP 2 文字推論失敗：{error}"))?;
+        let output = outputs
+            .get("pooler_output")
+            .unwrap_or(&outputs[outputs.len() - 1]);
+        let (_, slice) = output
             .try_extract_tensor::<f32>()
-            .map_err(|error| format!("無法讀取 CLIP 文字向量：{error}"))?;
+            .map_err(|error| format!("無法讀取 SigLIP 2 文字向量：{error}"))?;
+        if slice.len() != SIGLIP2_EMBEDDING_DIM {
+            return Err(format!(
+                "SigLIP 2 文字向量維度不符（預期 {}，實際 {}）",
+                SIGLIP2_EMBEDDING_DIM,
+                slice.len()
+            ));
+        }
         Ok(l2_normalize(slice))
     }
 }
@@ -787,6 +851,13 @@ fn load_rgb_for_semantic(
     Some((permit, decoded.into_rgb8()))
 }
 
+struct PreparedSemanticInput {
+    relative_path: String,
+    size: u64,
+    modified_at: u64,
+    tensor: Option<Vec<f32>>,
+}
+
 pub fn index_library_semantics(
     root: &Path,
     relative_paths: Vec<String>,
@@ -806,66 +877,183 @@ pub fn index_library_semantics(
     };
     let total = paths.len();
     let existing = db.with_manifest(root, |connection, _| {
-        semantic_file_versions(connection, SEMANTIC_MODEL_SIGNATURE, 512)
+        semantic_file_versions(connection, SEMANTIC_MODEL_SIGNATURE, SIGLIP2_EMBEDDING_DIM)
     })?;
     let root_display = root.to_string_lossy().into_owned();
 
-    let mut newly_computed = 0_usize;
+    let mut pending_items: Vec<(String, PathBuf, u64, u64)> = Vec::new();
     let mut valid_indexed = 0_usize;
-    let mut batch: Vec<CachedSemanticEmbedding> = Vec::new();
-    let mut last_emit = Instant::now();
+    let mut processed = 0_usize;
 
-    for (idx, relative_path) in paths.iter().enumerate() {
-        let Ok(original) = library_photo_path(root, relative_path) else {
+    for relative_path in paths {
+        let Ok(original) = library_photo_path(root, &relative_path) else {
+            processed += 1;
             continue;
         };
         let Ok(meta) = fs::metadata(&original) else {
+            processed += 1;
             continue;
         };
         let size = meta.len();
         let mtime = modified_at(&meta);
-        if existing.get(relative_path) == Some(&(size, mtime)) {
+        if existing.get(&relative_path) == Some(&(size, mtime)) {
             valid_indexed += 1;
-        } else if let Some((_permit, rgb)) = load_rgb_for_semantic(root, relative_path, &original) {
-            if let Ok(embedding) = models.embed_image(&rgb) {
-                batch.push(CachedSemanticEmbedding {
-                    relative_path: relative_path.clone(),
-                    size,
-                    modified_at: mtime,
-                    model_signature: SEMANTIC_MODEL_SIGNATURE.into(),
-                    embedding,
-                });
-                newly_computed += 1;
-                valid_indexed += 1;
-                if batch.len() >= 16 {
-                    let pending = std::mem::take(&mut batch);
-                    let _ = db.with_manifest(root, |connection, _| {
-                        upsert_semantic_embeddings(connection, &pending)
-                    });
-                }
-            }
-        }
-        if let Some(handle) = app {
-            if idx + 1 == total || last_emit.elapsed().as_millis() >= 120 {
-                last_emit = Instant::now();
-                let _ = handle.emit(
-                    "cadris://semantic-index-progress",
-                    SemanticIndexProgress {
-                        root: root_display.clone(),
-                        processed: idx + 1,
-                        total,
-                        indexed: valid_indexed,
-                        done: idx + 1 == total,
-                    },
-                );
-            }
+            processed += 1;
+        } else {
+            pending_items.push((relative_path, original, size, mtime));
         }
     }
 
-    if !batch.is_empty() {
-        db.with_manifest(root, |connection, _| {
-            upsert_semantic_embeddings(connection, &batch)
-        })?;
+    if let Some(handle) = app {
+        let _ = handle.emit(
+            "cadris://semantic-index-progress",
+            SemanticIndexProgress {
+                root: root_display.clone(),
+                processed: processed.min(total),
+                total,
+                indexed: valid_indexed,
+                done: total == 0 || pending_items.is_empty(),
+            },
+        );
+    }
+
+    let mut newly_computed = 0_usize;
+    if !pending_items.is_empty() {
+        let (tx, rx) = mpsc::sync_channel::<PreparedSemanticInput>(SEMANTIC_BATCH_SIZE * 3);
+        let root_owned = root.to_path_buf();
+        let decode_threads = worker_count(4);
+
+        let producer = std::thread::spawn(move || {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(decode_threads)
+                .thread_name(|index| format!("cadris-sem-dec-{index}"))
+                .build();
+            let run = || {
+                pending_items.into_par_iter().for_each_with(
+                    tx,
+                    |sender, (relative_path, original, size, mtime)| {
+                        let tensor = load_rgb_for_semantic(&root_owned, &relative_path, &original)
+                            .and_then(|(_permit, rgb)| preprocess_siglip2_image(&rgb).ok());
+                        let _ = sender.send(PreparedSemanticInput {
+                            relative_path,
+                            size,
+                            modified_at: mtime,
+                            tensor,
+                        });
+                    },
+                );
+            };
+            if let Ok(pool) = pool {
+                pool.install(run);
+            } else {
+                run();
+            }
+        });
+
+        let mut pending_meta: Vec<(String, u64, u64)> = Vec::with_capacity(SEMANTIC_BATCH_SIZE);
+        let mut pending_tensors: Vec<Vec<f32>> = Vec::with_capacity(SEMANTIC_BATCH_SIZE);
+        let mut db_batch: Vec<CachedSemanticEmbedding> = Vec::with_capacity(32);
+        let mut last_emit = Instant::now();
+
+        let flush_inference = |pending_meta: &mut Vec<(String, u64, u64)>,
+                               pending_tensors: &mut Vec<Vec<f32>>,
+                               db_batch: &mut Vec<CachedSemanticEmbedding>,
+                               newly_computed: &mut usize,
+                               valid_indexed: &mut usize| {
+            if pending_tensors.is_empty() {
+                return;
+            }
+            let embeddings = match models.embed_preprocessed_batch(pending_tensors) {
+                Ok(batch) => batch,
+                Err(_) => {
+                    // Graceful single-item fallback if a specific EP rejects dynamic batching.
+                    let mut out = Vec::with_capacity(pending_tensors.len());
+                    for tensor in pending_tensors.iter() {
+                        if let Ok(mut single) =
+                            models.embed_preprocessed_batch(std::slice::from_ref(tensor))
+                        {
+                            if let Some(vec) = single.pop() {
+                                out.push(vec);
+                            }
+                        }
+                    }
+                    out
+                }
+            };
+            if embeddings.len() == pending_meta.len() {
+                for ((relative_path, size, mtime), embedding) in
+                    pending_meta.drain(..).zip(embeddings)
+                {
+                    db_batch.push(CachedSemanticEmbedding {
+                        relative_path,
+                        size,
+                        modified_at: mtime,
+                        model_signature: SEMANTIC_MODEL_SIGNATURE.into(),
+                        embedding,
+                    });
+                    *newly_computed += 1;
+                    *valid_indexed += 1;
+                }
+            } else {
+                pending_meta.clear();
+            }
+            pending_tensors.clear();
+        };
+
+        for item in rx {
+            processed += 1;
+            if let Some(tensor) = item.tensor {
+                pending_meta.push((item.relative_path, item.size, item.modified_at));
+                pending_tensors.push(tensor);
+                if pending_tensors.len() >= SEMANTIC_BATCH_SIZE {
+                    flush_inference(
+                        &mut pending_meta,
+                        &mut pending_tensors,
+                        &mut db_batch,
+                        &mut newly_computed,
+                        &mut valid_indexed,
+                    );
+                }
+            }
+            if db_batch.len() >= 24 {
+                let pending_db = std::mem::take(&mut db_batch);
+                let _ = db.with_manifest(root, |connection, _| {
+                    upsert_semantic_embeddings(connection, &pending_db)
+                });
+            }
+            if let Some(handle) = app {
+                if processed >= total || last_emit.elapsed().as_millis() >= 120 {
+                    last_emit = Instant::now();
+                    let _ = handle.emit(
+                        "cadris://semantic-index-progress",
+                        SemanticIndexProgress {
+                            root: root_display.clone(),
+                            processed: processed.min(total),
+                            total,
+                            indexed: valid_indexed,
+                            done: false,
+                        },
+                    );
+                }
+            }
+        }
+
+        let _ = producer.join();
+        flush_inference(
+            &mut pending_meta,
+            &mut pending_tensors,
+            &mut db_batch,
+            &mut newly_computed,
+            &mut valid_indexed,
+        );
+        if !db_batch.is_empty() {
+            db.with_manifest(root, |connection, _| {
+                upsert_semantic_embeddings(connection, &db_batch)
+            })?;
+        }
+        if newly_computed > 0 {
+            semantic_state.invalidate_vector_cache(Some(root));
+        }
     }
 
     if let Some(handle) = app {
@@ -901,48 +1089,60 @@ pub fn search_library_semantics(
     }
     let models = semantic_state.load_models()?;
     let query_vec = models.embed_text(trimmed)?;
-    db.with_manifest(root, |connection, _| {
-        rank_embeddings(connection, &query_vec, limit)
-    })
+    let index = semantic_state.load_vector_index(root, db)?;
+    Ok(index.rank_query(&query_vec, limit, SIGLIP2_MIN_TEXT_SCORE, None))
 }
 
+pub fn find_similar_library_photos(
+    root: &Path,
+    target_relative_path: &str,
+    limit: usize,
+    min_similarity: Option<f32>,
+    semantic_state: &SemanticState,
+    db: &DbState,
+) -> Result<Vec<SemanticSearchMatch>, String> {
+    let index = semantic_state.load_vector_index(root, db)?;
+    let raw_floor = min_similarity.unwrap_or(0.55);
+    let floor = if raw_floor.is_finite() {
+        raw_floor.clamp(0.0, 0.99)
+    } else {
+        0.55
+    };
+    index
+        .find_similar(target_relative_path, limit, floor)
+        .ok_or_else(|| "此照片尚未建立語意向量，請先執行語意索引".into())
+}
+
+pub fn cluster_library_visual_similarity(
+    root: &Path,
+    threshold: f32,
+    semantic_state: &SemanticState,
+    db: &DbState,
+) -> Result<Vec<VisualSimilarityCluster>, String> {
+    let index = semantic_state.load_vector_index(root, db)?;
+    Ok(index.cluster_by_threshold(threshold))
+}
+
+#[cfg(test)]
 pub(crate) fn rank_embeddings(
     connection: &rusqlite::Connection,
     query: &[f32],
     limit: usize,
 ) -> Result<Vec<SemanticSearchMatch>, String> {
-    let limit = limit.clamp(1, 500);
-    let mut scored = Vec::with_capacity(2 * limit);
-    let rank = |a: &SemanticSearchMatch, b: &SemanticSearchMatch| {
-        b.score
-            .total_cmp(&a.score)
-            .then_with(|| a.relative_path.cmp(&b.relative_path))
-    };
-    visit_semantic_embeddings(
-        connection,
-        SEMANTIC_MODEL_SIGNATURE,
-        query.len(),
-        |relative_path, vector| {
-            let score = dot_product(query, vector);
-            if score.is_finite() && score >= 0.16 {
-                scored.push(SemanticSearchMatch {
-                    relative_path,
-                    score,
-                });
-                if scored.len() == 2 * limit {
-                    scored.select_nth_unstable_by(limit, rank);
-                    scored.truncate(limit);
-                }
-            }
-        },
-    )?;
-    scored.sort_unstable_by(rank);
-    scored.truncate(limit);
-    Ok(scored)
+    let (paths, matrix) =
+        load_semantic_embeddings(connection, SEMANTIC_MODEL_SIGNATURE, query.len())?;
+    let index = LibraryVectorIndex::from_rows(PathBuf::new(), query.len(), paths, matrix);
+    Ok(index.rank_query(query, limit, SIGLIP2_MIN_TEXT_SCORE, None))
 }
 
 pub fn library_semantic_index_count(root: &Path, db: &DbState) -> Result<usize, String> {
     db.with_manifest(root, |connection, _| {
         count_semantic_embeddings(connection, SEMANTIC_MODEL_SIGNATURE)
+    })
+}
+
+pub fn library_legacy_semantic_index_count(root: &Path, db: &DbState) -> Result<usize, String> {
+    db.with_manifest(root, |connection, _| {
+        count_legacy_semantic_embeddings(connection, SEMANTIC_MODEL_SIGNATURE)
     })
 }

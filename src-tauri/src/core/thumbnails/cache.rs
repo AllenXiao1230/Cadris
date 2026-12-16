@@ -37,6 +37,27 @@ pub fn thumbnail_path(
     cache_directory(root).join(format!("{}.{}", &hex[..32], variant.cache_extension()))
 }
 
+pub fn resolve_cached_thumbnail_path(
+    root: &Path,
+    relative_path: &str,
+    size: u64,
+    modified_at: u64,
+    variant: ThumbnailVariant,
+    profile: &str,
+) -> Option<PathBuf> {
+    let primary = thumbnail_path(root, relative_path, size, modified_at, variant, profile);
+    if valid_thumbnail_cache(&primary) {
+        return Some(primary);
+    }
+    if matches!(variant, ThumbnailVariant::Original) {
+        let png_alt = primary.with_extension("png");
+        if valid_thumbnail_cache(&png_alt) {
+            return Some(png_alt);
+        }
+    }
+    None
+}
+
 pub fn has_cached_thumbnail(
     root: &Path,
     relative_path: &str,
@@ -45,15 +66,53 @@ pub fn has_cached_thumbnail(
     variant: ThumbnailVariant,
     profile: &str,
 ) -> bool {
-    let path = thumbnail_path(root, relative_path, size, modified_at, variant, profile);
-    valid_thumbnail_cache(&path)
+    resolve_cached_thumbnail_path(root, relative_path, size, modified_at, variant, profile)
+        .is_some()
+}
+
+pub fn cache_mime_for_path(path: &Path) -> &'static str {
+    match path.extension().and_then(|extension| extension.to_str()) {
+        Some(ext) if ext.eq_ignore_ascii_case("png") => "image/png",
+        _ => "image/jpeg",
+    }
+}
+
+pub fn ensure_safe_cache_directory(root: &Path, create: bool) -> Result<PathBuf, String> {
+    let canonical_root = fs::canonicalize(root).map_err(|_| "找不到目前圖庫資料夾".to_string())?;
+    let state_dir = root.join(".cadris");
+    if let Ok(meta) = fs::symlink_metadata(&state_dir) {
+        if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+            return Err("拒絕使用符號連結或無效的 .cadris 目錄".into());
+        }
+    } else if create {
+        fs::create_dir_all(&state_dir).map_err(|error| format!("無法建立縮圖快取：{error}"))?;
+    }
+    let cache_dir = cache_directory(root);
+    if let Ok(meta) = fs::symlink_metadata(&cache_dir) {
+        if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+            return Err("拒絕使用符號連結或無效的縮圖快取目錄".into());
+        }
+        let canonical_cache =
+            fs::canonicalize(&cache_dir).map_err(|_| "無法驗證縮圖快取位置".to_string())?;
+        if !canonical_cache.starts_with(&canonical_root) {
+            return Err("拒絕存取圖庫外部的縮圖快取目錄".into());
+        }
+    } else if create {
+        fs::create_dir_all(&cache_dir).map_err(|error| format!("無法建立縮圖快取：{error}"))?;
+        let canonical_cache =
+            fs::canonicalize(&cache_dir).map_err(|_| "無法驗證縮圖快取位置".to_string())?;
+        if !canonical_cache.starts_with(&canonical_root) {
+            return Err("拒絕存取圖庫外部的縮圖快取目錄".into());
+        }
+    }
+    Ok(cache_dir)
 }
 
 pub fn valid_thumbnail_cache(path: &Path) -> bool {
-    let Ok(metadata) = fs::metadata(path) else {
+    let Ok(metadata) = fs::symlink_metadata(path) else {
         return false;
     };
-    if !metadata.is_file() || metadata.len() < 16 {
+    if metadata.file_type().is_symlink() || !metadata.is_file() || metadata.len() < 16 {
         return false;
     }
     let Ok(mut file) = fs::File::open(path) else {

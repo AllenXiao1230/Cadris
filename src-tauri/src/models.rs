@@ -41,7 +41,7 @@ impl ThumbnailVariant {
             (Self::Detail, "speed") => 78,
             (Self::Detail, "quality") => 92,
             (Self::Detail, _) => 84,
-            (Self::Original, _) => 96,
+            (Self::Original, _) => 95,
         }
     }
 
@@ -49,21 +49,13 @@ impl ThumbnailVariant {
         match self {
             Self::Grid => "grid-v2",
             Self::Detail => "detail-v2",
-            Self::Original => "original-v2",
+            Self::Original => "original-v3",
         }
     }
 
     pub fn cache_extension(self) -> &'static str {
         match self {
-            Self::Original => "png",
-            Self::Grid | Self::Detail => "jpg",
-        }
-    }
-
-    pub fn cache_mime(self) -> &'static str {
-        match self {
-            Self::Original => "image/png",
-            Self::Grid | Self::Detail => "image/jpeg",
+            Self::Grid | Self::Detail | Self::Original => "jpg",
         }
     }
 }
@@ -488,4 +480,11 @@ pub struct SemanticIndexResult {
 pub struct SemanticSearchMatch {
     pub relative_path: String,
     pub score: f32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VisualSimilarityCluster {
+    pub id: String,
+    pub paths: Vec<String>,
 }

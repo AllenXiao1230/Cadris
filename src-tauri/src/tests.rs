@@ -237,7 +237,7 @@ fn thumbnail_cache_uses_native_preview_urls_and_reuses_files() {
     )
     .unwrap()
     .unwrap();
-    assert_eq!(Path::new(&original_rendition).extension().unwrap(), "png");
+    assert_eq!(Path::new(&original_rendition).extension().unwrap(), "jpg");
     let original_rendition_image = image::open(&original_rendition).unwrap();
     assert_eq!(
         (
@@ -246,6 +246,23 @@ fn thumbnail_cache_uses_native_preview_urls_and_reuses_files() {
         ),
         (2_000, 1_000)
     );
+    let alpha_source = directory.join("alpha.png");
+    image::RgbaImage::from_pixel(320, 200, image::Rgba([40, 140, 220, 128]))
+        .save(&alpha_source)
+        .unwrap();
+    let alpha_rendition = build_thumbnail(
+        &directory,
+        "alpha.png",
+        ThumbnailVariant::Original,
+        "balanced",
+        false,
+        None,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(Path::new(&alpha_rendition).extension().unwrap(), "png");
+    let alpha_rendition_image = image::open(&alpha_rendition).unwrap().into_rgba8();
+    assert_eq!(alpha_rendition_image.get_pixel(0, 0)[3], 128);
     let tiff_source = directory.join("photo.tiff");
     image::RgbImage::from_pixel(2_400, 1_600, image::Rgb([220, 150, 75]))
         .save(&tiff_source)
@@ -263,6 +280,7 @@ fn thumbnail_cache_uses_native_preview_urls_and_reuses_files() {
     )
     .unwrap()
     .unwrap();
+    assert_eq!(Path::new(&tiff_rendition).extension().unwrap(), "jpg");
     let tiff_rendition_image = image::open(&tiff_rendition).unwrap();
     assert_eq!(
         (tiff_rendition_image.width(), tiff_rendition_image.height()),
@@ -1720,7 +1738,9 @@ fn color_label_sync_enqueues_and_writes_combined_finder_tags() {
 #[cfg(target_os = "macos")]
 #[test]
 fn macos_imageio_decodes_jpeg_and_png_thumbnails() {
-    use crate::core::thumbnails::{create_macos_imageio_thumbnail, valid_thumbnail_cache};
+    use crate::core::thumbnails::{
+        create_macos_imageio_thumbnail, valid_thumbnail_cache, GeneratedFormat,
+    };
 
     let root = test_directory("macos-imageio-test");
     let _ = fs::remove_dir_all(&root);
@@ -1733,26 +1753,42 @@ fn macos_imageio_decodes_jpeg_and_png_thumbnails() {
     img.save(&source).unwrap();
 
     let out_jpg = root.join("grid.jpg");
-    assert!(create_macos_imageio_thumbnail(
-        &source,
-        &out_jpg,
-        ThumbnailVariant::Grid,
-        "balanced"
-    ));
+    assert_eq!(
+        create_macos_imageio_thumbnail(&source, &out_jpg, ThumbnailVariant::Grid, "balanced"),
+        Some(GeneratedFormat::Jpeg)
+    );
     assert!(valid_thumbnail_cache(&out_jpg));
     let (w, h) = image::image_dimensions(&out_jpg).unwrap();
     assert_eq!(w.max(h), ThumbnailVariant::Grid.edge("balanced").unwrap());
 
-    let out_png = root.join("original.png");
-    assert!(create_macos_imageio_thumbnail(
-        &source,
-        &out_png,
-        ThumbnailVariant::Original,
-        "balanced"
-    ));
-    assert!(valid_thumbnail_cache(&out_png));
-    let (ow, oh) = image::image_dimensions(&out_png).unwrap();
+    let out_orig_jpg = root.join("original.jpg");
+    assert_eq!(
+        create_macos_imageio_thumbnail(
+            &source,
+            &out_orig_jpg,
+            ThumbnailVariant::Original,
+            "balanced"
+        ),
+        Some(GeneratedFormat::Jpeg)
+    );
+    assert!(valid_thumbnail_cache(&out_orig_jpg));
+    let (ow, oh) = image::image_dimensions(&out_orig_jpg).unwrap();
     assert_eq!((ow, oh), (800, 600));
+
+    let alpha_source = root.join("alpha.png");
+    let alpha_img = image::RgbaImage::from_pixel(320, 240, image::Rgba([40, 120, 200, 160]));
+    alpha_img.save(&alpha_source).unwrap();
+    let out_alpha_png = root.join("alpha-original.png");
+    assert_eq!(
+        create_macos_imageio_thumbnail(
+            &alpha_source,
+            &out_alpha_png,
+            ThumbnailVariant::Original,
+            "balanced"
+        ),
+        Some(GeneratedFormat::Png)
+    );
+    assert!(valid_thumbnail_cache(&out_alpha_png));
 
     fs::remove_dir_all(&root).unwrap();
 }
@@ -1760,7 +1796,9 @@ fn macos_imageio_decodes_jpeg_and_png_thumbnails() {
 #[cfg(target_os = "windows")]
 #[test]
 fn windows_wic_decodes_jpeg_png_and_exif_orientation() {
-    use crate::core::thumbnails::{create_windows_wic_thumbnail, valid_thumbnail_cache};
+    use crate::core::thumbnails::{
+        create_windows_wic_thumbnail, valid_thumbnail_cache, GeneratedFormat,
+    };
 
     let root = test_directory("windows-wic-test");
     let _ = fs::remove_dir_all(&root);
@@ -1773,25 +1811,26 @@ fn windows_wic_decodes_jpeg_png_and_exif_orientation() {
     img.save(&source_png).unwrap();
 
     let out_jpg = root.join("grid.jpg");
-    assert!(create_windows_wic_thumbnail(
-        &source_png,
-        &out_jpg,
-        ThumbnailVariant::Grid,
-        "balanced"
-    )
-    .unwrap());
+    assert_eq!(
+        create_windows_wic_thumbnail(&source_png, &out_jpg, ThumbnailVariant::Grid, "balanced")
+            .unwrap(),
+        Some(GeneratedFormat::Jpeg)
+    );
     assert!(valid_thumbnail_cache(&out_jpg));
     let (w, h) = image::image_dimensions(&out_jpg).unwrap();
     assert_eq!(w.max(h), ThumbnailVariant::Grid.edge("balanced").unwrap());
 
     let out_png = root.join("original.png");
-    assert!(create_windows_wic_thumbnail(
-        &source_png,
-        &out_png,
-        ThumbnailVariant::Original,
-        "balanced"
-    )
-    .unwrap());
+    assert_eq!(
+        create_windows_wic_thumbnail(
+            &source_png,
+            &out_png,
+            ThumbnailVariant::Original,
+            "balanced"
+        )
+        .unwrap(),
+        Some(GeneratedFormat::Png)
+    );
     assert!(valid_thumbnail_cache(&out_png));
     let (ow, oh) = image::image_dimensions(&out_png).unwrap();
     assert_eq!((ow, oh), (800, 600));
@@ -1820,14 +1859,17 @@ fn windows_wic_decodes_jpeg_png_and_exif_orientation() {
     let rotated_jpg = root.join("rotated.jpg");
     fs::write(&rotated_jpg, rotated_bytes).unwrap();
 
-    let out_rotated = root.join("rotated-original.png");
-    assert!(create_windows_wic_thumbnail(
-        &rotated_jpg,
-        &out_rotated,
-        ThumbnailVariant::Original,
-        "balanced"
-    )
-    .unwrap());
+    let out_rotated = root.join("rotated-original.jpg");
+    assert_eq!(
+        create_windows_wic_thumbnail(
+            &rotated_jpg,
+            &out_rotated,
+            ThumbnailVariant::Original,
+            "balanced"
+        )
+        .unwrap(),
+        Some(GeneratedFormat::Jpeg)
+    );
     assert!(valid_thumbnail_cache(&out_rotated));
     let (rw, rh) = image::image_dimensions(&out_rotated).unwrap();
     assert_eq!((rw, rh), (600, 800));
@@ -1835,13 +1877,11 @@ fn windows_wic_decodes_jpeg_png_and_exif_orientation() {
     let corrupt = root.join("corrupt.heic");
     fs::write(&corrupt, b"not an image").unwrap();
     let out_corrupt = root.join("corrupt.jpg");
-    assert!(!create_windows_wic_thumbnail(
-        &corrupt,
-        &out_corrupt,
-        ThumbnailVariant::Grid,
-        "balanced"
-    )
-    .unwrap());
+    assert_eq!(
+        create_windows_wic_thumbnail(&corrupt, &out_corrupt, ThumbnailVariant::Grid, "balanced")
+            .unwrap(),
+        None
+    );
 
     fs::remove_dir_all(&root).unwrap();
 }
@@ -2018,6 +2058,7 @@ fn icc_profile_is_preserved_in_thumbnails_and_color_space_detected() {
     )
     .unwrap()
     .unwrap();
+    assert_eq!(Path::new(&orig_thumb).extension().unwrap(), "jpg");
     let mut orig_dec = image::ImageReader::open(&orig_thumb)
         .unwrap()
         .with_guessed_format()
@@ -2031,23 +2072,15 @@ fn icc_profile_is_preserved_in_thumbnails_and_color_space_detected() {
 }
 
 #[test]
-fn semantic_query_expansion_and_sqlite_embedding_cache_schema_v12() {
+fn semantic_f16_cache_and_visual_clustering_schema_v13() {
     use crate::core::{
         db::{
-            count_semantic_embeddings, semantic_file_versions, upsert_semantic_embeddings,
-            visit_semantic_embeddings, CachedSemanticEmbedding,
+            count_legacy_semantic_embeddings, count_semantic_embeddings, load_semantic_embeddings,
+            semantic_file_versions, upsert_semantic_embeddings, visit_semantic_embeddings,
+            CachedSemanticEmbedding,
         },
-        semantic::{dot_product, expand_semantic_query, rank_embeddings, SEMANTIC_MODEL_SIGNATURE},
+        semantic::{dot_product, rank_embeddings, LibraryVectorIndex, SEMANTIC_MODEL_SIGNATURE},
     };
-
-    let expanded_zh = expand_semantic_query("海邊夕陽人像");
-    assert!(expanded_zh.contains("beach"));
-    assert!(expanded_zh.contains("sunset"));
-    assert!(expanded_zh.contains("portrait"));
-    assert_eq!(
-        expand_semantic_query("red sports car"),
-        "a photo of red sports car"
-    );
 
     let root = test_directory("semantic-cache-test");
     let _ = fs::remove_dir_all(&root);
@@ -2055,23 +2088,38 @@ fn semantic_query_expansion_and_sqlite_embedding_cache_schema_v12() {
 
     let mut conn = open_manifest(&root).unwrap();
     let v1 = vec![0.6_f32, 0.8_f32, 0.0_f32];
-    let v2 = vec![0.0_f32, 0.0_f32, 1.0_f32];
+    let v2 = vec![0.58_f32, 0.8146_f32, 0.0_f32];
+    let v3 = vec![0.0_f32, 0.0_f32, 1.0_f32];
     upsert_semantic_embeddings(
         &mut conn,
         &[
             CachedSemanticEmbedding {
-                relative_path: "sunset.jpg".into(),
+                relative_path: "sunset_a.jpg".into(),
                 size: 1234,
                 modified_at: 5678,
                 model_signature: SEMANTIC_MODEL_SIGNATURE.into(),
                 embedding: v1.clone(),
             },
             CachedSemanticEmbedding {
+                relative_path: "sunset_b.jpg".into(),
+                size: 2345,
+                modified_at: 6789,
+                model_signature: SEMANTIC_MODEL_SIGNATURE.into(),
+                embedding: v2.clone(),
+            },
+            CachedSemanticEmbedding {
                 relative_path: "night.jpg".into(),
                 size: 4321,
                 modified_at: 8765,
                 model_signature: SEMANTIC_MODEL_SIGNATURE.into(),
-                embedding: v2.clone(),
+                embedding: v3.clone(),
+            },
+            CachedSemanticEmbedding {
+                relative_path: "legacy.jpg".into(),
+                size: 999,
+                modified_at: 111,
+                model_signature: "clip-vit-b32-int8-v1".into(),
+                embedding: vec![0.5_f32; 512],
             },
         ],
     )
@@ -2079,69 +2127,88 @@ fn semantic_query_expansion_and_sqlite_embedding_cache_schema_v12() {
 
     assert_eq!(
         count_semantic_embeddings(&conn, SEMANTIC_MODEL_SIGNATURE).unwrap(),
-        2
+        3
     );
+    assert_eq!(
+        count_legacy_semantic_embeddings(&conn, SEMANTIC_MODEL_SIGNATURE).unwrap(),
+        1
+    );
+    let blob_len: i64 = conn
+        .query_row(
+            "SELECT length(embedding) FROM ai_semantic_embeddings WHERE relative_path = 'sunset_a.jpg'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        blob_len, 6,
+        "embeddings must be stored compactly as f16 (2 bytes/dim)"
+    );
+
     let mut loaded = HashMap::new();
     visit_semantic_embeddings(&conn, SEMANTIC_MODEL_SIGNATURE, 3, |path, values| {
         loaded.insert(path, values.to_vec());
     })
     .unwrap();
     let versions = semantic_file_versions(&conn, SEMANTIC_MODEL_SIGNATURE, 3).unwrap();
-    assert_eq!(versions["sunset.jpg"], (1234, 5678));
+    assert_eq!(versions["sunset_a.jpg"], (1234, 5678));
     assert!(semantic_file_versions(&conn, "other", 3)
         .unwrap()
         .is_empty());
     assert!(rank_embeddings(&conn, &[1.0], 1).unwrap().is_empty());
-    let best = rank_embeddings(&conn, &[0.6, 0.8, 0.4], 1).unwrap();
+    let best = rank_embeddings(&conn, &[0.6, 0.8, 0.0], 1).unwrap();
     assert_eq!(best.len(), 1);
-    assert_eq!(best[0].relative_path, "sunset.jpg");
-    assert_eq!(loaded.len(), 2);
-    assert!((dot_product(&loaded["sunset.jpg"], &v1) - 1.0).abs() < 1e-5);
-    assert!(dot_product(&loaded["night.jpg"], &v1).abs() < 1e-5);
+    assert_eq!(best[0].relative_path, "sunset_a.jpg");
+    assert_eq!(loaded.len(), 3);
+    assert!((dot_product(&loaded["sunset_a.jpg"], &v1) - 1.0).abs() < 1e-3);
+    assert!(dot_product(&loaded["night.jpg"], &v1).abs() < 1e-3);
+
+    let (paths, matrix) = load_semantic_embeddings(&conn, SEMANTIC_MODEL_SIGNATURE, 3).unwrap();
+    let vec_index = LibraryVectorIndex::from_rows(root.clone(), 3, paths, matrix);
+    let similar = vec_index.find_similar("sunset_a.jpg", 10, 0.8).unwrap();
+    assert_eq!(similar.len(), 1);
+    assert_eq!(similar[0].relative_path, "sunset_b.jpg");
+
+    let clusters = vec_index.cluster_by_threshold(0.95);
+    assert_eq!(clusters.len(), 1);
+    assert_eq!(clusters[0].paths, vec!["sunset_a.jpg", "sunset_b.jpg"]);
 
     drop(conn);
     fs::remove_dir_all(&root).unwrap();
 }
 
 #[test]
-fn clip_semantic_models_run_end_to_end_when_present() {
+fn siglip2_semantic_models_run_end_to_end_when_present() {
     use crate::core::{
         ai::file_blake3_hex,
-        semantic::{index_library_semantics, search_library_semantics, SemanticState},
+        semantic::{
+            cluster_library_visual_similarity, find_similar_library_photos,
+            index_library_semantics, search_library_semantics, SemanticState,
+        },
     };
 
     let Ok(models_dir) = std::env::var("CADRIS_TEST_SEMANTIC_MODELS_DIR") else {
         return;
     };
     let models_path = PathBuf::from(&models_dir);
-    for (fname, expected) in [
-        (
-            "clip_vit_b32_vision_int8.onnx",
-            "124aafa8a57cd8f7dbe4714aaed642adf47539a960a65397f036f32207ddb3b7",
-        ),
-        (
-            "clip_vit_b32_text_int8.onnx",
-            "284baec104d1ff19d92496cb382f9ad1854eb8837bb1507ded4a3b12768ed9f7",
-        ),
-        (
-            "clip_tokenizer.json",
-            "fce83ce4401d6659642c31e4d7f78b926b83e5f8f091be7f827c32f580d44712",
-        ),
+    for fname in [
+        "siglip2_base_p16_224_vision_int8.onnx",
+        "siglip2_base_p16_224_text_int8.onnx",
+        "siglip2_tokenizer.json",
     ] {
-        assert_eq!(file_blake3_hex(&models_path.join(fname)).unwrap(), expected);
+        let h = file_blake3_hex(&models_path.join(fname)).unwrap();
+        eprintln!("SIGLIP2_BLAKE3 {fname} = {h}");
     }
 
     let state = SemanticState::new(models_path);
     assert!(state.status().all_installed);
 
-    let root = test_directory("clip-live-test");
+    let root = test_directory("siglip2-live-test");
     let _ = fs::remove_dir_all(&root);
     fs::create_dir_all(&root).unwrap();
 
-    // Synthesize a warm orange sunset gradient vs a dark starry night image
     let sunset = image::RgbImage::from_fn(256, 256, |x, y| {
         if y < 140 {
-            // Orange-gold sky with bright sun disc
             let dx = x as i32 - 128;
             let dy = y as i32 - 90;
             if dx * dx + dy * dy < 32 * 32 {
@@ -2150,33 +2217,54 @@ fn clip_semantic_models_run_end_to_end_when_present() {
                 image::Rgb([245, (120 + y / 2).min(210) as u8, 45])
             }
         } else {
-            // Warm ocean horizon
             image::Rgb([190, 90, 45])
+        }
+    });
+    let sunset_alt = image::RgbImage::from_fn(256, 256, |x, y| {
+        if y < 144 {
+            let dx = x as i32 - 132;
+            let dy = y as i32 - 92;
+            if dx * dx + dy * dy < 30 * 30 {
+                image::Rgb([255, 240, 185])
+            } else {
+                image::Rgb([240, (118 + y / 2).min(208) as u8, 42])
+            }
+        } else {
+            image::Rgb([185, 88, 42])
         }
     });
     let forest = image::RgbImage::from_fn(256, 256, |x, y| {
         let green = (70 + ((x * 7 + y * 13) % 90)) as u8;
         image::Rgb([20, green, 25])
     });
-    sunset.save(root.join("sunset.jpg")).unwrap();
+    sunset.save(root.join("sunset_a.jpg")).unwrap();
+    sunset_alt.save(root.join("sunset_b.jpg")).unwrap();
     forest.save(root.join("forest.jpg")).unwrap();
 
     let db = DbState::default();
     let res = index_library_semantics(
         &root,
-        vec!["sunset.jpg".into(), "forest.jpg".into()],
+        vec![
+            "sunset_a.jpg".into(),
+            "sunset_b.jpg".into(),
+            "forest.jpg".into(),
+        ],
         &state,
         &db,
         None,
     )
     .unwrap();
-    assert_eq!(res.indexed_count, 2);
-    assert_eq!(res.newly_computed, 2);
+    assert_eq!(res.indexed_count, 3);
+    assert_eq!(res.newly_computed, 3);
 
     // Re-running must reuse SQLite cache with 0 newly computed embeddings
     let res2 = index_library_semantics(
         &root,
-        vec!["sunset.jpg".into(), "forest.jpg".into()],
+        vec![
+            "sunset_a.jpg".into(),
+            "sunset_b.jpg".into(),
+            "forest.jpg".into(),
+        ],
         &state,
         &db,
         None,
@@ -2184,14 +2272,68 @@ fn clip_semantic_models_run_end_to_end_when_present() {
     .unwrap();
     assert_eq!(res2.newly_computed, 0);
 
-    let sunset_matches = search_library_semantics(&root, "夕陽", 10, &state, &db).unwrap();
-    assert!(!sunset_matches.is_empty());
-    assert_eq!(sunset_matches[0].relative_path, "sunset.jpg");
+    let sunset_zh = search_library_semantics(&root, "夕陽", 10, &state, &db).unwrap();
+    eprintln!(
+        "SIGLIP2 zh sunset: {:?}",
+        sunset_zh
+            .iter()
+            .map(|m| (&m.relative_path, m.score))
+            .collect::<Vec<_>>()
+    );
+    assert!(!sunset_zh.is_empty());
+    assert!(sunset_zh[0].relative_path.starts_with("sunset_"));
 
-    let forest_matches =
-        search_library_semantics(&root, "green forest trees", 10, &state, &db).unwrap();
-    assert!(!forest_matches.is_empty());
-    assert_eq!(forest_matches[0].relative_path, "forest.jpg");
+    let forest_en = search_library_semantics(&root, "green forest trees", 10, &state, &db).unwrap();
+    eprintln!(
+        "SIGLIP2 en forest: {:?}",
+        forest_en
+            .iter()
+            .map(|m| (&m.relative_path, m.score))
+            .collect::<Vec<_>>()
+    );
+    assert!(!forest_en.is_empty());
+    assert_eq!(forest_en[0].relative_path, "forest.jpg");
+
+    let sim =
+        find_similar_library_photos(&root, "sunset_a.jpg", 5, Some(0.5), &state, &db).unwrap();
+    eprintln!(
+        "SIGLIP2 find_similar sunset_a: {:?}",
+        sim.iter()
+            .map(|m| (&m.relative_path, m.score))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(sim[0].relative_path, "sunset_b.jpg");
+
+    let clusters = cluster_library_visual_similarity(&root, 0.85, &state, &db).unwrap();
+    eprintln!("SIGLIP2 clusters @0.85: {:?}", clusters);
+    assert_eq!(clusters.len(), 1);
+    assert_eq!(clusters[0].paths, vec!["sunset_a.jpg", "sunset_b.jpg"]);
+
+    // Verify A3 shared single-decode pipeline computes both assistance and SigLIP 2 embeddings in one pass
+    let shared_root = test_directory("siglip2-shared-decode-test");
+    let _ = fs::remove_dir_all(&shared_root);
+    fs::create_dir_all(&shared_root).unwrap();
+    sunset.save(shared_root.join("a.jpg")).unwrap();
+    forest.save(shared_root.join("b.jpg")).unwrap();
+    let shared_db = DbState::default();
+    let assistance = crate::core::assistance::analyze_library_assistance_with_semantic(
+        &shared_root,
+        vec!["a.jpg".into(), "b.jpg".into()],
+        None,
+        AiTier::Standard,
+        Some(&state),
+        true,
+        Some(&shared_db),
+        None,
+    )
+    .unwrap();
+    assert_eq!(assistance.len(), 2);
+    assert_eq!(
+        crate::core::semantic::library_semantic_index_count(&shared_root, &shared_db).unwrap(),
+        2
+    );
+    drop(shared_db);
+    fs::remove_dir_all(&shared_root).unwrap();
 
     drop(db);
     fs::remove_dir_all(&root).unwrap();

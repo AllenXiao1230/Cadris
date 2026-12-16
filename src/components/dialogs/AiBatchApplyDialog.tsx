@@ -2,11 +2,14 @@ import { useDialogFocus } from "../../hooks/useDialogFocus";
 import { useMemo, useState } from "react";
 import { GLASS_DIALOG_OPTICS } from "../../lib/glassOptics";
 import { buildLibraryItems } from "../../lib/library";
-import type { AssistanceResult, Photo } from "../../types/photo";
+import type { AssistanceResult, BurstGroup, LibraryItem, Photo } from "../../types/photo";
 import { GlassLayer } from "../liquid-glass/glass-layer";
 
 export type AiBatchPlanOptions = {
   keepBest: boolean;
+  keepBestPerGroup?: boolean;
+  targetKeepEnabled?: boolean;
+  targetKeepCount?: number;
   rejectBlurOrBlink: boolean;
   onlyUnreviewed: boolean;
   minSharpness: number;
@@ -18,24 +21,88 @@ export type AiBatchPlan = {
   skippedReviewed: number;
 };
 
+function itemAssistance(
+  item: LibraryItem,
+  assistanceByPath: Map<string, AssistanceResult>,
+): AssistanceResult | undefined {
+  return (
+    assistanceByPath.get(item.primary.relativePath)
+    ?? item.photos.map((photo) => assistanceByPath.get(photo.relativePath)).find(Boolean)
+  );
+}
+
 export function computeAiBatchPlan(
   photos: Photo[],
   assistanceByPath: Map<string, AssistanceResult>,
   options: AiBatchPlanOptions,
+  groups: BurstGroup[] = [],
 ): AiBatchPlan {
   const items = buildLibraryItems(photos);
   const keepMap = new Map<string, Photo>();
   const rejectMap = new Map<string, Photo>();
   let skippedReviewed = 0;
 
+  const itemByPath = new Map<string, LibraryItem>();
   for (const item of items) {
-    const assist =
-      assistanceByPath.get(item.primary.relativePath)
-      ?? item.photos.map((photo) => assistanceByPath.get(photo.relativePath)).find(Boolean);
+    for (const photo of item.photos) {
+      itemByPath.set(photo.relativePath, item);
+    }
+  }
+
+  // Pick the highest-scoring non-poor winner inside each similarity/burst group when requested.
+  const groupWinnerKeys = new Set<string>();
+  if (options.keepBestPerGroup && groups.length > 0) {
+    for (const group of groups) {
+      let bestItem: LibraryItem | null = null;
+      let bestRank = -1;
+      const seenKeys = new Set<string>();
+      for (const member of group.photos) {
+        const item = itemByPath.get(member.relativePath);
+        if (!item || seenKeys.has(item.key)) continue;
+        seenKeys.add(item.key);
+        const assist = itemAssistance(item, assistanceByPath);
+        if (!assist) continue;
+        const isPoor = assist.blurHint || Boolean(assist.blinkHint) || assist.sharpnessScore < options.minSharpness;
+        if (isPoor) continue;
+        const rank = (assist.recommendedBest ? 1000 : 0) + assist.qualityScore * 10 + assist.sharpnessScore * 0.1;
+        if (rank > bestRank) {
+          bestRank = rank;
+          bestItem = item;
+        }
+      }
+      if (bestItem) groupWinnerKeys.add(bestItem.key);
+    }
+  }
+
+  // Magic Number mode: rank eligible non-poor items (prioritizing group winners & AI best) and pick top N.
+  let magicKeepKeys: Set<string> | null = null;
+  if (options.targetKeepEnabled && (options.targetKeepCount ?? 0) > 0) {
+    const candidates: { item: LibraryItem; score: number }[] = [];
+    for (const item of items) {
+      const assist = itemAssistance(item, assistanceByPath);
+      if (!assist) continue;
+      const isPoor = assist.blurHint || Boolean(assist.blinkHint) || assist.sharpnessScore < options.minSharpness;
+      if (isPoor) continue;
+      const alreadyReviewed = item.photos.some((photo) => photo.decision !== "unreviewed");
+      if (options.onlyUnreviewed && alreadyReviewed) continue;
+      const groupBonus = groupWinnerKeys.has(item.key) ? 2000 : 0;
+      const bestBonus = assist.recommendedBest ? 1000 : 0;
+      const score = groupBonus + bestBonus + assist.qualityScore * 10 + assist.sharpnessScore * 0.1;
+      candidates.push({ item, score });
+    }
+    candidates.sort((a, b) => b.score - a.score || a.item.primary.relativePath.localeCompare(b.item.primary.relativePath));
+    const limit = Math.max(1, Math.round(options.targetKeepCount ?? 1));
+    magicKeepKeys = new Set(candidates.slice(0, limit).map((entry) => entry.item.key));
+  }
+
+  for (const item of items) {
+    const assist = itemAssistance(item, assistanceByPath);
     if (!assist) continue;
 
     const isPoor = assist.blurHint || Boolean(assist.blinkHint) || assist.sharpnessScore < options.minSharpness;
-    const shouldKeep = options.keepBest && assist.recommendedBest && !isPoor;
+    const shouldKeep = magicKeepKeys
+      ? magicKeepKeys.has(item.key)
+      : !isPoor && ((options.keepBest && assist.recommendedBest) || (Boolean(options.keepBestPerGroup) && groupWinnerKeys.has(item.key)));
     const shouldReject = options.rejectBlurOrBlink && isPoor && !shouldKeep;
     if (!shouldKeep && !shouldReject) continue;
 
@@ -67,6 +134,7 @@ type AiBatchApplyDialogProps = {
   open: boolean;
   photos: Photo[];
   assistanceByPath: Map<string, AssistanceResult>;
+  similarityGroups?: BurstGroup[];
   saving: boolean;
   onApply: (plan: AiBatchPlan) => void;
   onClose: () => void;
@@ -76,25 +144,57 @@ export function AiBatchApplyDialog({
   open,
   photos,
   assistanceByPath,
+  similarityGroups = [],
   saving,
   onApply,
   onClose,
 }: AiBatchApplyDialogProps) {
   const [keepBest, setKeepBest] = useState(true);
+  const [keepBestPerGroup, setKeepBestPerGroup] = useState(false);
+  const [targetKeepEnabled, setTargetKeepEnabled] = useState(false);
+  const [targetKeepCount, setTargetKeepCount] = useState(() => Math.max(1, Math.round(photos.length * 0.2)));
   const [rejectBlurOrBlink, setRejectBlurOrBlink] = useState(true);
   const [onlyUnreviewed, setOnlyUnreviewed] = useState(true);
   const [minSharpness, setMinSharpness] = useState(32);
 
   const dialogRef = useDialogFocus(open, onClose);
+  const maxTargetCount = Math.max(1, buildLibraryItems(photos).length);
+  const effectiveTargetCount = Math.min(maxTargetCount, Math.max(1, targetKeepCount));
 
   const plan = useMemo(
-    () => computeAiBatchPlan(photos, assistanceByPath, { keepBest, rejectBlurOrBlink, onlyUnreviewed, minSharpness }),
-    [photos, assistanceByPath, keepBest, rejectBlurOrBlink, onlyUnreviewed, minSharpness],
+    () =>
+      computeAiBatchPlan(
+        photos,
+        assistanceByPath,
+        {
+          keepBest,
+          keepBestPerGroup,
+          targetKeepEnabled,
+          targetKeepCount: effectiveTargetCount,
+          rejectBlurOrBlink,
+          onlyUnreviewed,
+          minSharpness,
+        },
+        similarityGroups,
+      ),
+    [
+      photos,
+      assistanceByPath,
+      keepBest,
+      keepBestPerGroup,
+      targetKeepEnabled,
+      effectiveTargetCount,
+      rejectBlurOrBlink,
+      onlyUnreviewed,
+      minSharpness,
+      similarityGroups,
+    ],
   );
 
   if (!open) return null;
 
   const totalAffected = plan.keepTargets.length + plan.rejectTargets.length;
+  const targetPercent = Math.round((effectiveTargetCount / maxTargetCount) * 100);
 
   return (
     <div
@@ -121,10 +221,56 @@ export function AiBatchApplyDialog({
 
         <div className="modal-dialog-body">
           <label className="toggle">
-            <input type="checkbox" checked={keepBest} onChange={(event) => setKeepBest(event.target.checked)} />
+            <input
+              type="checkbox"
+              checked={keepBest}
+              disabled={targetKeepEnabled}
+              onChange={(event) => setKeepBest(event.target.checked)}
+            />
             <span />
             將「AI 推薦最佳」標記為保留
           </label>
+          {similarityGroups.length > 0 && (
+            <label className="toggle">
+              <input
+                type="checkbox"
+                checked={keepBestPerGroup}
+                onChange={(event) => setKeepBestPerGroup(event.target.checked)}
+              />
+              <span />
+              每組相似場景優先保留最佳 1 張（目前 {similarityGroups.length} 組）
+            </label>
+          )}
+          <label className="toggle">
+            <input
+              type="checkbox"
+              checked={targetKeepEnabled}
+              onChange={(event) => {
+                const enabled = event.target.checked;
+                setTargetKeepEnabled(enabled);
+                if (enabled) {
+                  setTargetKeepCount((prev) => Math.min(maxTargetCount, Math.max(1, prev || Math.round(maxTargetCount * 0.2))));
+                }
+              }}
+            />
+            <span />
+            依目標保留張數精選（Magic Number）
+          </label>
+          {targetKeepEnabled && (
+            <label className="modal-range-field">
+              <span>
+                目標保留張數：<output>{effectiveTargetCount} 張（約 {targetPercent}%）</output>
+              </span>
+              <input
+                type="range"
+                min={1}
+                max={maxTargetCount}
+                step={1}
+                value={effectiveTargetCount}
+                onChange={(event) => setTargetKeepCount(Number(event.target.value))}
+              />
+            </label>
+          )}
           <label className="toggle">
             <input type="checkbox" checked={rejectBlurOrBlink} onChange={(event) => setRejectBlurOrBlink(event.target.checked)} />
             <span />

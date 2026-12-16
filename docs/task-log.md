@@ -6,6 +6,14 @@
 
 ## 2026-12-16
 
+### 任務 31　AI 選片大腦與極速核心升級與安全強化（v0.11.0）
+
+- **A1：Original（1:1）衍生快取去 PNG 化**：更新 `models.rs`、`thumbnails/{cache.rs, decode.rs, mod.rs}` 與 `commands/library.rs`，不透明 RAW / HEIC / TIFF 之 `Original` 衍生預覽改存高品質 JPEG（Quality 95＋完整保留 ICC，快取鍵升級 `original-v3`），僅來源具實質 Alpha 透明像素時存 PNG；macOS `ImageIO` 透過 `CGImageGetAlphaInfo` 分流、Windows WIC 對已知不透明相機格式略過 32bpp RGBA 轉換。
+- **A2：SigLIP 2 多語語意引擎與 `f16` 向量快取**：以 `onnx-community/siglip2-base-patch16-224-ONNX`（Apache 2.0，鎖定不可變 SHA 與 BLAKE3 校驗）全面取代舊英文版 CLIP ViT-B/32，引入純 Rust `tokenizers 1.0` 與 `half 2.7`（移除硬編碼中英詞表）；SQLite 升級至 Schema v13 以精簡 `f16` BLOB（768 維 1,536 bytes）儲存向量，並於 `SemanticState` 建立圖庫級 Rust 記憶體向量快取與快取稀疏 k-NN 圖，支援 Rayon 平行檢索、以圖找相似（`find_similar_photos`）與毫秒級門檻分群（`cluster_visual_similarity`）。
+- **A3：ONNX 動態批次推論與單次解碼合併管線**：`ai.rs` 支援美學模型（NIMA / CLIP-IQA+）動態 Batch 推論並保留單張退路；`assistance.rs` 與 `semantic.rs` 改為 Producer-Consumer 有界佇列批次管線，於兩組模型皆安裝時以單次 512px 解碼同步計算品質評分與 SigLIP 2 向量；設定頁新增預設關閉的「開啟圖庫時自動於背景執行 AI 分析與語意索引」開關。
+- **A4：視覺相似場景堆疊、找相似與 Magic Number**：將 `collapseBurstItems` 抽象為 `collapsePhotoStacks` 與 `buildVisualGroupsFromClusters`（無向量時自動退回 pHash 並提示建立索引）；`LibraryToolbar` 提供「不折疊／時間連拍／視覺場景」切換與即時相似度滑桿（75%–95%）；命令面板與圖庫整合「找相似照片」篩選橫幅（`Esc` 返回）；`AiBatchApplyDialog` 新增「每組相似場景優先保留最佳 1 張」與「目標保留張數（Magic Number）」預覽套用（維持 RAW+JPEG 成對與單步復原）。
+- **安全 Diff 審查與修補**：透過 `security-audit` diff-review 流程審查本次變更並修補 3 項發現：`load_semantic_embeddings` 加入 `MAX_VECTOR_INDEX_ENTRIES = 100_000` SQL 上限、`decode_embedding_blob` 拒絕 `NaN`/`Inf` 向量、`sparse_neighbors` 超大圖庫改採線性滑動視窗避免 $O(N^2)$ 卡死；`build_thumbnail_with_refresh` 與 `valid_thumbnail_cache` 新增 `ensure_safe_cache_directory` 阻擋 `.cadris/thumbnails` 符號連結逃逸；`Siglip2Tokenizer::encode` 限制查詢長度（512 字元）並對 `threshold`/`min_similarity` 補齊 `is_finite()` 檢查。
+
 ### 任務 30　專案資料夾架構整理
 
 - 清理空目錄 `.codex/`、過期審查紀錄 `.impeccable/critique/`（3 份）與早期圖示草稿 `docs/assets/icon-concepts/`（26 個檔案）。

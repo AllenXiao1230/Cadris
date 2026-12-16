@@ -16,6 +16,7 @@ type UseAiAssistanceOptions = {
   photos: Photo[];
   libraryGenerationRef: MutableRefObject<number>;
   setStatus: (message: string) => void;
+  onSemanticSynced?: () => void;
 };
 
 function indexAssistance(items: AssistanceResult[]) {
@@ -30,6 +31,7 @@ export function useAiAssistance({
   photos,
   libraryGenerationRef,
   setStatus,
+  onSemanticSynced,
 }: UseAiAssistanceOptions) {
   const [assistanceByPath, setAssistance] = useState(() => new Map<string, AssistanceResult>());
   const [aiModelStatus, setAiModelStatus] = useState<AiModelStatus | null>(null);
@@ -158,9 +160,11 @@ export function useAiAssistance({
         root,
         photos.map((photo) => photo.relativePath),
         aiTier,
+        true,
       );
       if (libraryGenerationRef.current !== generation) return;
       setAssistance(indexAssistance(items));
+      onSemanticSynced?.();
       let blurry = 0;
       let best = 0;
       for (const item of items) {
@@ -180,7 +184,7 @@ export function useAiAssistance({
         setAiAnalysisProgress(null);
       }
     }
-  }, [aiTier, analyzingAi, libraryGenerationRef, photos, root, setStatus]);
+  }, [aiTier, analyzingAi, libraryGenerationRef, onSemanticSynced, photos, root, setStatus]);
 
   const clearAssistance = useCallback(() => {
     setAssistance(new Map());

@@ -59,6 +59,8 @@ type SettingsPageProps = {
   onMergeSnapshot: (id: string) => void;
   aiTier?: AiTier;
   onChangeAiTier?: (tier: AiTier) => void;
+  autoAnalyzeOnOpen?: boolean;
+  setAutoAnalyzeOnOpen?: Dispatch<SetStateAction<boolean>>;
   aiModelStatus: AiModelStatus | null;
   aiDownloadProgress: AiDownloadProgress | null;
   downloadingAiModels?: boolean;
@@ -83,6 +85,7 @@ type SettingsPageProps = {
   semanticIndexProgress?: SemanticIndexProgress | null;
   indexingSemantic?: boolean;
   semanticIndexedCount?: number;
+  semanticLegacyCount?: number;
   totalPhotosCount?: number;
   onDownloadSemanticModels?: () => void;
   onDeleteSemanticModels?: () => void;
@@ -132,6 +135,8 @@ export function SettingsPage({
   onMergeSnapshot,
   aiTier = "standard",
   onChangeAiTier,
+  autoAnalyzeOnOpen = false,
+  setAutoAnalyzeOnOpen,
   aiModelStatus,
   aiDownloadProgress,
   downloadingAiModels = false,
@@ -156,6 +161,7 @@ export function SettingsPage({
   semanticIndexProgress = null,
   indexingSemantic = false,
   semanticIndexedCount = 0,
+  semanticLegacyCount = 0,
   totalPhotosCount = 0,
   onDownloadSemanticModels,
   onDeleteSemanticModels,
@@ -299,6 +305,17 @@ export function SettingsPage({
             ))}
           </div>
         )}
+        {setAutoAnalyzeOnOpen && (
+          <label className="toggle">
+            <input
+              type="checkbox"
+              checked={autoAnalyzeOnOpen}
+              onChange={(event) => setAutoAnalyzeOnOpen(event.target.checked)}
+            />
+            <span />
+            開啟圖庫時自動於背景執行 AI 分析與語意索引（僅對未快取照片增量分析）
+          </label>
+        )}
         {aiDownloadError && (
           <p className="settings-error" role="alert">
             下載失敗：{aiDownloadError}
@@ -323,8 +340,8 @@ export function SettingsPage({
           <div className="settings-section-heading">
             <SettingsHelp title="離線語意搜尋">
               <p className="settings-note">
-                語意搜尋使用獨立下載的 CLIP
-                模型。安裝並建立圖庫索引後，點選工具列的「語意」，就能用「海邊微笑」或「sunset」等中英文描述搜尋照片。
+                語意搜尋使用獨立下載的 SigLIP 2 Base 多語模型（Apache 2.0），以精簡 f16 向量快取於圖庫
+                SQLite。安裝並建立索引後，可離線以繁簡中文、日文或英文描述搜尋照片，並啟用「視覺相似場景滑桿」與「找相似照片」。
               </p>
               {semanticModelStatus && (
                 <div className="ai-model-list">
@@ -346,7 +363,7 @@ export function SettingsPage({
                 >
                   {downloadingSemantic || semanticDownloadProgress
                     ? "下載語意模型中…"
-                    : `下載語意模型（${formatBytes(semanticModelStatus?.totalSizeBytes ?? 154_943_787)}）`}
+                    : `下載語意模型（${formatBytes(semanticModelStatus?.totalSizeBytes ?? 412_354_647)}）`}
                 </button>
               ) : (
                 <>
@@ -374,7 +391,12 @@ export function SettingsPage({
           </div>
           {root && semanticModelStatus?.allInstalled && (
             <p className="settings-note">
-              目前圖庫語意向量快取：{semanticIndexedCount} / {totalPhotosCount} 張
+              目前圖庫 SigLIP 2 語意向量快取：{semanticIndexedCount} / {totalPhotosCount} 張
+            </p>
+          )}
+          {root && semanticLegacyCount > 0 && (
+            <p className="settings-note" role="status">
+              偵測到 {semanticLegacyCount} 筆舊版 CLIP 索引；按下「建立圖庫語意索引」即可無痛重建為多語 SigLIP 2（f16）向量。
             </p>
           )}
           {semanticError && (

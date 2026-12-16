@@ -3,8 +3,9 @@ mod decode;
 mod raw_preview;
 
 pub use cache::{
-    cache_status_from_disk, has_cached_thumbnail, prune_thumbnail_cache_to_limit,
-    scan_cache_directory, thumbnail_path, touch_thumbnail_cache, valid_thumbnail_cache,
+    cache_mime_for_path, cache_status_from_disk, has_cached_thumbnail,
+    prune_thumbnail_cache_to_limit, resolve_cached_thumbnail_path, scan_cache_directory,
+    thumbnail_path, touch_thumbnail_cache, valid_thumbnail_cache,
 };
 #[cfg(target_os = "macos")]
 #[cfg(test)]
@@ -12,6 +13,8 @@ pub(crate) use decode::create_macos_imageio_thumbnail;
 #[cfg(target_os = "windows")]
 #[cfg(test)]
 pub(crate) use decode::create_windows_wic_thumbnail;
+#[cfg(test)]
+pub(crate) use decode::GeneratedFormat;
 pub use raw_preview::extract_embedded_jpeg_preview;
 pub(crate) use raw_preview::read_raw_exif_orientation;
 
@@ -22,7 +25,10 @@ use crate::{
     },
     models::{PreviewSource, ThumbnailVariant},
 };
-use cache::{spawn_background_prune_thumbnail_cache, touch_thumbnail_cache_if_stale};
+use cache::{
+    ensure_safe_cache_directory, spawn_background_prune_thumbnail_cache,
+    touch_thumbnail_cache_if_stale,
+};
 use decode::generate_thumbnail_file;
 use rayon::{ThreadPool, ThreadPoolBuilder};
 use std::{
@@ -174,23 +180,34 @@ pub fn build_thumbnail_with_refresh(
 ) -> Result<Option<String>, String> {
     let refresh = refresh && !cache_only;
     let photo_path = library_photo_path(root, relative_path)?;
+    ensure_safe_cache_directory(root, false)?;
     let metadata =
         fs::metadata(&photo_path).map_err(|error| format!("無法讀取影像資料：{error}"))?;
-    let cached_path = thumbnail_path(
-        root,
-        relative_path,
-        metadata.len(),
-        modified_at(&metadata),
-        variant,
-        profile,
-    );
-    if !refresh && valid_thumbnail_cache(&cached_path) {
-        touch_thumbnail_cache_if_stale(&cached_path);
-        return Ok(Some(cached_path.to_string_lossy().into()));
+    let file_size = metadata.len();
+    let file_mtime = modified_at(&metadata);
+    let cached_path = thumbnail_path(root, relative_path, file_size, file_mtime, variant, profile);
+    if !refresh {
+        if let Some(existing) = resolve_cached_thumbnail_path(
+            root,
+            relative_path,
+            file_size,
+            file_mtime,
+            variant,
+            profile,
+        ) {
+            touch_thumbnail_cache_if_stale(&existing);
+            return Ok(Some(existing.to_string_lossy().into()));
+        }
     }
     if cache_only {
         if cached_path.exists() {
             let _ = fs::remove_file(&cached_path);
+        }
+        if matches!(variant, ThumbnailVariant::Original) {
+            let png_alt = cached_path.with_extension("png");
+            if png_alt.exists() {
+                let _ = fs::remove_file(&png_alt);
+            }
         }
         return Ok(None);
     }
@@ -200,33 +217,50 @@ pub fn build_thumbnail_with_refresh(
         .mutex
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if !refresh && valid_thumbnail_cache(&cached_path) {
-        touch_thumbnail_cache_if_stale(&cached_path);
-        return Ok(Some(cached_path.to_string_lossy().into()));
+    if !refresh {
+        if let Some(existing) = resolve_cached_thumbnail_path(
+            root,
+            relative_path,
+            file_size,
+            file_mtime,
+            variant,
+            profile,
+        ) {
+            touch_thumbnail_cache_if_stale(&existing);
+            return Ok(Some(existing.to_string_lossy().into()));
+        }
     }
-    let parent = cached_path
-        .parent()
-        .ok_or_else(|| "無法建立縮圖快取位置".to_string())?;
-    fs::create_dir_all(parent).map_err(|error| format!("無法建立縮圖快取：{error}"))?;
+    ensure_safe_cache_directory(root, true)?;
     let temporary_path = temporary_thumbnail_path(&cached_path);
-    let created = match generate_thumbnail_file(&photo_path, &temporary_path, variant, profile) {
-        Ok(created) => created,
+    let format = match generate_thumbnail_file(&photo_path, &temporary_path, variant, profile) {
+        Ok(Some(format)) => format,
+        Ok(None) => {
+            let _ = fs::remove_file(&temporary_path);
+            return Ok(None);
+        }
         Err(error) => {
             let _ = fs::remove_file(&temporary_path);
             return Err(error);
         }
     };
-    if !created {
-        let _ = fs::remove_file(&temporary_path);
-        return Ok(None);
-    }
-    if let Err(error) = fs::rename(&temporary_path, &cached_path) {
+    let final_path = cached_path.with_extension(format.extension());
+    if let Err(error) = fs::rename(&temporary_path, &final_path) {
         let _ = fs::remove_file(&temporary_path);
         return Err(format!("無法完成縮圖快取：{error}"));
     }
-    touch_thumbnail_cache(&cached_path);
-    if (THUMBNAIL_PRUNE_SEQUENCE.fetch_add(1, Ordering::Relaxed) + 1).is_multiple_of(64) {
-        spawn_background_prune_thumbnail_cache(root, db, &cached_path);
+    if matches!(variant, ThumbnailVariant::Original) {
+        let stale_ext = match format {
+            decode::GeneratedFormat::Jpeg => "png",
+            decode::GeneratedFormat::Png => "jpg",
+        };
+        let stale_path = cached_path.with_extension(stale_ext);
+        if stale_path.exists() {
+            let _ = fs::remove_file(&stale_path);
+        }
     }
-    Ok(Some(cached_path.to_string_lossy().into()))
+    touch_thumbnail_cache(&final_path);
+    if (THUMBNAIL_PRUNE_SEQUENCE.fetch_add(1, Ordering::Relaxed) + 1).is_multiple_of(64) {
+        spawn_background_prune_thumbnail_cache(root, db, &final_path);
+    }
+    Ok(Some(final_path.to_string_lossy().into()))
 }

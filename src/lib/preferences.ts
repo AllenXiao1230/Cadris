@@ -23,6 +23,15 @@ export function loadAiTier(): AiTier {
   return readStorage("cadris.ai-tier") === "pro" ? "pro" : "standard";
 }
 
+export function loadAutoAnalyzeOnOpen(): boolean {
+  return readStorage("cadris.auto-analyze-on-open") === "true";
+}
+
+export function loadVisualSimilarityThreshold(): number {
+  const value = Number(readStorage("cadris.visual-similarity-threshold"));
+  return Number.isFinite(value) && value >= 0.75 && value <= 0.95 ? Math.round(value * 100) / 100 : 0.86;
+}
+
 export function loadRawCacheOnly(): boolean {
   return readStorage("cadris.raw-cache-only") === "true";
 }

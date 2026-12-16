@@ -1,6 +1,6 @@
 [package]
 name = "cadris"
-version = "0.10.0"
+version = "0.11.0"
 description = "Fast cross-platform photo culling"
 authors = ["Cadris"]
 edition = "2021"
@@ -34,6 +34,8 @@ blake3 = "1.8"
 fs2 = "0.4"
 quick-xml = "0.42"
 ureq = { version = "3.6", default-features = false, features = ["native-tls"] }
+half = "2.7"
+tokenizers = { version = "1.0", default-features = false, features = ["bpe", "normalizers", "convert", "regex"] }
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration

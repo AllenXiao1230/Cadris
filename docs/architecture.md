@@ -83,13 +83,13 @@ Cadris/
 │       │   ├── protocol.rs            # 自訂 cadris-photo URI 協定與 token 映射
 │       │   ├── sync.rs                # macOS Finder xattr 旗標／色標合併寫入與非同步重試佇列
 │       │   ├── watcher.rs             # 外部資料夾變更監看與事件節流
-│       │   ├── ai.rs                  # ONNX Runtime（CoreML / DirectML / CPU）與離線模型管理（Standard / Pro 雙等級、多檔外部資料 `.onnx.data`、BLAKE3 校驗；SCRFD-10G 五點特徵與 OCEC 多尺度批次推論）
-│       │   ├── assistance.rs          # 多尺度清晰度、人像對焦、美學評分、SQLite 增量快取與最佳推薦
+│       │   ├── ai.rs                  # ONNX Runtime（CoreML / DirectML / CPU）與離線模型管理（Standard / Pro 雙等級、Dynamic Batching 美學／閉眼批次推論、BLAKE3 校驗）
+│       │   ├── assistance.rs          # Producer-Consumer 單次解碼合併管線（品質＋語意共用 512px 影像）、多尺度清晰度、人像對焦、SQLite 增量快取與最佳推薦
 │       │   ├── color.rs               # 廣色域 ICC Profile 解析（desc / mluc）與 JPEG/PNG/EXIF 色彩空間偵測
 │       │   ├── copy_picks.rs          # 非破壞精選照片複製、同檔略過與衝突自動改名
 │       │   ├── export.rs              # CSV / JSON 與 quick-xml 標準 XMP Sidecar 讀寫合併
 │       │   ├── secondary.rs           # 雙螢幕獨立審片預覽視窗管理與即時狀態同步
-│       │   ├── semantic.rs            # 選配離線 CLIP ViT-B/32 INT8 ONNX、純 Rust BPE 分詞與 SQLite 向量檢索
+│       │   ├── semantic.rs            # 選配離線 SigLIP 2 Base INT8 ONNX（Apache 2.0）、tokenizers 1.0 多語分詞、SQLite f16 向量快取、Rayon 記憶體檢索／以圖找相似／快取稀疏鄰居視覺聚類
 │       │   └── updater.rs             # 手動 opt-in GitHub Releases 語意版本比對與安全開啟發行頁面
 │       └── tests.rs                   # Rust 單元與整合測試
 ├── docs/
@@ -133,17 +133,20 @@ Cadris 採「前端管理檢視與互動狀態、Rust 負責檔案系統與持�
 | `commands::library` | `search_library` | 使用 SQLite FTS 索引搜尋檔名、相機、鏡頭等中繼資料 |
 | `commands::library` | `thumbnail_for` | 取得或生成 `grid` / `detail` / `original` 預覽並註冊 `cadris-photo` URL |
 | `commands::library` | `watch_library` | 啟動目前圖庫資料夾的外部檔案變更監看 |
-| `commands::library` | `analyze_assistance` | 以本機視覺引擎與已安裝 ONNX 模型增量分析模糊、閉眼、曝光、相似度並將結果快取至 SQLite |
+| `commands::library` | `analyze_assistance` | 以 Producer-Consumer 動態批次推論與單次解碼合併管線增量分析模糊、閉眼、美學並同步補齊 SigLIP 2 語意向量 |
 | `commands::library` | `cached_assistance` | 重開圖庫時從 SQLite `ai_assistance_cache` 秒級還原相符版本的 AI 分析結果 |
 | `commands::library` | `ai_model_status` | 查詢目前硬體加速器（CoreML / DirectML / CPU）與離線 ONNX 模型安裝狀態 |
 | `commands::library` | `download_ai_models` | 下載並驗證離線 ONNX 模型至應用程式資料目錄（發送 `cadris://ai-download-progress`） |
 | `commands::library` | `delete_ai_models` | 移除已下載的離線 ONNX 模型檔案以釋放空間 |
-| `commands::library` | `semantic_model_status` | 查詢選配離線 CLIP 語意模型安裝狀態與大小 |
-| `commands::library` | `download_semantic_models` | 下載並驗證 CLIP ViT-B/32 INT8 語意模型（發送 `cadris://semantic-download-progress`） |
+| `commands::library` | `semantic_model_status` | 查詢選配離線 SigLIP 2 語意模型安裝狀態與大小 |
+| `commands::library` | `download_semantic_models` | 下載並驗證 SigLIP 2 Base INT8 多語模型並清理舊版 CLIP 檔案（發送 `cadris://semantic-download-progress`） |
 | `commands::library` | `delete_semantic_models` | 移除已下載的離線語意模型檔案 |
-| `commands::library` | `index_semantic_library` | 增量建立圖庫 512 維語意向量並快取至 SQLite（發送 `cadris://semantic-index-progress`） |
-| `commands::library` | `semantic_search_library` | 以中英文自然語言描述檢索並排序相符照片 |
-| `commands::library` | `semantic_index_count` | 查詢目前已建立語意索引的照片數量 |
+| `commands::library` | `index_semantic_library` | 以 Producer-Consumer 動態批次（Batch 12）增量建立 768 維 `f16` 語意向量並快取至 SQLite（發送 `cadris://semantic-index-progress`） |
+| `commands::library` | `semantic_search_library` | 以繁簡中文／日文／英文自然語言透過 Rayon 記憶體快取毫秒級檢索相符照片 |
+| `commands::library` | `semantic_index_count` | 查詢目前已建立 SigLIP 2 語意索引的照片數量 |
+| `commands::library` | `semantic_legacy_index_count` | 查詢圖庫中尚待升級的舊版 CLIP 索引筆數 |
+| `commands::library` | `find_similar_photos` | 以指定照片的 SigLIP 2 向量於記憶體中執行 Rayon 平行餘弦檢索找出視覺相似照片 |
+| `commands::library` | `cluster_visual_similarity` | 依相似度門檻（`0.70–0.99`）使用快取稀疏 k-NN 圖即時執行視覺場景連通分群 |
 | `commands::decisions` | `save_decisions_batch` | 在單一交易中批次儲存旗標、寫入歷程並排入 Finder 標籤同步 |
 | `commands::decisions` | `save_ratings_batch` | 在單一交易中批次儲存星等（0–5）與歷程 |
 | `commands::decisions` | `save_color_labels_batch` | 批次儲存色彩標籤（紅／黃／藍／紫／清除）並同步至 macOS Finder 標籤 |
@@ -205,12 +208,12 @@ Cadris 採「前端管理檢視與互動狀態、Rust 負責檔案系統與持�
 - **三種預覽規格**：
   - `grid`：圖庫格點縮圖（依速度／平衡／品質模式調整長邊尺寸）。
   - `detail`：比較檢視用中大型衍生預覽。
-  - `original`：單張檢視優先直接提供 JPEG / PNG / WebP 原檔；TIFF、HEIC 與 RAW 則產出最高可用解析度的衍生預覽。
+  - `original`：單張檢視優先直接提供 JPEG / PNG / WebP 原檔；TIFF、HEIC 與 RAW 則產出最高可用解析度的衍生預覽（不透明影像採高品質 JPEG Quality 95 並完整保留 ICC，僅含實質 Alpha 透明通道時使用 PNG，大幅提升 1:1 開圖速度並減少快取佔用）。
 - **LRU 修剪**：超過容量上限（預設 2 GB）時，依檔案最後存取／修改時間移除最舊項目，略過進行中的暫存檔與剛生成的受保護檔案。
 
 ## 資料庫與圖庫安全性
 
-- 每個照片資料夾內的 `.cadris/manifest.sqlite` 使用 SQLite WAL 模式（目前 schema 版本為 12），保存照片索引（含 `color_space`）、全文搜尋表、旗標、星等、色彩標籤與單張備註、決策歷程、工作階段（含上次篩選條件 `active_filter`）、快照、連拍最佳照片、AI 分析結果快取（`ai_assistance_cache`）、選配離線語意向量（`ai_semantic_embeddings`）、路徑遷移衝突、預覽失敗紀錄與原生同步佇列（含 `color_label`）。
+- 每個照片資料夾內的 `.cadris/manifest.sqlite` 使用 SQLite WAL 模式（目前 schema 版本為 13），保存照片索引（含 `color_space`）、全文搜尋表、旗標、星等、色彩標籤與單張備註、決策歷程、工作階段（含上次篩選條件 `active_filter`）、快照、連拍最佳照片、AI 分析結果快取（`ai_assistance_cache`）、選配離線 `f16` SigLIP 2 語意向量（`ai_semantic_embeddings`）、路徑遷移衝突、預覽失敗紀錄與原生同步佇列（含 `color_label`）。
 - **廣色域 ICC 完整保留**：`thumbnails/decode.rs` 在透過 Rust 解碼或 RAW 內嵌預覽重編 JPEG／PNG 縮圖時，會讀取來源 `icc_profile` 並原樣寫入輸出編碼器（`set_icc_profile`），讓 macOS WKWebView（ColorSync）與 Windows WebView2 精準呈現 Display P3／Adobe RGB 照片。
 - **非破壞性保證**：核心流程永不移動、重新命名或刪除原始照片檔案；清除快取只會移除 `.cadris/thumbnails/`，不會動到 `manifest.sqlite` 或原始照片。
 - **macOS Finder 標籤同步**：透過 `xattr` 讀寫 `com.apple.metadata:_kMDItemUserTags`（binary plist），透過 `native_sync_queue` 非同步單次合併寫入 `Cadris: Keep/Reject` 與 `Cadris: Red/Yellow/Blue/Purple` 標籤並完整保留其他既有標籤。失敗項目留在佇列供重試或修復。

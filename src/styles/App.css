@@ -187,6 +187,14 @@ nav .filter-group[data-glass-moving] .filter-lens-highlight { opacity: 0; }
 .filter-toggle-button.active { background: var(--accent-soft); border-color: var(--border-strong); color: var(--accent); }
 .burst-stack-toggle { display: inline-flex; min-height: 36px; align-items: center; gap: 6px; padding: 6px 12px; border-color: var(--border); border-radius: 999px; background: var(--glass-fallback); color: var(--muted); font-size: 12px; font-weight: 650; white-space: nowrap; }
 .burst-stack-toggle.active { border-color: var(--border-strong); background: var(--accent-soft); color: var(--ink); }
+.stack-mode-controls { display: inline-flex; align-items: center; gap: 8px; flex-wrap: nowrap; }
+.stack-mode-select { display: inline-flex; align-items: center; }
+.stack-mode-select select { min-height: 36px; padding: 6px 10px; border: 1px solid var(--border); border-radius: 999px; background: var(--control); color: var(--ink); font-size: 12px; font-weight: 650; cursor: pointer; }
+.visual-similarity-slider { display: inline-flex; align-items: center; gap: 8px; min-height: 36px; padding: 4px 12px; border: 1px solid var(--border); border-radius: 999px; background: var(--field); color: var(--muted); font-size: 12px; font-weight: 650; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.visual-similarity-slider input[type="range"] { width: 88px; accent-color: var(--ink); cursor: pointer; }
+.similar-filter-banner, .visual-fallback-banner { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 6px 14px 0; padding: 8px 14px; border: 1px solid var(--border); border-radius: 14px; background: var(--field); color: var(--muted); font-size: 12.5px; }
+.similar-filter-banner strong, .visual-fallback-banner strong { color: var(--ink); font-weight: 700; }
+.similar-filter-banner button, .visual-fallback-banner button { min-height: 30px; padding: 4px 12px; border: 1px solid var(--border-strong); border-radius: 999px; background: var(--control); color: var(--ink); font-size: 12px; font-weight: 650; white-space: nowrap; cursor: pointer; }
 nav input, .sort-control select, .settings-card select { min-height: 36px; border: 1px solid var(--border); border-radius: 999px; outline: none; background: var(--field); color: var(--ink); transition: border-color 160ms var(--ease-out), background-color 160ms var(--ease-out); }
 nav input:hover, .sort-control select:hover, .settings-card select:hover, .advanced-filter-grid input:hover, .advanced-filter-grid select:hover, .compare-toolbar select:hover, .modal-select-field select:hover { border-color: var(--border-strong); }
 nav input:focus, .sort-control select:focus, .advanced-filter-grid input:focus, .advanced-filter-grid select:focus, .compare-toolbar select:focus, .modal-select-field select:focus { border-color: var(--border-strong); }

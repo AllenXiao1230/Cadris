@@ -89,7 +89,10 @@ const Card = memo(function Card({
   const className = `${square ? "card square-card" : "photo-card"} ${photo.decision}${isActive ? " selected" : ""}${isSelected ? " multi-selected" : ""}${isCompared ? " compare-selected" : ""}${item.stackCount ? " burst-stacked" : ""}`;
   const format = photoFormats(item.photos);
   const stackId = item.stackGroupId;
-  const burstText = item.stackCount ? `連拍 ×${item.stackCount}` : burst ? `連拍 ${burst.position + 1}/${burst.total}` : "";
+  const isVisualStack = item.stackKind === "visual";
+  const burstText = item.stackCount
+    ? `${isVisualStack ? "場景" : "連拍"} ×${item.stackCount}`
+    : burst ? `連拍 ${burst.position + 1}/${burst.total}` : "";
   const best = isBurstBest ? "最佳" : assistance?.recommendedBest ? "AI 最佳" : "";
   const warning = [assistance?.blurHint && "模糊", assistance?.blinkHint && "閉眼"].filter(Boolean).join("、");
   const label = [
@@ -142,7 +145,8 @@ const Card = memo(function Card({
       <div className="photo-insights">
         {stackId && item.stackCount ? (
           <button type="button" className="stack-badge" onClick={() => onExpandBurst?.(stackId)}
-            aria-label={`展開 ${item.stackCount} 張連拍`} title="展開連拍組（Enter）">
+            aria-label={`展開 ${item.stackCount} 張${isVisualStack ? "相似場景" : "連拍"}`}
+            title={`展開${isVisualStack ? "視覺場景" : "連拍組"}（Enter）`}>
             {burstText}
           </button>
         ) : burstText && <span className="burst-badge">{burstText}</span>}

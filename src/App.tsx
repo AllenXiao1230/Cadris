@@ -46,7 +46,8 @@ import {
   applyPhotoChanges,
   buildBurstGroups,
   buildLibraryItems,
-  collapseBurstItems,
+  buildVisualGroupsFromClusters,
+  collapsePhotoStacks,
   galleryRowForIndex,
   indexPhotos,
   scanOrder,
@@ -79,6 +80,7 @@ import type {
   SessionUpdateMode,
   ShortcutAction,
   SortOption,
+  StackMode,
   ThumbnailWarmupProgress,
   Toast,
   View,
@@ -128,6 +130,10 @@ export default function App() {
     setPreloadCount,
     aiTier,
     setAiTier,
+    autoAnalyzeOnOpen,
+    setAutoAnalyzeOnOpen,
+    visualSimilarityThreshold,
+    setVisualSimilarityThreshold,
     rawCacheOnly,
     setRawCacheOnly,
     autoSyncXmp,
@@ -204,7 +210,7 @@ export default function App() {
   const [selectionAnchor, setSelectionAnchor] = useState<number | null>(null);
   const [gridScrollTop, setGridScrollTop] = useState(0);
   const [gridBounds, setGridBounds] = useState({ width: 0, height: 0 });
-  const [collapseBursts, setCollapseBursts] = useState(false);
+  const [stackMode, setStackMode] = useState<StackMode>("none");
   const [expandedBursts, setExpandedBursts] = useState<Set<string>>(() => new Set());
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [dragOverLibrary, setDragOverLibrary] = useState(false);
@@ -239,6 +245,7 @@ export default function App() {
   const sessionSeqRef = useRef(0);
   const preferredActivePathRef = useRef<string | null>(null);
   const followActiveRef = useRef(false);
+  const autoAnalyzedRootsRef = useRef<Set<string>>(new Set());
 
   const notify = useCallback((message: string, undo = false) => {
     setToast({ message, undo });
@@ -254,17 +261,27 @@ export default function App() {
     semanticIndexProgress,
     indexingSemantic,
     semanticIndexedCount,
+    semanticLegacyCount,
     semanticMode,
     setSemanticMode,
     semanticMatches,
     searchingSemantic,
+    visualClusters,
+    clusteringVisual,
+    similarSource,
+    similarMatches,
     downloadSemanticModels,
     deleteSemanticModels,
     indexSemanticLibrary,
+    refreshSemanticIndexCount,
+    findSimilarToPhoto,
+    clearSimilarSearch,
   } = useSemanticSearch({
     root,
     photos,
     search,
+    stackMode,
+    visualSimilarityThreshold,
     notify,
   });
 
@@ -286,6 +303,9 @@ export default function App() {
     photos,
     libraryGenerationRef,
     setStatus,
+    onSemanticSynced: () => {
+      void refreshSemanticIndexCount();
+    },
   });
 
   const lastAction = undoStack[undoStack.length - 1] ?? null;
@@ -300,6 +320,10 @@ export default function App() {
   const semanticScoreByPath = useMemo(
     () => new Map((semanticMatches ?? []).map((item) => [item.relativePath, item.score])),
     [semanticMatches],
+  );
+  const similarScoreByPath = useMemo(
+    () => new Map((similarMatches ?? []).map((item) => [item.relativePath, item.score])),
+    [similarMatches],
   );
   const selectedPaths = useMemo(() => new Set(selection), [selection]);
   const orderedEntries = useMemo(() => scanOrder(photoIndex, sortBy), [photoIndex, sortBy]);
@@ -343,6 +367,7 @@ export default function App() {
       }
       if (advancedFilter.preview === "failed" && !failedPreviewPaths.has(photo.relativePath)) return false;
       if (advancedFilter.preview === "ready" && failedPreviewPaths.has(photo.relativePath)) return false;
+      if (similarSource && similarMatches && !similarScoreByPath.has(photo.relativePath)) return false;
       if (!term) return true;
       if (semanticMode && semanticMatches) return semanticScoreByPath.has(photo.relativePath);
       if (searchResults) return searchPaths.has(photo.relativePath);
@@ -353,9 +378,16 @@ export default function App() {
       const photo = photos[orderedEntries ? orderedEntries[i].position : i];
       if (matchesFilter(photo)) matches.push(photo);
     }
-    if (orderedEntries && !(semanticMode && term && semanticMatches)) return matches;
+    const useSimilarOrder = Boolean(similarSource && similarMatches);
+    const useSemanticOrder = Boolean(semanticMode && term && semanticMatches);
+    if (orderedEntries && !useSemanticOrder && !useSimilarOrder) return matches;
     return matches.sort((left, right) => {
-      if (semanticMode && term && semanticMatches) {
+      if (useSimilarOrder) {
+        const rightSim = similarScoreByPath.get(right.relativePath) ?? -1;
+        const leftSim = similarScoreByPath.get(left.relativePath) ?? -1;
+        if (rightSim !== leftSim) return rightSim - leftSim;
+      }
+      if (useSemanticOrder) {
         const rightSem = semanticScoreByPath.get(right.relativePath) ?? -1;
         const leftSem = semanticScoreByPath.get(left.relativePath) ?? -1;
         if (rightSem !== leftSem) return rightSem - leftSem;
@@ -368,7 +400,7 @@ export default function App() {
       }
       return 0; // Stable sort preserves the precomputed name or capture order on tied scores.
     });
-  }, [photos, filter, search, searchPaths, searchResults, semanticMode, semanticMatches, semanticScoreByPath, sortBy, advancedFilter, assistanceByPath, failedPreviewPaths, orderedEntries]);
+  }, [photos, filter, search, searchPaths, searchResults, semanticMode, semanticMatches, semanticScoreByPath, similarSource, similarMatches, similarScoreByPath, sortBy, advancedFilter, assistanceByPath, failedPreviewPaths, orderedEntries]);
 
   const preLibraryItems = useMemo(() => buildLibraryItems(visible, photoIndex), [visible, photoIndex]);
   const preBurstGroups = useMemo(() => buildBurstGroups(preLibraryItems, burstGapMs, photoIndex), [preLibraryItems, burstGapMs, photoIndex]);
@@ -387,12 +419,19 @@ export default function App() {
     () => (advancedFilter.burstOnly || advancedFilter.pairedOnly ? buildBurstGroups(filteredLibraryItems, burstGapMs, photoIndex) : preBurstGroups),
     [advancedFilter.burstOnly, advancedFilter.pairedOnly, burstGapMs, filteredLibraryItems, preBurstGroups, photoIndex],
   );
-  const libraryItems = useMemo(
-    () => (collapseBursts
-      ? collapseBurstItems(filteredLibraryItems, burstGroups, burstBestFrames, assistanceByPath, expandedBursts)
-      : filteredLibraryItems),
-    [collapseBursts, filteredLibraryItems, burstGroups, burstBestFrames, assistanceByPath, expandedBursts],
+  const { groups: visualGroups, usedFallback: visualUsedFallback } = useMemo(
+    () => buildVisualGroupsFromClusters(filteredLibraryItems, visualClusters, assistanceByPath),
+    [filteredLibraryItems, visualClusters, assistanceByPath],
   );
+  const libraryItems = useMemo(() => {
+    if (stackMode === "burst") {
+      return collapsePhotoStacks(filteredLibraryItems, burstGroups, burstBestFrames, assistanceByPath, expandedBursts, "burst");
+    }
+    if (stackMode === "visual") {
+      return collapsePhotoStacks(filteredLibraryItems, visualGroups, burstBestFrames, assistanceByPath, expandedBursts, "visual");
+    }
+    return filteredLibraryItems;
+  }, [stackMode, filteredLibraryItems, burstGroups, visualGroups, burstBestFrames, assistanceByPath, expandedBursts]);
   const visibleIndexByPath = useMemo(() => {
     const index = new Map<string, number>();
     libraryItems.forEach((item, position) => {
@@ -588,8 +627,9 @@ export default function App() {
       setSearchResults(null);
       setReviewCompleteDismissed(false);
       setResumeOffer(null);
-      setCollapseBursts(false);
+      setStackMode("none");
       setExpandedBursts(new Set());
+      clearSimilarSearch();
     }
     setRoot(folder);
     setStatus("正在建立圖庫索引…");
@@ -1036,8 +1076,9 @@ export default function App() {
     setResumeOffer(null);
     setAdvancedFilter(emptyAdvancedFilter);
     setSearch("");
-    setCollapseBursts(false);
+    setStackMode("none");
     setExpandedBursts(new Set());
+    clearSimilarSearch();
     if (targetFilter && targetFilter !== filter) {
       setFilter(targetFilter);
     }
@@ -1058,8 +1099,8 @@ export default function App() {
       next.add(groupId);
       return next;
     });
-    notify("已展開這組連拍");
-  }, []);
+    notify(groupId.startsWith("visual") ? "已展開這組相似場景" : "已展開這組連拍");
+  }, [notify]);
 
   const expandActiveBurst = useCallback(() => {
     if (!currentItem?.stackGroupId) return false;
@@ -1067,14 +1108,27 @@ export default function App() {
     return true;
   }, [currentItem?.stackGroupId, expandBurst]);
 
-  const toggleCollapseBursts = useCallback(() => {
-    setCollapseBursts((collapsed) => {
-      const next = !collapsed;
-      setExpandedBursts(new Set());
-      notify(next ? "已收合連拍堆疊" : "已展開全部連拍");
-      return next;
-    });
-  }, []);
+  const handleStackModeChange = useCallback((nextMode: StackMode) => {
+    setStackMode(nextMode);
+    setExpandedBursts(new Set());
+    if (nextMode === "burst") {
+      notify("已切換為時間連拍堆疊");
+    } else if (nextMode === "visual") {
+      notify(
+        semanticIndexedCount >= 2
+          ? `已切換為視覺相似場景堆疊（相似度 ${Math.round(visualSimilarityThreshold * 100)}%）`
+          : "已切換為視覺場景（目前使用本機 pHash 退路，建立 SigLIP 2 索引可使用即時相似度滑桿）",
+      );
+    } else {
+      notify("已展開全部堆疊");
+    }
+  }, [notify, semanticIndexedCount, visualSimilarityThreshold]);
+
+  const findSimilarCurrent = useCallback(() => {
+    if (!current) return;
+    setView("grid");
+    void findSimilarToPhoto(current);
+  }, [current, findSimilarToPhoto]);
 
   const focusFace = useCallback((index: number, face: FaceFocusMetric) => {
     setActiveFaceIndex(index);
@@ -1345,14 +1399,37 @@ export default function App() {
     followActiveRef.current = false;
   }, [active, activeGalleryRow, cardHeight, columnCount, galleryRows, gridMode, libraryItems.length, rowStride, view]);
 
+  useEffect(() => {
+    if (!autoAnalyzeOnOpen || !root || scanning || !photos.length || analyzingAi) return;
+    if (!aiModelStatus?.allInstalled && !semanticModelStatus?.allInstalled) return;
+    if (autoAnalyzedRootsRef.current.has(root)) return;
+    autoAnalyzedRootsRef.current.add(root);
+    const timer = window.setTimeout(() => {
+      void runAssistance();
+    }, 600);
+    return () => window.clearTimeout(timer);
+  }, [autoAnalyzeOnOpen, root, scanning, photos.length, analyzingAi, aiModelStatus?.allInstalled, semanticModelStatus?.allInstalled, runAssistance]);
+
+  useEffect(() => {
+    if (!similarSource) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || settings || commandPaletteOpen || aiBatchDialogOpen || copyPicksOpen || analyticsOpen || showAdvancedFilters) return;
+      if (selection.length > 0) return;
+      clearSimilarSearch();
+      notify("已退出找相似照片檢視");
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [similarSource, settings, commandPaletteOpen, aiBatchDialogOpen, copyPicksOpen, analyticsOpen, showAdvancedFilters, selection.length, clearSimilarSearch, notify]);
+
   const toggleSemanticMode = useCallback(() => {
     if (!semanticModelStatus?.allInstalled) {
       openSettings();
-      notify("請先於「設定 → 離線語意搜尋」下載選配 CLIP 模型");
+      notify("請先於「設定 → 離線語意搜尋」下載選配 SigLIP 2 模型");
       return;
     }
     if (!semanticMode && semanticIndexedCount === 0 && photos.length > 0) {
-      notify("尚未建立圖庫語意索引，請先點擊設定頁「建立圖庫語意索引」");
+      notify("尚未建立 SigLIP 2 圖庫語意索引，請先點擊設定頁「建立圖庫語意索引」");
     }
     if (!semanticMode) setFilterBarOpen(true);
     setSemanticMode((on) => !on);
@@ -1502,7 +1579,8 @@ export default function App() {
     current,
     comparisonCount: comparisonPhotos.length,
     burstGroupCount: burstGroups.length,
-    collapseBursts,
+    visualGroupCount: visualGroups.length,
+    stackMode,
     filmstripOpen,
     analyzingAi,
     aiAnalyzedCount: assistanceByPath.size,
@@ -1527,7 +1605,7 @@ export default function App() {
     choose,
     scan,
     openComparison,
-    toggleCollapseBursts,
+    setStackMode: handleStackModeChange,
     toggleFilmstrip,
     runAssistance,
     addAiBestToComparison,
@@ -1544,8 +1622,10 @@ export default function App() {
     toggleSecondaryDisplay: () => void toggleSecondaryDisplay(),
     semanticMode,
     semanticReady: Boolean(semanticModelStatus?.allInstalled),
+    semanticIndexedCount,
     toggleSemanticMode,
     indexSemanticLibrary,
+    findSimilarCurrent,
     checkForUpdates,
   });
 
@@ -1651,7 +1731,11 @@ export default function App() {
                 />
               }
               burstGroupCount={burstGroups.length}
-              collapseBursts={collapseBursts}
+              visualGroupCount={visualGroups.length}
+              stackMode={stackMode}
+              visualSimilarityThreshold={visualSimilarityThreshold}
+              visualClustering={clusteringVisual}
+              visualUsedFallback={visualUsedFallback && semanticIndexedCount < 2}
               search={search}
               semanticMode={semanticMode}
               semanticReady={Boolean(semanticModelStatus?.allInstalled)}
@@ -1660,11 +1744,36 @@ export default function App() {
               onFilterChange={setFilter}
               onToggleAdvancedFilters={() => setShowAdvancedFilters((shown) => !shown)}
               onCloseAdvancedFilters={() => setShowAdvancedFilters(false)}
-              onToggleCollapseBursts={toggleCollapseBursts}
+              onStackModeChange={handleStackModeChange}
+              onVisualSimilarityThresholdChange={setVisualSimilarityThreshold}
               onSearchChange={setSearch}
               onToggleSemanticMode={toggleSemanticMode}
               onSortChange={setSortBy}
             />
+          )}
+
+          {similarSource && (
+            <section className="similar-filter-banner" role="status" aria-live="polite">
+              <span>
+                <strong>找相似照片</strong> · 以「{similarSource.name}」排序，找到 {Math.max(0, (similarMatches?.length ?? 1) - 1)} 張相似畫面
+              </span>
+              <button type="button" onClick={clearSimilarSearch}>返回全部照片</button>
+            </section>
+          )}
+
+          {stackMode === "visual" && visualUsedFallback && semanticIndexedCount < 2 && (
+            <section className="visual-fallback-banner" role="status" aria-live="polite">
+              <span>
+                <strong>視覺相似場景（pHash 退路）</strong> · 建立 SigLIP 2 語意索引即可使用即時相似度滑桿（75%–95%）精細分群
+              </span>
+              {semanticModelStatus?.allInstalled ? (
+                <button type="button" disabled={indexingSemantic} onClick={() => void indexSemanticLibrary()}>
+                  {indexingSemantic ? "建立索引中…" : "建立 SigLIP 2 索引"}
+                </button>
+              ) : (
+                <button type="button" onClick={openSettings}>前往下載 SigLIP 2</button>
+              )}
+            </section>
           )}
 
           {resumeOffer && (
@@ -1733,6 +1842,8 @@ export default function App() {
             onMergeSnapshot={(id) => void mergeSnapshot(id)}
             aiTier={aiTier}
             onChangeAiTier={setAiTier}
+            autoAnalyzeOnOpen={autoAnalyzeOnOpen}
+            setAutoAnalyzeOnOpen={setAutoAnalyzeOnOpen}
             aiModelStatus={aiModelStatus}
             aiDownloadProgress={aiDownloadProgress}
             downloadingAiModels={downloadingAiModels}
@@ -1757,6 +1868,7 @@ export default function App() {
             semanticIndexProgress={semanticIndexProgress}
             indexingSemantic={indexingSemantic}
             semanticIndexedCount={semanticIndexedCount}
+            semanticLegacyCount={semanticLegacyCount}
             totalPhotosCount={photos.length}
             onDownloadSemanticModels={() => void downloadSemanticModels()}
             onDeleteSemanticModels={() => void deleteSemanticModels()}
@@ -1901,6 +2013,7 @@ export default function App() {
                   setFilter("all");
                   setAdvancedFilter(emptyAdvancedFilter);
                   setSemanticMode(false);
+                  clearSimilarSearch();
                 }}>清除搜尋與篩選</button>
               )}
             </section>
@@ -1967,6 +2080,7 @@ export default function App() {
             open={aiBatchDialogOpen}
             photos={photos}
             assistanceByPath={assistanceByPath}
+            similarityGroups={visualGroups.length > 0 ? visualGroups : burstGroups}
             saving={saving}
             onApply={(plan) => void applyAiBatchPlan(plan)}
             onClose={() => setAiBatchDialogOpen(false)}

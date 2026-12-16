@@ -55,8 +55,8 @@ Cadris 是以鍵盤為中心的本機照片篩選工具，使用同一套 React�
 - 設定頁可保存／暫停／繼續工作階段、建立決定快照，以及將快照中較舊的旗標與星等安全合併回仍存在的照片。
 - 監看外部新增、刪除、重新命名或改寫照片，顯示重新整理提示；由使用者決定何時重掃。外部重命名若出現多個相同檔案指紋的候選，會在「設定 → 路徑變更」交由使用者手動決定套用、保留舊記錄或捨棄。
 - 速度優先、平衡、品質優先三種預覽模式；可調整預載數量、快取容量上限（預設 2 GB）與清除縮圖快取，並顯示快取佔用與磁碟可用空間。
-- 本機 AI 影像評估（ONNX Runtime，macOS 支援 CoreML、Windows 支援 DirectML）：內建多尺度局部銳利度（保護淺景深散景）、曝光與相似畫面分組，並可在「設定 → 本機 AI 模型與品質分析」一鍵下載核心離線模型（NIMA 美學品質 ~12.9 MB + UltraFace 人像對焦 ~1.3 MB + OCEC 閉眼偵測 ~1.7 MB，合計 ~15.8 MB）；另可切換為「專業高階 Pro」模型包（CLIP-IQA+ 畫質 ~153 MB + SCRFD-10G 人臉與五點眼部定位 ~16.9 MB + OCEC-L 閉眼偵測 ~6.4 MB，合計 ~176 MB，標準與 Pro 可各自下載、刪除與自由切換，Pro 於單張檢視按 `E` 會直接放大到最清晰的眼睛），提供疑似模糊／閉眼標記、人臉 1:1 巡檢（`E` 鍵）與「依 AI 建議套用」預覽彈窗（單步 `⌘Z` 復原）。
-- 離線語意搜尋（選配獨立下載，MIT 授權 CLIP ViT-B/32 INT8，合計 ~155 MB）：於設定頁選配下載並建立圖庫 SQLite 512 維向量索引，在工具列切換「語意」模式即可離線以中英文自然語言描述（如「夕陽」、「海邊微笑」、「sunset」）搜尋畫面內容。
+- 本機 AI 影像評估（ONNX Runtime，macOS 支援 CoreML、Windows 支援 DirectML）：內建多尺度局部銳利度（保護淺景深散景）、曝光與相似畫面分組，支援 Producer-Consumer 動態批次推論（Batch 8）與「AI 品質＋SigLIP 2 語意單次解碼合併管線」，並可在「設定 → 本機 AI 模型與品質分析」一鍵下載核心離線模型（NIMA 美學品質 ~12.9 MB + UltraFace 人像對焦 ~1.3 MB + OCEC 閉眼偵測 ~1.7 MB，合計 ~15.8 MB）或切換為「專業高階 Pro」模型包（CLIP-IQA+ 畫質 ~153 MB + SCRFD-10G 人臉與五點眼部定位 ~16.9 MB + OCEC-L 閉眼偵測 ~6.4 MB，合計 ~176 MB，標準與 Pro 可各自下載、刪除與自由切換，Pro 於單張檢視按 `E` 會直接放大到最清晰的眼睛），另可於設定選配「開啟圖庫時自動於背景執行 AI 分析與語意索引」（預設關閉）。提供疑似模糊／閉眼標記、人臉 1:1 巡檢（`E` 鍵）與「依 AI 建議套用」預覽彈窗（支援「每組相似場景保留最佳 1 張」與「目標保留張數 Magic Number」，並可單步 `⌘Z` 復原）。
+- 離線多語語意搜尋與視覺場景分群（選配獨立下載，Apache 2.0 授權 **SigLIP 2 Base INT8**，合計 ~393 MB）：於設定頁下載並將 768 維向量以精簡 `f16` 格式快取於圖庫 SQLite（Schema v13）搭配 Rust 記憶體快取與 Rayon 平行檢索。支援離線以繁簡中文、日文或英文自然語言描述搜尋畫面內容、**「視覺相似場景堆疊」即時相似度滑桿（75%–95%）**（整合於圖庫堆疊切換：不折疊／時間連拍／視覺場景，未建索引時自動退回本機 pHash 並提示重建）、以及 **「找相似照片（Find Similar）」** 以圖找相似畫面；偵測到舊版 CLIP 索引時會引導一鍵升級。
 - 廣色域色彩管理（ICC / EXIF）：掃描時自動識別內嵌 ICC Profile（Display P3、Adobe RGB、ProPhoto RGB、Rec. 2020、sRGB）並於單張資訊顯示；生成 JPEG / PNG 縮圖與 RAW 內嵌預覽時完整保留原檔 ICC Profile，確保廣色域螢幕精準呈現色調。
 - 雙螢幕審片模式與審片統計報告：從「檢視」開啟獨立雙螢幕預覽視窗（自動定位至第二顯示器、即時同步選取照片／主題／旗標與 1:1 切換）。「交付」選單與命令面板提供「審片統計與交片報告」，按機身、鏡頭、焦段、光圈、ISO、色彩空間、拍攝日期與 AI 品質分佈產出圖表，並支援一鍵複製或匯出 Markdown／JSON 交片報告。
 - 後期軟體串接與交付：提供非破壞「複製精選檔至資料夾」（相同檔略過、不同檔自動加序號）、原地標準 `.xmp` Sidecar 安全合併（保留 Lightroom／Capture One 調色參數）、外部決定匯入（`.xmp`／Finder／JSON）、色彩標籤（`6`–`9`）與單張備註、Finder／外部修圖軟體直開（`⌘R`／`⌘E`）、純 Rust Canon `.CR3` 內嵌預覽加速，以及預設離線、僅手動點擊才查詢的手動版本更新檢查。
@@ -70,7 +70,7 @@ Cadris 是以鍵盤為中心的本機照片篩選工具，使用同一套 React�
 | JPEG、PNG、TIFF、WebP 預覽 | Rust 影像解碼與本機快取 | 相同 Rust 解碼流程 |
 | HEIC／HEIF 預覽 | 原生 macOS `ImageIO` FFI 硬體解碼（`/usr/bin/sips` 為退路） | 原生 Windows WIC（`IWICImagingFactory`，需系統已安裝 HEIF Image Extensions） |
 | RAW 預覽 | 純 Rust 內嵌預覽（CR3 / RAF / DNG / NEF / ARW / CR2 / ORF / RW2）＋ 原生 `ImageIO` 完整解碼 | 純 Rust 內嵌預覽加速 `grid`／`detail` ＋ 原生 Windows WIC 完整解碼（需系統 Raw Image Extension） |
-| 旗標、星等、色標與 AI 快取 | 圖庫內的 SQLite（Schema v12，含 AI 評分與語意向量） | 相同 SQLite 資料格式 |
+| 旗標、星等、色標與 AI 快取 | 圖庫內的 SQLite（Schema v13，含 AI 評分與 `f16` SigLIP 2 語意向量） | 相同 SQLite 資料格式 |
 | 原生檔案標籤／中繼資料互通 | 非同步佇列單次合併寫入 Finder 旗標與色彩標籤（`xattr` 不動原檔像素） | 不寫入原檔 EXIF／`IPropertyStore`（嚴守非破壞原則），改採標準同目錄 `.xmp` Sidecar 互通 |
 
 掃描接受的副檔名（不分大小寫）：
@@ -135,7 +135,7 @@ Linux 目前用於部分 CI 檢查，尚未列入桌面交付平台。
     └── snapshots/            手動建立的決定快照 JSON
 ```
 
-`manifest.sqlite`（目前 Schema v12）是篩圖決定的主要資料來源，使用相對路徑對應照片，同時持久化色彩空間、AI 分析結果（`ai_assistance_cache`）與選配離線語意向量（`ai_semantic_embeddings`），讓重開圖庫秒級還原評分、人臉框與語意索引。Finder 標籤與 `.xmp` sidecar 為外部相容同步呈現；如需從既有工作帶回決定，可在「設定 → 匯入既有決定」手動選擇從 `.xmp`、Finder 標籤或 JSON 安全匯入（預設僅補齊未審照片）。
+`manifest.sqlite`（目前 Schema v13）是篩圖決定的主要資料來源，使用相對路徑對應照片，同時持久化色彩空間、AI 分析結果（`ai_assistance_cache`）與選配離線 `f16` 語意向量（`ai_semantic_embeddings`），讓重開圖庫秒級還原評分、人臉框、多語搜尋與視覺場景聚類。Finder 標籤與 `.xmp` sidecar 為外部相容同步呈現；如需從既有工作帶回決定，可在「設定 → 匯入既有決定」手動選擇從 `.xmp`、Finder 標籤或 JSON 安全匯入（預設僅補齊未審照片）。
 
 備份或搬移圖庫時，先關閉 Cadris，再把照片與完整的 `.cadris` 資料夾一起複製，保留內部相對路徑。不要只複製仍在使用中的 `manifest.sqlite` 而漏掉其日誌。快捷鍵、主題與部分預覽偏好存於應用程式的本機設定，不會隨圖庫搬移。
 

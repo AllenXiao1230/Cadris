@@ -95,46 +95,84 @@ fn resize_for_thumbnail(
     Ok(image::DynamicImage::ImageRgb8(image))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum GeneratedFormat {
+    Jpeg,
+    Png,
+}
+
+impl GeneratedFormat {
+    pub(crate) fn extension(self) -> &'static str {
+        match self {
+            Self::Jpeg => "jpg",
+            Self::Png => "png",
+        }
+    }
+}
+
+fn has_effective_alpha(image: &image::DynamicImage) -> bool {
+    if !image.color().has_alpha() {
+        return false;
+    }
+    match image {
+        image::DynamicImage::ImageRgba8(buffer) => buffer.pixels().any(|pixel| pixel[3] < 255),
+        image::DynamicImage::ImageLumaA8(buffer) => buffer.pixels().any(|pixel| pixel[1] < 255),
+        image::DynamicImage::ImageRgba16(buffer) => {
+            buffer.pixels().any(|pixel| pixel[3] < u16::MAX)
+        }
+        image::DynamicImage::ImageLumaA16(buffer) => {
+            buffer.pixels().any(|pixel| pixel[1] < u16::MAX)
+        }
+        image::DynamicImage::ImageRgba32F(buffer) => {
+            buffer.pixels().any(|pixel| pixel[3] < 1.0 - f32::EPSILON)
+        }
+        _ => false,
+    }
+}
+
 fn write_preview_image(
     decoded: image::DynamicImage,
     temporary_path: &Path,
     variant: ThumbnailVariant,
     profile: &str,
     icc_profile: Option<&[u8]>,
-) -> Result<bool, String> {
+) -> Result<Option<GeneratedFormat>, String> {
     let thumbnail = resize_for_thumbnail(decoded, variant, profile)?;
+    let write_png =
+        matches!(variant, ThumbnailVariant::Original) && has_effective_alpha(&thumbnail);
     let file =
         fs::File::create(temporary_path).map_err(|error| format!("無法建立縮圖：{error}"))?;
-    match variant {
-        ThumbnailVariant::Original => {
-            let mut encoder =
-                PngEncoder::new_with_quality(file, CompressionType::Fast, FilterType::Sub);
-            if let Some(icc) = icc_profile.filter(|bytes| !bytes.is_empty()) {
-                let _ = encoder.set_icc_profile(icc.to_vec());
-            }
-            encoder
-                .write_image(
-                    thumbnail.as_bytes(),
-                    thumbnail.width(),
-                    thumbnail.height(),
-                    thumbnail.color().into(),
-                )
-                .map_err(|error| format!("無法寫入原始尺寸預覽：{error}"))?
+    if write_png {
+        let mut encoder =
+            PngEncoder::new_with_quality(file, CompressionType::Fast, FilterType::Sub);
+        if let Some(icc) = icc_profile.filter(|bytes| !bytes.is_empty()) {
+            let _ = encoder.set_icc_profile(icc.to_vec());
         }
-        ThumbnailVariant::Grid | ThumbnailVariant::Detail => {
-            let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(
-                file,
-                variant.jpeg_quality(profile),
-            );
-            if let Some(icc) = icc_profile.filter(|bytes| !bytes.is_empty()) {
-                let _ = encoder.set_icc_profile(icc.to_vec());
-            }
-            encoder
-                .encode_image(&thumbnail)
-                .map_err(|error| format!("無法寫入縮圖：{error}"))?
+        encoder
+            .write_image(
+                thumbnail.as_bytes(),
+                thumbnail.width(),
+                thumbnail.height(),
+                thumbnail.color().into(),
+            )
+            .map_err(|error| format!("無法寫入原始尺寸預覽：{error}"))?;
+        Ok(Some(GeneratedFormat::Png))
+    } else {
+        let rgb_thumbnail = if thumbnail.color().has_alpha() {
+            image::DynamicImage::ImageRgb8(thumbnail.into_rgb8())
+        } else {
+            thumbnail
+        };
+        let mut encoder =
+            image::codecs::jpeg::JpegEncoder::new_with_quality(file, variant.jpeg_quality(profile));
+        if let Some(icc) = icc_profile.filter(|bytes| !bytes.is_empty()) {
+            let _ = encoder.set_icc_profile(icc.to_vec());
         }
+        encoder
+            .encode_image(&rgb_thumbnail)
+            .map_err(|error| format!("無法寫入縮圖：{error}"))?;
+        Ok(Some(GeneratedFormat::Jpeg))
     }
-    Ok(true)
 }
 
 fn create_embedded_raw_thumbnail(
@@ -142,12 +180,12 @@ fn create_embedded_raw_thumbnail(
     temporary_path: &Path,
     variant: ThumbnailVariant,
     profile: &str,
-) -> Result<bool, String> {
+) -> Result<Option<GeneratedFormat>, String> {
     let Some(extension) = image_extension(photo_path) else {
-        return Ok(false);
+        return Ok(None);
     };
     if !RAW_EXTENSIONS.contains(&extension.as_str()) {
-        return Ok(false);
+        return Ok(None);
     }
     let min_edge = match variant {
         ThumbnailVariant::Grid => 320,
@@ -156,13 +194,13 @@ fn create_embedded_raw_thumbnail(
     };
     let Some(bytes) = extract_embedded_jpeg_preview(photo_path, min_edge, variant.edge(profile))
     else {
-        return Ok(false);
+        return Ok(None);
     };
     let Ok(reader) = image::ImageReader::new(Cursor::new(bytes)).with_guessed_format() else {
-        return Ok(false);
+        return Ok(None);
     };
     let Ok(mut decoder) = reader.into_decoder() else {
-        return Ok(false);
+        return Ok(None);
     };
     let icc_profile = decoder.icc_profile().ok().flatten();
     let orientation = match decoder
@@ -174,7 +212,7 @@ fn create_embedded_raw_thumbnail(
         embedded_orientation => embedded_orientation,
     };
     let Some((_permit, decoded)) = crate::core::image_budget::decode(decoder, orientation) else {
-        return Ok(false);
+        return Ok(None);
     };
     write_preview_image(
         decoded,
@@ -190,22 +228,22 @@ fn create_rust_thumbnail(
     temporary_path: &Path,
     variant: ThumbnailVariant,
     profile: &str,
-) -> Result<bool, String> {
+) -> Result<Option<GeneratedFormat>, String> {
     let Ok(reader) = image::ImageReader::open(photo_path) else {
-        return Ok(false);
+        return Ok(None);
     };
     let Ok(reader) = reader.with_guessed_format() else {
-        return Ok(false);
+        return Ok(None);
     };
     let Ok(mut decoder) = reader.into_decoder() else {
-        return Ok(false);
+        return Ok(None);
     };
     let icc_profile = decoder.icc_profile().ok().flatten();
     let orientation = decoder
         .orientation()
         .unwrap_or(image::metadata::Orientation::NoTransforms);
     let Some((_permit, decoded)) = crate::core::image_budget::decode(decoder, orientation) else {
-        return Ok(false);
+        return Ok(None);
     };
     write_preview_image(
         decoded,
@@ -219,6 +257,7 @@ fn create_rust_thumbnail(
 /// Native macOS ImageIO decoder/encoder via C FFI (zero subprocess overhead for HEIC/RAW/AVIF).
 #[cfg(target_os = "macos")]
 mod macos_imageio {
+    use super::GeneratedFormat;
     use crate::models::ThumbnailVariant;
     use std::{ffi::c_void, os::unix::ffi::OsStrExt, path::Path, ptr};
 
@@ -302,7 +341,12 @@ mod macos_imageio {
     #[link(name = "CoreGraphics", kind = "framework")]
     extern "C" {
         fn CGImageRelease(image: CGImageRef);
+        fn CGImageGetAlphaInfo(image: CGImageRef) -> u32;
     }
+
+    const CG_IMAGE_ALPHA_NONE: u32 = 0;
+    const CG_IMAGE_ALPHA_NONE_SKIP_LAST: u32 = 5;
+    const CG_IMAGE_ALPHA_NONE_SKIP_FIRST: u32 = 6;
 
     struct CfOwned(CFTypeRef);
 
@@ -416,26 +460,17 @@ mod macos_imageio {
         temporary_path: &Path,
         variant: ThumbnailVariant,
         profile: &str,
-    ) -> bool {
-        let Some(src_url) = cf_url(photo_path) else {
-            return false;
-        };
-        let Some(dst_url) = cf_url(temporary_path) else {
-            return false;
-        };
-        let Some(source) =
-            CfOwned::wrap(unsafe { CGImageSourceCreateWithURL(src_url.as_ptr(), ptr::null()) })
-        else {
-            return false;
-        };
+    ) -> Option<GeneratedFormat> {
+        let src_url = cf_url(photo_path)?;
+        let dst_url = cf_url(temporary_path)?;
+        let source =
+            CfOwned::wrap(unsafe { CGImageSourceCreateWithURL(src_url.as_ptr(), ptr::null()) })?;
 
         let max_edge = variant
             .edge(profile)
             .map(|edge| edge.min(ORIGINAL_MAX_EDGE as u32) as i32)
             .unwrap_or(ORIGINAL_MAX_EDGE);
-        let Some(max_edge_num) = cf_number_i32(max_edge) else {
-            return false;
-        };
+        let max_edge_num = cf_number_i32(max_edge)?;
 
         let thumb_keys = unsafe {
             [
@@ -445,31 +480,29 @@ mod macos_imageio {
             ]
         };
         let thumb_vals = unsafe { [kCFBooleanTrue, kCFBooleanTrue, max_edge_num.as_ptr()] };
-        let Some(thumb_options) = cf_dictionary(&thumb_keys, &thumb_vals) else {
-            return false;
-        };
+        let thumb_options = cf_dictionary(&thumb_keys, &thumb_vals)?;
 
-        let Some(cg_image) = CgImageOwned::wrap(unsafe {
+        let cg_image = CgImageOwned::wrap(unsafe {
             CGImageSourceCreateThumbnailAtIndex(source.as_ptr(), 0, thumb_options.as_ptr())
-        }) else {
-            return false;
-        };
+        })?;
 
-        let uti_name = if matches!(variant, ThumbnailVariant::Original) {
+        let alpha_info = unsafe { CGImageGetAlphaInfo(cg_image.as_ptr()) };
+        let has_alpha = !matches!(
+            alpha_info,
+            CG_IMAGE_ALPHA_NONE | CG_IMAGE_ALPHA_NONE_SKIP_LAST | CG_IMAGE_ALPHA_NONE_SKIP_FIRST
+        );
+        let write_png = matches!(variant, ThumbnailVariant::Original) && has_alpha;
+        let uti_name = if write_png {
             "public.png"
         } else {
             "public.jpeg"
         };
-        let Some(uti) = cf_string(uti_name) else {
-            return false;
-        };
-        let Some(destination) = CfOwned::wrap(unsafe {
+        let uti = cf_string(uti_name)?;
+        let destination = CfOwned::wrap(unsafe {
             CGImageDestinationCreateWithURL(dst_url.as_ptr(), uti.as_ptr(), 1, ptr::null())
-        }) else {
-            return false;
-        };
+        })?;
 
-        let dest_props = if matches!(variant, ThumbnailVariant::Original) {
+        let dest_props = if write_png {
             None
         } else {
             let quality = (variant.jpeg_quality(profile) as f64 / 100.0).clamp(0.1, 1.0);
@@ -481,14 +514,19 @@ mod macos_imageio {
             })
         };
 
-        unsafe {
+        let ok = unsafe {
             CGImageDestinationAddImage(
                 destination.as_ptr(),
                 cg_image.as_ptr(),
                 dest_props.as_ref().map_or(ptr::null(), CfOwned::as_ptr),
             );
             CGImageDestinationFinalize(destination.as_ptr()) && temporary_path.is_file()
-        }
+        };
+        ok.then_some(if write_png {
+            GeneratedFormat::Png
+        } else {
+            GeneratedFormat::Jpeg
+        })
     }
 }
 
@@ -498,7 +536,7 @@ pub(crate) fn create_macos_imageio_thumbnail(
     temporary_path: &Path,
     variant: ThumbnailVariant,
     profile: &str,
-) -> bool {
+) -> Option<GeneratedFormat> {
     macos_imageio::create_imageio_thumbnail(photo_path, temporary_path, variant, profile)
 }
 
@@ -508,25 +546,20 @@ fn create_sips_thumbnail(
     temporary_path: &Path,
     variant: ThumbnailVariant,
     profile: &str,
-) -> Result<bool, String> {
+) -> Result<Option<GeneratedFormat>, String> {
     const SIPS_TIMEOUT: Duration = Duration::from_secs(30);
     let mut command = Command::new("/usr/bin/sips");
-    let format = if matches!(variant, ThumbnailVariant::Original) {
-        "png"
-    } else {
-        "jpeg"
-    };
     command
-        .args(["-s", "format", format])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    if !matches!(variant, ThumbnailVariant::Original) {
-        command.args([
+        .args([
+            "-s",
+            "format",
+            "jpeg",
             "-s",
             "formatOptions",
             &variant.jpeg_quality(profile).to_string(),
-        ]);
-    }
+        ])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
     if let Some(edge) = variant.edge(profile) {
         command.args(["-Z", &edge.to_string()]);
     }
@@ -540,7 +573,11 @@ fn create_sips_thumbnail(
     let mut poll_ms = 5_u64;
     loop {
         match child.try_wait() {
-            Ok(Some(status)) => return Ok(status.success() && temporary_path.is_file()),
+            Ok(Some(status)) => {
+                return Ok(
+                    (status.success() && temporary_path.is_file()).then_some(GeneratedFormat::Jpeg)
+                )
+            }
             Ok(None) => {
                 if Instant::now() >= deadline {
                     let _ = child.kill();
@@ -565,9 +602,11 @@ fn create_platform_thumbnail(
     temporary_path: &Path,
     variant: ThumbnailVariant,
     profile: &str,
-) -> Result<bool, String> {
-    if create_macos_imageio_thumbnail(photo_path, temporary_path, variant, profile) {
-        return Ok(true);
+) -> Result<Option<GeneratedFormat>, String> {
+    if let Some(format) =
+        create_macos_imageio_thumbnail(photo_path, temporary_path, variant, profile)
+    {
+        return Ok(Some(format));
     }
     let _ = fs::remove_file(temporary_path);
     create_sips_thumbnail(photo_path, temporary_path, variant, profile)
@@ -576,8 +615,11 @@ fn create_platform_thumbnail(
 /// Native Windows Imaging Component (WIC) decoder via COM (HEIC/HEIF/RAW/WebP/TIFF/JPEG/PNG).
 #[cfg(target_os = "windows")]
 mod windows_wic {
-    use super::{read_raw_exif_orientation, thumbnail_dimensions, write_preview_image};
-    use crate::models::ThumbnailVariant;
+    use super::{
+        read_raw_exif_orientation, thumbnail_dimensions, write_preview_image, GeneratedFormat,
+        RAW_EXTENSIONS,
+    };
+    use crate::{core::paths::image_extension, models::ThumbnailVariant};
     use std::{os::windows::ffi::OsStrExt, path::Path, ptr};
     use windows::{
         core::{w, Interface, PCWSTR},
@@ -751,7 +793,12 @@ mod windows_wic {
             .map(|edge| edge.min(ORIGINAL_MAX_EDGE))
             .unwrap_or(ORIGINAL_MAX_EDGE);
         let (dst_width, dst_height) = thumbnail_dimensions(src_width, src_height, max_edge);
-        let preserve_alpha = matches!(variant, ThumbnailVariant::Original);
+        let is_opaque_camera_format = image_extension(photo_path).is_some_and(|ext| {
+            matches!(ext.as_str(), "jpg" | "jpeg" | "heic" | "heif")
+                || RAW_EXTENSIONS.contains(&ext.as_str())
+        });
+        let preserve_alpha =
+            matches!(variant, ThumbnailVariant::Original) && !is_opaque_camera_format;
 
         let scaled_image = if (dst_width, dst_height) != (src_width, src_height) {
             let interpolation = match (variant, profile) {
@@ -797,9 +844,9 @@ mod windows_wic {
         temporary_path: &Path,
         variant: ThumbnailVariant,
         profile: &str,
-    ) -> Result<bool, String> {
+    ) -> Result<Option<GeneratedFormat>, String> {
         let Some(decoded) = decode_wic_image(photo_path, variant, profile) else {
-            return Ok(false);
+            return Ok(None);
         };
         let icc_profile = crate::core::color::extract_file_icc_profile(photo_path);
         write_preview_image(
@@ -818,7 +865,7 @@ pub(crate) fn create_windows_wic_thumbnail(
     temporary_path: &Path,
     variant: ThumbnailVariant,
     profile: &str,
-) -> Result<bool, String> {
+) -> Result<Option<GeneratedFormat>, String> {
     windows_wic::create_wic_thumbnail(photo_path, temporary_path, variant, profile)
 }
 
@@ -828,7 +875,7 @@ fn create_platform_thumbnail(
     temporary_path: &Path,
     variant: ThumbnailVariant,
     profile: &str,
-) -> Result<bool, String> {
+) -> Result<Option<GeneratedFormat>, String> {
     create_windows_wic_thumbnail(photo_path, temporary_path, variant, profile)
 }
 
@@ -838,8 +885,8 @@ fn create_platform_thumbnail(
     _: &Path,
     _: ThumbnailVariant,
     _: &str,
-) -> Result<bool, String> {
-    Ok(false)
+) -> Result<Option<GeneratedFormat>, String> {
+    Ok(None)
 }
 
 pub(super) fn generate_thumbnail_file(
@@ -847,15 +894,17 @@ pub(super) fn generate_thumbnail_file(
     temporary_path: &Path,
     variant: ThumbnailVariant,
     profile: &str,
-) -> Result<bool, String> {
+) -> Result<Option<GeneratedFormat>, String> {
     // For RAW grid/detail previews, extract embedded JPEG first (30-100x faster than full RAW demosaic).
-    if !matches!(variant, ThumbnailVariant::Original)
-        && create_embedded_raw_thumbnail(photo_path, temporary_path, variant, profile)?
-    {
-        return Ok(true);
+    if !matches!(variant, ThumbnailVariant::Original) {
+        if let Some(format) =
+            create_embedded_raw_thumbnail(photo_path, temporary_path, variant, profile)?
+        {
+            return Ok(Some(format));
+        }
     }
-    if create_rust_thumbnail(photo_path, temporary_path, variant, profile)? {
-        return Ok(true);
+    if let Some(format) = create_rust_thumbnail(photo_path, temporary_path, variant, profile)? {
+        return Ok(Some(format));
     }
     {
         // Native codecs can allocate the full frame even for a scaled thumbnail.
@@ -865,12 +914,14 @@ pub(super) fn generate_thumbnail_file(
             } else {
                 160 << 20
             });
-        if create_platform_thumbnail(photo_path, temporary_path, variant, profile)? {
-            return Ok(true);
+        if let Some(format) =
+            create_platform_thumbnail(photo_path, temporary_path, variant, profile)?
+        {
+            return Ok(Some(format));
         }
     }
     if matches!(variant, ThumbnailVariant::Original) {
         return create_embedded_raw_thumbnail(photo_path, temporary_path, variant, profile);
     }
-    Ok(false)
+    Ok(None)
 }

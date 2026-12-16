@@ -9,6 +9,7 @@ import type {
   SelectionModifiers,
   SortOption,
   ThumbnailVariant,
+  VisualSimilarityCluster,
 } from "../types/photo";
 import { RAW_EXTENSIONS, RENDERED_EXTENSIONS } from "./constants";
 import { captureTime, comparePhotoNames, comparePhotoNamesNumeric } from "./format";
@@ -162,21 +163,101 @@ export function buildBurstGroups(items: LibraryItem[], gapMs = 1500, index?: Pho
 }
 
 /**
- * Collapses each non-expanded burst group into a single cover LibraryItem (manual best > AI recommendedBest >
- * highest AI qualityScore > first frame). The collapsed item preserves only the cover's `photos` array so
- * Keep/Reject/Rating actions on a collapsed stack affect ONLY the cover frame (Decision #2).
+ * Converts backend SigLIP 2 visual similarity clusters into visible stack groups.
+ * When no semantic clusters exist yet, falls back to pHash `similarGroup` links from AI assistance.
  */
-export function collapseBurstItems(
+export function buildVisualGroupsFromClusters(
   items: LibraryItem[],
-  burstGroups: BurstGroup[],
-  burstBestFrames: Map<string, string>,
+  clusters: VisualSimilarityCluster[],
   assistanceByPath: Map<string, AssistanceResult>,
-  expandedBursts: Set<string>,
+): { groups: BurstGroup[]; usedFallback: boolean } {
+  const itemByPath = new Map<string, LibraryItem>();
+  for (const item of items) {
+    for (const photo of item.photos) {
+      itemByPath.set(photo.relativePath, item);
+    }
+  }
+
+  if (clusters.length > 0) {
+    const groups: BurstGroup[] = [];
+    for (const cluster of clusters) {
+      const seenKeys = new Set<string>();
+      const members: Photo[] = [];
+      for (const path of cluster.paths) {
+        const item = itemByPath.get(path);
+        if (!item || seenKeys.has(item.key)) continue;
+        seenKeys.add(item.key);
+        members.push(item.primary);
+      }
+      if (members.length >= 2) {
+        groups.push({ id: cluster.id, photos: members });
+      }
+    }
+    return { groups, usedFallback: false };
+  }
+
+  // Fallback: connect visible items via pHash `similarGroup: "相似：<otherPath>"` hints.
+  const parent = new Map<string, string>();
+  const find = (key: string): string => {
+    let curr = key;
+    while (parent.get(curr) !== curr) {
+      const next = parent.get(curr) ?? curr;
+      parent.set(curr, parent.get(next) ?? next);
+      curr = next;
+    }
+    return curr;
+  };
+  const union = (a: string, b: string) => {
+    const ra = find(a);
+    const rb = find(b);
+    if (ra !== rb) parent.set(rb, ra);
+  };
+  for (const item of items) parent.set(item.key, item.key);
+  for (const item of items) {
+    const assist =
+      assistanceByPath.get(item.primary.relativePath)
+      ?? item.photos.map((photo) => assistanceByPath.get(photo.relativePath)).find(Boolean);
+    const label = assist?.similarGroup;
+    if (!label?.startsWith("相似：")) continue;
+    const otherPath = label.slice("相似：".length);
+    const otherItem = itemByPath.get(otherPath);
+    if (otherItem && otherItem.key !== item.key) {
+      union(item.key, otherItem.key);
+    }
+  }
+  const buckets = new Map<string, Photo[]>();
+  for (const item of items) {
+    const rootKey = find(item.key);
+    const list = buckets.get(rootKey);
+    if (list) list.push(item.primary);
+    else buckets.set(rootKey, [item.primary]);
+  }
+  const fallbackGroups: BurstGroup[] = [];
+  for (const members of buckets.values()) {
+    if (members.length >= 2) {
+      fallbackGroups.push({ id: `visual-phash:${members[0].relativePath}`, photos: members });
+    }
+  }
+  return { groups: fallbackGroups, usedFallback: true };
+}
+
+/**
+ * Collapses each non-expanded stack group (time burst or visual similarity cluster) into a single cover
+ * LibraryItem (manual best > AI recommendedBest > highest AI qualityScore > first frame). The collapsed item
+ * preserves only the cover's `photos` array so Keep/Reject/Rating actions affect ONLY the cover frame.
+ */
+export function collapsePhotoStacks(
+  items: LibraryItem[],
+  groups: BurstGroup[],
+  bestFrames: Map<string, string>,
+  assistanceByPath: Map<string, AssistanceResult>,
+  expandedGroups: Set<string>,
+  stackKind: "burst" | "visual" = "burst",
 ): LibraryItem[] {
-  if (!burstGroups.length) return items;
+  if (!groups.length) return items;
   const groupByPath = new Map<string, BurstGroup>();
-  for (const group of burstGroups) {
-    if (expandedBursts.has(group.id)) continue;
+  for (const group of groups) {
+    if (expandedGroups.has(group.id)) continue;
     for (const photo of group.photos) {
       groupByPath.set(photo.relativePath, group);
     }
@@ -194,7 +275,7 @@ export function collapseBurstItems(
 
   const coverByGroup = new Map<string, LibraryItem>();
   itemsByGroup.forEach((members, groupId) => {
-    const manualBest = burstBestFrames.get(groupId);
+    const manualBest = bestFrames.get(groupId);
     let cover = manualBest ? members.find((item) => item.primary.relativePath === manualBest) : undefined;
     if (!cover) {
       cover = members.find((item) => assistanceByPath.get(item.primary.relativePath)?.recommendedBest);
@@ -227,11 +308,22 @@ export function collapseBurstItems(
     collapsed.push({
       ...cover,
       stackGroupId: group.id,
+      stackKind,
       stackCount: members.length,
       stackMembers: members.map((member) => member.primary),
     });
   }
   return collapsed;
+}
+
+export function collapseBurstItems(
+  items: LibraryItem[],
+  burstGroups: BurstGroup[],
+  burstBestFrames: Map<string, string>,
+  assistanceByPath: Map<string, AssistanceResult>,
+  expandedBursts: Set<string>,
+): LibraryItem[] {
+  return collapsePhotoStacks(items, burstGroups, burstBestFrames, assistanceByPath, expandedBursts, "burst");
 }
 
 export function selectionForItem(

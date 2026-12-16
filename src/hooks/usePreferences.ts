@@ -3,6 +3,7 @@ import { defaultShortcuts } from "../lib/constants";
 import {
   loadAiTier,
   loadAutoAdvance,
+  loadAutoAnalyzeOnOpen,
   loadAutoSyncXmp,
   loadBurstGapMs,
   loadExternalEditorPath,
@@ -14,6 +15,7 @@ import {
   loadRecentLibraries,
   loadShortcuts,
   loadTheme,
+  loadVisualSimilarityThreshold,
 } from "../lib/preferences";
 import { clearThumbnailCache } from "../lib/thumbnailCache";
 import type { AiTier, GridMode, PreviewProfile, RecentLibrary, ShortcutMap, Theme } from "../types/photo";
@@ -36,6 +38,8 @@ export function usePreferences() {
   const [previewProfile, setPreviewProfile] = useState<PreviewProfile>(loadPreviewProfile);
   const [preloadCount, setPreloadCount] = useState(loadPreloadCount);
   const [aiTier, setAiTier] = useState<AiTier>(loadAiTier);
+  const [autoAnalyzeOnOpen, setAutoAnalyzeOnOpen] = useState(loadAutoAnalyzeOnOpen);
+  const [visualSimilarityThreshold, setVisualSimilarityThreshold] = useState(loadVisualSimilarityThreshold);
   const [rawCacheOnly, setRawCacheOnly] = useState(loadRawCacheOnly);
   const [autoSyncXmp, setAutoSyncXmp] = useState(loadAutoSyncXmp);
   const [externalEditorPath, setExternalEditorPath] = useState(loadExternalEditorPath);
@@ -57,6 +61,8 @@ export function usePreferences() {
   useEffect(() => { writeStorage("cadris.preview-profile", previewProfile); clearThumbnailCache(); }, [previewProfile]);
   useEffect(() => { writeStorage("cadris.preload-count", String(preloadCount)); }, [preloadCount]);
   useEffect(() => { writeStorage("cadris.ai-tier", aiTier); }, [aiTier]);
+  useEffect(() => { writeStorage("cadris.auto-analyze-on-open", String(autoAnalyzeOnOpen)); }, [autoAnalyzeOnOpen]);
+  useEffect(() => { writeStorage("cadris.visual-similarity-threshold", String(visualSimilarityThreshold)); }, [visualSimilarityThreshold]);
   useEffect(() => { writeStorage("cadris.raw-cache-only", String(rawCacheOnly)); clearThumbnailCache(); }, [rawCacheOnly]);
   useEffect(() => { writeStorage("cadris.auto-sync-xmp", String(autoSyncXmp)); }, [autoSyncXmp]);
   useEffect(() => { writeStorage("cadris.external-editor", externalEditorPath); }, [externalEditorPath]);
@@ -112,6 +118,10 @@ export function usePreferences() {
     setPreloadCount,
     aiTier,
     setAiTier,
+    autoAnalyzeOnOpen,
+    setAutoAnalyzeOnOpen,
+    visualSimilarityThreshold,
+    setVisualSimilarityThreshold,
     rawCacheOnly,
     setRawCacheOnly,
     autoSyncXmp,

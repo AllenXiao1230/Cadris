@@ -11,7 +11,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-const MANIFEST_SCHEMA_VERSION: u32 = 12;
+const MANIFEST_SCHEMA_VERSION: u32 = 13;
 static BATCH_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Debug)]
@@ -864,19 +864,22 @@ pub fn upsert_ai_assistance_cache(
 }
 
 /// Re-indexing needs only file identities, not all the image vectors.
+/// Supports both compact f16 (`dimensions * 2`) and legacy f32 (`dimensions * 4`) blobs.
 pub fn semantic_file_versions(
     connection: &Connection,
     signature: &str,
     dimensions: usize,
 ) -> Result<HashMap<String, (u64, u64)>, String> {
+    let f16_bytes = (dimensions * 2) as i64;
+    let f32_bytes = (dimensions * 4) as i64;
     let mut statement = connection
         .prepare_cached(
             "SELECT relative_path, size, modified_at FROM ai_semantic_embeddings
-         WHERE model_signature = ?1 AND length(embedding) = ?2",
+         WHERE model_signature = ?1 AND (length(embedding) = ?2 OR length(embedding) = ?3)",
         )
         .map_err(|error| format!("無法讀取語意索引：{error}"))?;
     let rows = statement
-        .query_map(params![signature, dimensions as i64 * 4], |row| {
+        .query_map(params![signature, f16_bytes, f32_bytes], |row| {
             Ok((
                 row.get(0)?,
                 (row.get::<_, i64>(1)? as u64, row.get::<_, i64>(2)? as u64),
@@ -887,7 +890,35 @@ pub fn semantic_file_versions(
         .map_err(|error| format!("無法讀取語意索引：{error}"))
 }
 
+fn decode_embedding_blob(blob: &[u8], dimensions: usize, out: &mut Vec<f32>) -> bool {
+    out.clear();
+    if blob.len() == dimensions * 2 {
+        for chunk in blob.as_chunks::<2>().0 {
+            let value = half::f16::from_le_bytes(*chunk).to_f32();
+            if !value.is_finite() {
+                out.clear();
+                return false;
+            }
+            out.push(value);
+        }
+        true
+    } else if blob.len() == dimensions * 4 {
+        for chunk in blob.as_chunks::<4>().0 {
+            let value = f32::from_le_bytes(*chunk);
+            if !value.is_finite() {
+                out.clear();
+                return false;
+            }
+            out.push(value);
+        }
+        true
+    } else {
+        false
+    }
+}
+
 /// Reuse a single row buffer and discard each embedding after scoring.
+#[cfg(test)]
 pub fn visit_semantic_embeddings(
     connection: &Connection,
     signature: &str,
@@ -895,30 +926,73 @@ pub fn visit_semantic_embeddings(
     mut visit: impl FnMut(String, &[f32]),
 ) -> Result<(), String> {
     let db_error = |error| format!("無法讀取語意向量快取：{error}");
+    let f16_bytes = (dimensions * 2) as i64;
+    let f32_bytes = (dimensions * 4) as i64;
     let mut statement = connection
         .prepare_cached(
             "SELECT relative_path, embedding FROM ai_semantic_embeddings
-         WHERE model_signature = ?1 AND length(embedding) = ?2",
+         WHERE model_signature = ?1 AND (length(embedding) = ?2 OR length(embedding) = ?3)",
         )
         .map_err(db_error)?;
     let mut rows = statement
-        .query(params![signature, dimensions as i64 * 4])
+        .query(params![signature, f16_bytes, f32_bytes])
         .map_err(db_error)?;
     let mut values = Vec::with_capacity(dimensions);
     while let Some(row) = rows.next().map_err(db_error)? {
         let rusqlite::types::ValueRef::Blob(blob) = row.get_ref(1).map_err(db_error)? else {
             continue;
         };
-        values.clear();
-        values.extend(
-            blob.as_chunks::<4>()
-                .0
-                .iter()
-                .map(|chunk| f32::from_le_bytes(*chunk)),
-        );
+        if !decode_embedding_blob(blob, dimensions, &mut values) {
+            continue;
+        }
         visit(row.get(0).map_err(db_error)?, &values);
     }
     Ok(())
+}
+
+pub const MAX_VECTOR_INDEX_ENTRIES: usize = 100_000;
+
+/// Loads all semantic embeddings for the active signature into a flat contiguous f32 matrix
+/// (`paths.len() * dimensions`) suitable for Rayon parallel cosine search and visual clustering.
+/// Capped at `MAX_VECTOR_INDEX_ENTRIES` to prevent unbounded RAM allocation on crafted databases.
+pub fn load_semantic_embeddings(
+    connection: &Connection,
+    signature: &str,
+    dimensions: usize,
+) -> Result<(Vec<String>, Vec<f32>), String> {
+    let db_error = |error| format!("無法載入語意向量快取：{error}");
+    let f16_bytes = (dimensions * 2) as i64;
+    let f32_bytes = (dimensions * 4) as i64;
+    let mut statement = connection
+        .prepare_cached(
+            "SELECT relative_path, embedding FROM ai_semantic_embeddings
+         WHERE model_signature = ?1 AND (length(embedding) = ?2 OR length(embedding) = ?3)
+         ORDER BY relative_path ASC
+         LIMIT ?4",
+        )
+        .map_err(db_error)?;
+    let mut rows = statement
+        .query(params![
+            signature,
+            f16_bytes,
+            f32_bytes,
+            MAX_VECTOR_INDEX_ENTRIES as i64
+        ])
+        .map_err(db_error)?;
+    let mut paths = Vec::new();
+    let mut matrix = Vec::new();
+    let mut row_buf = Vec::with_capacity(dimensions);
+    while let Some(row) = rows.next().map_err(db_error)? {
+        let rusqlite::types::ValueRef::Blob(blob) = row.get_ref(1).map_err(db_error)? else {
+            continue;
+        };
+        if !decode_embedding_blob(blob, dimensions, &mut row_buf) {
+            continue;
+        }
+        paths.push(row.get(0).map_err(db_error)?);
+        matrix.extend_from_slice(&row_buf);
+    }
+    Ok((paths, matrix))
 }
 
 pub fn upsert_semantic_embeddings(
@@ -946,9 +1020,9 @@ pub fn upsert_semantic_embeddings(
             )
             .map_err(|error| format!("無法準備語意向量快取寫入：{error}"))?;
         for entry in entries {
-            let mut blob = Vec::with_capacity(entry.embedding.len() * 4);
-            for value in &entry.embedding {
-                blob.extend_from_slice(&value.to_le_bytes());
+            let mut blob = Vec::with_capacity(entry.embedding.len() * 2);
+            for &value in &entry.embedding {
+                blob.extend_from_slice(&half::f16::from_f32(value).to_le_bytes());
             }
             stmt.execute(params![
                 &entry.relative_path,
@@ -977,6 +1051,20 @@ pub fn count_semantic_embeddings(
         )
         .map(|count| count.max(0) as usize)
         .map_err(|error| format!("無法查詢語意索引數量：{error}"))
+}
+
+pub fn count_legacy_semantic_embeddings(
+    connection: &Connection,
+    current_signature: &str,
+) -> Result<usize, String> {
+    connection
+        .query_row(
+            "SELECT COUNT(*) FROM ai_semantic_embeddings WHERE model_signature != ?1",
+            [current_signature],
+            |row| row.get::<_, i64>(0),
+        )
+        .map(|count| count.max(0) as usize)
+        .map_err(|error| format!("無法查詢舊版語意索引數量：{error}"))
 }
 
 pub fn configured_cache_limit_mb(connection: &Connection) -> u64 {

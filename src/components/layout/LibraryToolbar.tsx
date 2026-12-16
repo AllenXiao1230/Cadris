@@ -2,7 +2,7 @@ import { useEffect, useRef, type ReactNode } from "react";
 import { moveRadioFocus } from "../../lib/radioKeys";
 import { labels } from "../../lib/constants";
 import { GLASS_CONTROL_GROUP_OPTICS } from "../../lib/glassOptics";
-import type { Decision, SortOption } from "../../types/photo";
+import type { Decision, SortOption, StackMode } from "../../types/photo";
 import { Icon } from "../common/Icon";
 import { GlassLayer } from "../liquid-glass/glass-layer";
 import { GlassLens } from "../liquid-glass/glass-lens";
@@ -14,7 +14,11 @@ type LibraryToolbarProps = {
   showAdvancedFilters: boolean;
   advancedFilters?: ReactNode;
   burstGroupCount: number;
-  collapseBursts: boolean;
+  visualGroupCount: number;
+  stackMode: StackMode;
+  visualSimilarityThreshold: number;
+  visualClustering?: boolean;
+  visualUsedFallback?: boolean;
   search: string;
   semanticMode?: boolean;
   semanticReady?: boolean;
@@ -23,7 +27,8 @@ type LibraryToolbarProps = {
   onFilterChange: (filter: "all" | Decision) => void;
   onToggleAdvancedFilters: () => void;
   onCloseAdvancedFilters: () => void;
-  onToggleCollapseBursts: () => void;
+  onStackModeChange: (mode: StackMode) => void;
+  onVisualSimilarityThresholdChange: (threshold: number) => void;
   onSearchChange: (search: string) => void;
   onToggleSemanticMode?: () => void;
   onSortChange: (sortBy: SortOption) => void;
@@ -36,7 +41,11 @@ export function LibraryToolbar({
   showAdvancedFilters,
   advancedFilters,
   burstGroupCount,
-  collapseBursts,
+  visualGroupCount,
+  stackMode,
+  visualSimilarityThreshold,
+  visualClustering = false,
+  visualUsedFallback = false,
   search,
   semanticMode = false,
   semanticReady = false,
@@ -45,7 +54,8 @@ export function LibraryToolbar({
   onFilterChange,
   onToggleAdvancedFilters,
   onCloseAdvancedFilters,
-  onToggleCollapseBursts,
+  onStackModeChange,
+  onVisualSimilarityThresholdChange,
   onSearchChange,
   onToggleSemanticMode,
   onSortChange,
@@ -75,6 +85,9 @@ export function LibraryToolbar({
       document.removeEventListener("keydown", onKeyDown, true);
     };
   }, [showAdvancedFilters, onCloseAdvancedFilters]);
+
+  const showStackControl = burstGroupCount > 0 || visualGroupCount > 0 || semanticReady || stackMode !== "none";
+  const similarityPercent = Math.round(visualSimilarityThreshold * 100);
 
   return (
     <nav id="library-toolbar" aria-label="圖庫工具列">
@@ -127,18 +140,47 @@ export function LibraryToolbar({
           </button>
           {showAdvancedFilters && advancedFilters}
         </div>
-        {burstGroupCount > 0 && (
-          <button
-            type="button"
-            data-glass-host=""
-            className={collapseBursts ? "active burst-stack-toggle" : "burst-stack-toggle"}
-            aria-pressed={collapseBursts}
-            onClick={onToggleCollapseBursts}
-            title={collapseBursts ? "展開所有連拍組" : `折疊 ${burstGroupCount} 組連拍為最佳張`}
-          >
-            <GlassLayer material="clear" blur={2} tint={0.5} pull optics={GLASS_CONTROL_GROUP_OPTICS} />
-            <span>{collapseBursts ? "已折疊連拍" : `折疊連拍 ${burstGroupCount}`}</span>
-          </button>
+        {showStackControl && (
+          <div className="stack-mode-controls">
+            <label className="stack-mode-select">
+              <span className="sr-only">堆疊分群模式</span>
+              <select
+                aria-label="堆疊分群模式"
+                value={stackMode}
+                onChange={(event) => onStackModeChange(event.target.value as StackMode)}
+              >
+                <option value="none">不折疊</option>
+                <option value="burst" disabled={burstGroupCount === 0 && stackMode !== "burst"}>
+                  時間連拍{burstGroupCount > 0 ? ` (${burstGroupCount})` : ""}
+                </option>
+                <option value="visual">
+                  視覺場景{visualGroupCount > 0 ? ` (${visualGroupCount})` : ""}
+                </option>
+              </select>
+            </label>
+            {stackMode === "visual" && (
+              <label
+                className="visual-similarity-slider"
+                title={
+                  visualUsedFallback
+                    ? "目前無 SigLIP 2 向量，已自動退回本機 pHash 相似分群；建立語意索引後可用滑桿微調"
+                    : "調整視覺場景聚類的餘弦相似度門檻（75%–95%）"
+                }
+              >
+                <span>{visualClustering ? "分群中…" : `相似度 ${similarityPercent}%`}</span>
+                <input
+                  type="range"
+                  aria-label="視覺相似度門檻"
+                  min={0.75}
+                  max={0.95}
+                  step={0.01}
+                  value={visualSimilarityThreshold}
+                  disabled={visualUsedFallback}
+                  onChange={(event) => onVisualSimilarityThresholdChange(Number(event.target.value))}
+                />
+              </label>
+            )}
+          </div>
         )}
       </div>
       <div className="library-tools-end">
@@ -151,8 +193,8 @@ export function LibraryToolbar({
             onClick={onToggleSemanticMode}
             title={
               semanticReady
-                ? "切換離線 CLIP 語意搜尋模式（支援中英文描述）"
-                : "前往設定下載選配離線語意搜尋模型（CLIP）"
+                ? "切換離線 SigLIP 2 多語語意搜尋模式（支援繁簡中文、日文與英文描述）"
+                : "前往設定下載選配離線語意搜尋模型（SigLIP 2）"
             }
           >
             <GlassLayer material="clear" blur={2} tint={0.5} pull optics={GLASS_CONTROL_GROUP_OPTICS} />
@@ -166,7 +208,7 @@ export function LibraryToolbar({
           id="photo-search"
           value={search}
           onChange={(event) => onSearchChange(event.target.value)}
-          placeholder={semanticMode ? "語意搜尋，如夕陽" : "搜尋檔名、相機、鏡頭"}
+          placeholder={semanticMode ? "多語語意搜尋，如海邊夕陽" : "搜尋檔名、相機、鏡頭"}
         />
         <label className="sort-control">
           <span className="sr-only">排序</span>

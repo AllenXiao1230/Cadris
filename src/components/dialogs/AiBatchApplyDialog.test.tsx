@@ -62,4 +62,47 @@ describe("AiBatchApplyDialog & computeAiBatchPlan", () => {
     expect(onApply.mock.calls[0][0].keepTargets).toHaveLength(2);
     expect(onApply.mock.calls[0][0].rejectTargets).toHaveLength(2);
   });
+
+  it("supports keepBestPerGroup and Magic Number targetKeepCount while preserving pair atomicity", () => {
+    const groupPhotos: Photo[] = [
+      makePhoto("g1-a.JPG"),
+      makePhoto("g1-a.RAF"),
+      makePhoto("g1-b.JPG"),
+      makePhoto("g2-a.JPG"),
+      makePhoto("solo.JPG"),
+    ];
+    const groupAssist = new Map<string, AssistanceResult>([
+      ["g1-a.JPG", { relativePath: "g1-a.JPG", blurHint: false, blinkHint: false, sharpnessScore: 80, qualityScore: 82, faceCount: 0, recommendedBest: false, engine: "onnx-coreml" }],
+      ["g1-b.JPG", { relativePath: "g1-b.JPG", blurHint: false, blinkHint: false, sharpnessScore: 90, qualityScore: 93, faceCount: 0, recommendedBest: false, engine: "onnx-coreml" }],
+      ["g2-a.JPG", { relativePath: "g2-a.JPG", blurHint: false, blinkHint: false, sharpnessScore: 76, qualityScore: 78, faceCount: 0, recommendedBest: false, engine: "onnx-coreml" }],
+      ["solo.JPG", { relativePath: "solo.JPG", blurHint: false, blinkHint: false, sharpnessScore: 72, qualityScore: 74, faceCount: 0, recommendedBest: false, engine: "onnx-coreml" }],
+    ]);
+    const groups = [{ id: "visual:g1-a.JPG", photos: [groupPhotos[0], groupPhotos[2]] }];
+
+    // Per-group best selects g1-b.JPG inside the visual group.
+    const perGroupPlan = computeAiBatchPlan(
+      groupPhotos,
+      groupAssist,
+      { keepBest: false, keepBestPerGroup: true, rejectBlurOrBlink: false, onlyUnreviewed: true, minSharpness: 32 },
+      groups,
+    );
+    expect(perGroupPlan.keepTargets.map((p) => p.relativePath)).toEqual(["g1-b.JPG"]);
+
+    // Magic Number targetKeepCount = 2 picks g1-b.JPG + g1-a pair (next highest qualityScore = 82, both JPG+RAF).
+    const magicPlan = computeAiBatchPlan(
+      groupPhotos,
+      groupAssist,
+      {
+        keepBest: true,
+        keepBestPerGroup: true,
+        targetKeepEnabled: true,
+        targetKeepCount: 2,
+        rejectBlurOrBlink: false,
+        onlyUnreviewed: true,
+        minSharpness: 32,
+      },
+      groups,
+    );
+    expect(magicPlan.keepTargets.map((p) => p.relativePath)).toEqual(["g1-a.JPG", "g1-a.RAF", "g1-b.JPG"]);
+  });
 });

@@ -8,6 +8,7 @@ import type {
   Photo,
   RecentLibrary,
   ShortcutMap,
+  StackMode,
   Theme,
   View,
 } from "../types/photo";
@@ -19,7 +20,8 @@ type UseCommandPaletteItemsOptions = {
   current: Photo | undefined;
   comparisonCount: number;
   burstGroupCount: number;
-  collapseBursts: boolean;
+  visualGroupCount: number;
+  stackMode: StackMode;
   filmstripOpen: boolean;
   analyzingAi: boolean;
   aiAnalyzedCount: number;
@@ -44,7 +46,7 @@ type UseCommandPaletteItemsOptions = {
   choose: () => Promise<void>;
   scan: (folder: string) => Promise<void>;
   openComparison: () => void;
-  toggleCollapseBursts: () => void;
+  setStackMode: (mode: StackMode) => void;
   toggleFilmstrip: () => void;
   runAssistance: () => Promise<void>;
   addAiBestToComparison?: () => void;
@@ -61,8 +63,10 @@ type UseCommandPaletteItemsOptions = {
   toggleSecondaryDisplay?: () => void;
   semanticMode?: boolean;
   semanticReady?: boolean;
+  semanticIndexedCount?: number;
   toggleSemanticMode?: () => void;
   indexSemanticLibrary?: () => Promise<void>;
+  findSimilarCurrent?: () => void;
   checkForUpdates?: () => Promise<void>;
 };
 
@@ -73,7 +77,8 @@ export function useCommandPaletteItems({
   current,
   comparisonCount,
   burstGroupCount,
-  collapseBursts,
+  visualGroupCount,
+  stackMode,
   filmstripOpen,
   analyzingAi,
   aiAnalyzedCount,
@@ -98,7 +103,7 @@ export function useCommandPaletteItems({
   choose,
   scan,
   openComparison,
-  toggleCollapseBursts,
+  setStackMode,
   toggleFilmstrip,
   runAssistance,
   addAiBestToComparison,
@@ -115,8 +120,10 @@ export function useCommandPaletteItems({
   toggleSecondaryDisplay,
   semanticMode = false,
   semanticReady = false,
+  semanticIndexedCount = 0,
   toggleSemanticMode,
   indexSemanticLibrary,
+  findSimilarCurrent,
   checkForUpdates,
 }: UseCommandPaletteItemsOptions): CommandItem[] {
   return useMemo<CommandItem[]>(() => {
@@ -167,10 +174,22 @@ export function useCommandPaletteItems({
       {
         id: "action:toggle-burst-collapse",
         group: "檢視",
-        label: collapseBursts ? "展開所有連拍堆疊" : `收合連拍堆疊（${burstGroupCount} 組）`,
+        label: stackMode === "burst" ? "展開所有連拍堆疊" : `收合時間連拍堆疊（${burstGroupCount} 組）`,
         keywords: "burst stack collapse expand 連拍 堆疊",
-        disabled: !burstGroupCount,
-        onSelect: () => { setSettings(false); toggleCollapseBursts(); },
+        disabled: !burstGroupCount && stackMode !== "burst",
+        onSelect: () => { setSettings(false); setStackMode(stackMode === "burst" ? "none" : "burst"); },
+      },
+      {
+        id: "action:toggle-visual-stack",
+        group: "檢視",
+        label: stackMode === "visual"
+          ? "展開視覺相似場景堆疊"
+          : visualGroupCount > 0
+            ? `收合視覺相似場景堆疊（${visualGroupCount} 組）`
+            : "收合視覺相似場景堆疊",
+        keywords: "visual similarity scene stack cluster 視覺 相似 場景 堆疊",
+        disabled: !root || !hasPhotos,
+        onSelect: () => { setSettings(false); setStackMode(stackMode === "visual" ? "none" : "visual"); },
       },
       {
         id: "action:toggle-filmstrip",
@@ -315,18 +334,28 @@ export function useCommandPaletteItems({
         ? [{
             id: "action:toggle-semantic-search",
             group: "AI 工具",
-            label: semanticMode ? "切換回檔名／EXIF 搜尋" : "切換至離線語意搜尋（CLIP）",
-            keywords: "semantic clip ai search 語意 搜尋",
+            label: semanticMode ? "切換回檔名／EXIF 搜尋" : "切換至離線多語語意搜尋（SigLIP 2）",
+            keywords: "semantic siglip2 clip ai search 語意 搜尋",
             disabled: !root || !hasPhotos,
             onSelect: () => { setSettings(false); toggleSemanticMode(); },
+          }]
+        : []),
+      ...(findSimilarCurrent
+        ? [{
+            id: "action:find-similar",
+            group: "AI 工具",
+            label: "找相似照片（以目前照片搜尋）",
+            keywords: "find similar visual match 找相似 相似照片 以圖找圖",
+            disabled: !root || !current || semanticIndexedCount < 1,
+            onSelect: () => { setSettings(false); findSimilarCurrent(); },
           }]
         : []),
       ...(indexSemanticLibrary
         ? [{
             id: "action:index-semantic-library",
             group: "AI 工具",
-            label: "建立圖庫離線語意索引（CLIP）",
-            keywords: "semantic clip index embedding 語意 索引",
+            label: "建立圖庫離線語意索引（SigLIP 2）",
+            keywords: "semantic siglip2 clip index embedding 語意 索引",
             disabled: !root || !hasPhotos || !semanticReady,
             onSelect: () => { void indexSemanticLibrary(); },
           }]
@@ -390,11 +419,11 @@ export function useCommandPaletteItems({
     burstGroupCount,
     choose,
     closeSettings,
-    collapseBursts,
     comparisonCount,
     current,
     exportLibrary,
     filmstripOpen,
+    findSimilarCurrent,
     notify,
     openComparison,
     openCopyPicks,
@@ -414,23 +443,26 @@ export function useCommandPaletteItems({
     setSettings,
     setShowClipping,
     setShowFocusPeaking,
+    setStackMode,
     setTheme,
     setView,
     settings,
     shortcuts,
     showClipping,
     showFocusPeaking,
+    stackMode,
     stats.all,
     stats.keep,
     stats.reject,
     stats.unreviewed,
     syncInplaceXmp,
     theme,
-    toggleCollapseBursts,
     toggleFilmstrip,
+    visualGroupCount,
     openAnalyticsReport,
     secondaryOpen,
     toggleSecondaryDisplay,
+    semanticIndexedCount,
     semanticMode,
     semanticReady,
     toggleSemanticMode,
