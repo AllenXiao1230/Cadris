@@ -6,6 +6,12 @@
 
 ## 2026-12-17
 
+### 任務 42　無障礙、交付明細、IPC 參數契約、E2E 拆分與文件對齊（v1.3.0）
+
+- **介面與無障礙細節**：為 `CommandPalette.tsx` 補齊 `role="combobox"`、`aria-controls` 與 `aria-activedescendant` 並擴充 `CommandPalette.test.tsx`；為 `CopyPicksDialog.tsx` 加入可展開完整失敗清單與一鍵複製按鈕並新增 `CopyPicksDialog.test.tsx`；於 `SettingsPage.tsx` 釐清同目錄 `.xmp` 合併與獨立 `Cadris XMP/` 匯出差異。
+- **契約檢查與測試架構**：升級 `.agents/skills/cadris-tauri-contracts/scripts/check.mjs` 自動驗證 Rust `#[tauri::command]` 參數（snake_case → camelCase）與 `src/lib/tauriApi.ts` payload 鍵名（72 組命令），新增 `pnpm test:contracts` 並接入 `.github/workflows/ci.yml`；將 E2E 模擬抽離為 `e2e/mockTauri.ts`、拆出 `e2e/ingest.spec.ts`，並修正 macOS 多選修飾鍵相容性。
+- **文件與版本規範**：同步 `README.md` 殘留的 `Schema v13`/`v14` 與 `v1.0.0` 舊敘述，補齊 SemVer 版本號規範；同步升版至 `1.3.0` 並新增 `docs/release-notes/v1.3.0.md`。
+
 ### 任務 41　啟用 Tauri 簽章更新管線、結構化 Release Notes 與發布 v1.2.0
 
 - 配置 GitHub Actions Updater 簽章金鑰 Secrets，修正 `.github/workflows/ci.yml` 在無密碼私鑰環境下未輸出 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` 空字串導致簽章阻塞的問題。

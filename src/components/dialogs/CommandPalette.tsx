@@ -61,6 +61,8 @@ export function CommandPalette({ open, commands, onClose }: CommandPaletteProps)
     command.onSelect();
   }
 
+  const activeOptionId = filtered[activeIndex] ? `command-palette-option-${activeIndex}` : undefined;
+
   return (
     <div
       className="command-palette-backdrop"
@@ -99,6 +101,11 @@ export function CommandPalette({ open, commands, onClose }: CommandPaletteProps)
         <div className="command-palette-search">
           <input
             type="text"
+            role="combobox"
+            aria-expanded={true}
+            aria-controls="command-palette-listbox"
+            aria-autocomplete="list"
+            aria-activedescendant={activeOptionId}
             value={query}
             onChange={(event) => setQuery(event.target.value)}
             placeholder="輸入指令、篩選條件、主題或最近圖庫…"
@@ -106,13 +113,14 @@ export function CommandPalette({ open, commands, onClose }: CommandPaletteProps)
           />
           <kbd>Esc</kbd>
         </div>
-        <div className="command-palette-list" ref={listRef} role="listbox" aria-label="指令清單">
+        <div className="command-palette-list" id="command-palette-listbox" ref={listRef} role="listbox" aria-label="指令清單">
           {filtered.length === 0 ? (
             <p className="command-palette-empty">找不到符合「{query}」的指令。</p>
           ) : (
             filtered.map((command, index) => (
               <button
                 key={command.id}
+                id={`command-palette-option-${index}`}
                 type="button"
                 role="option"
                 tabIndex={-1}

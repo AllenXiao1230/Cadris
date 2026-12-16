@@ -736,8 +736,9 @@ export function SettingsPage({
             <div className="settings-section-heading">
               <SettingsHelp title="交付與匯出">
                 <p>
-                  「寫入同目錄 .xmp」會安全合併既有 Lightroom／Capture One
-                  調色參數與關鍵字，絕不修改原始照片。自動同步預設關閉。
+                  「寫入同目錄 .xmp」會於原照片旁安全合併既有 Lightroom／Capture One
+                  調色參數與關鍵字，絕不修改原始照片（自動同步預設關閉）。「另存 XMP」則會在所選父資料夾新建獨立
+                  Cadris XMP/ 目錄匯出副本，不改動原圖庫資料夾。
                 </p>
               </SettingsHelp>
               <div>

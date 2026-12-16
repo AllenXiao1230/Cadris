@@ -35,6 +35,7 @@ export function CopyPicksDialog({
   const [format, setFormat] = useState<CopyFormat>("pair");
   const [preserveStructure, setPreserveStructure] = useState(true);
   const [destination, setDestination] = useState("");
+  const [copiedFailures, setCopiedFailures] = useState(false);
 
   const dialogRef = useDialogFocus(isOpen, copying ? undefined : onClose);
 
@@ -170,7 +171,36 @@ export function CopyPicksDialog({
           )}
 
           {lastResult && lastResult.failed.length > 0 && (
-            <p className="modal-sample-list">失敗項目（{lastResult.failed.length}）：{lastResult.failed.slice(0, 2).join("；")}</p>
+            <div className="modal-sample-list" role="alert">
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                <strong>失敗項目（{lastResult.failed.length}）</strong>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const text = lastResult.failed.join("\n");
+                    if (navigator.clipboard?.writeText) {
+                      void navigator.clipboard.writeText(text).then(() => {
+                        setCopiedFailures(true);
+                        window.setTimeout(() => setCopiedFailures(false), 2000);
+                      }).catch(() => {});
+                    }
+                  }}
+                >
+                  {copiedFailures ? "已複製清單" : "複製完整失敗清單"}
+                </button>
+              </div>
+              <p>{lastResult.failed.slice(0, 2).join("；")}</p>
+              {lastResult.failed.length > 2 && (
+                <details>
+                  <summary>檢視全部 {lastResult.failed.length} 筆失敗明細</summary>
+                  <ul style={{ margin: "6px 0 0", paddingLeft: "18px", maxHeight: "140px", overflowY: "auto" }}>
+                    {lastResult.failed.map((item, idx) => (
+                      <li key={`${idx}-${item}`}>{item}</li>
+                    ))}
+                  </ul>
+                </details>
+              )}
+            </div>
           )}
         </div>
 

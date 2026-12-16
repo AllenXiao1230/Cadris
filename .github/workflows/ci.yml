@@ -82,6 +82,7 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm test:contrast
+      - run: pnpm test:contracts
       - run: pnpm build
       - run: pnpm test
       - run: pnpm exec playwright install --with-deps chromium

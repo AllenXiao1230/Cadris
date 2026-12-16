@@ -56,8 +56,8 @@ Cadris 是以鍵盤為中心的本機照片篩選工具，使用同一套 React�
 - 監看外部新增、刪除、重新命名或改寫照片（內建寫入穩定性檢查，防止連線拍攝大檔寫到一半顯示破圖），預設顯示重新整理提示由使用者決定何時重掃；另於圖庫工具列與命令面板提供 **「棚拍即時追隨（Live Ingest）」** 開關，開啟後新照片寫入完成即無閃爍背景增量更新、自動跳至最新畫面並即時同步至第二螢幕（手動切換檢視舊照時自動暫停追隨並顯示「回到最新」按鈕）。此外內建 **多卡讀取雙備份匯入（`⌘I`／`Ctrl+I`）**，掃描時計算檔案完整 BLAKE3，複製時再次確認來源並同步寫入主／副目的地，預設回讀驗證、支援多機時差校準、RAW+JPG 同號配對、雙卡槽去重與 MHL／Markdown 交接報告匯出。外部重命名若出現多個相同檔案指紋的候選，會在「設定 → 路徑變更」交由使用者手動決定套用、保留舊記錄或捨棄。
 - 速度優先、平衡、品質優先三種預覽模式；可調整預載數量、快取容量上限（預設 2 GB）與清除縮圖快取，並顯示快取佔用與磁碟可用空間。
 - 本機 AI 影像評估（ONNX Runtime，macOS 支援 CoreML、Windows 支援 DirectML）：內建多尺度局部銳利度（保護淺景深散景）、曝光與相似畫面分組，支援 Producer-Consumer 動態批次推論（Batch 8）與「AI 品質＋SigLIP 2 語意單次解碼合併管線」，並可在「設定 → 本機 AI 模型與品質分析」一鍵下載核心離線模型（NIMA 美學品質 ~12.9 MB + UltraFace 人像對焦 ~1.3 MB + OCEC 閉眼偵測 ~1.7 MB，合計 ~15.8 MB）或切換為「專業高階 Pro」模型包（CLIP-IQA+ 畫質 ~153 MB + SCRFD-10G 人臉與五點眼部定位 ~16.9 MB + OCEC-L 閉眼偵測 ~6.4 MB，合計 ~176 MB，標準與 Pro 可各自下載、刪除與自由切換，Pro 於單張檢視按 `E` 會直接放大到最清晰的眼睛），另可於設定選配「開啟圖庫時自動於背景執行 AI 分析與語意索引」（預設關閉）。提供疑似模糊／閉眼標記、人臉 1:1 巡檢（`E` 鍵）與「依 AI 建議套用」預覽彈窗（支援「每組相似場景保留最佳 1 張」與「目標保留張數 Magic Number」，並可單步 `⌘Z` 復原）。
-- 本機人物識別聚類與 VIP 主角權重（選配獨立下載 **ArcFace MobileFaceNet `w600k_mbf.onnx`**，約 13 MB，BLAKE3 校驗）：Standard 透過臉框裁切即可運作，Pro 自動升級為 SCRFD-10G 5 點 Umeyama 仿射對齊；人臉 `f16` 向量獨立保存於每圖庫 SQLite（Schema v14），可透過「人物與 VIP 主角」視窗改名、合併重複人物、點選篩選，標記 **VIP ★** 後 AI 閉眼／模糊評估自動聚焦主角並忽略背景路人、`E` 鍵優先跳臉、`Compare` 支援同臉並排，且批次套用優先保留清晰 VIP 畫面。
-- 離線多語語意搜尋、視覺場景分群與零樣本自動標籤（選配獨立下載，Apache 2.0 授權 **SigLIP 2 Base INT8**，合計 ~393 MB）：於設定頁下載並將 768 維向量以精簡 `f16` 格式快取於圖庫 SQLite（Schema v14）搭配 Rust 記憶體快取與 Rayon 平行檢索。支援離線以繁簡中文、日文或英文自然語言描述搜尋畫面內容、**「視覺相似場景堆疊」即時相似度滑桿（75%–95%）**、**「找相似照片（Find Similar）」**，以及依自訂詞表預覽套用的離線自動標籤。
+- 本機人物識別聚類與 VIP 主角權重（選配獨立下載 **ArcFace MobileFaceNet `w600k_mbf.onnx`**，約 13 MB，BLAKE3 校驗）：Standard 透過臉框裁切即可運作，Pro 自動升級為 SCRFD-10G 5 點 Umeyama 仿射對齊；人臉 `f16` 向量獨立保存於每圖庫 SQLite（Schema v15），可透過「人物與 VIP 主角」視窗改名、合併重複人物、點選篩選，標記 **VIP ★** 後 AI 閉眼／模糊評估自動聚焦主角並忽略背景路人、`E` 鍵優先跳臉、`Compare` 支援同臉並排，且批次套用優先保留清晰 VIP 畫面。
+- 離線多語語意搜尋、視覺場景分群與零樣本自動標籤（選配獨立下載，Apache 2.0 授權 **SigLIP 2 Base INT8**，合計 ~393 MB）：於設定頁下載並將 768 維向量以精簡 `f16` 格式快取於圖庫 SQLite（Schema v15）搭配 Rust 記憶體快取與 Rayon 平行檢索。支援離線以繁簡中文、日文或英文自然語言描述搜尋畫面內容、**「視覺相似場景堆疊」即時相似度滑桿（75%–95%）**、**「找相似照片（Find Similar）」**，以及依自訂詞表預覽套用的離線自動標籤。
 - 廣色域色彩管理（ICC / EXIF）：掃描時自動識別內嵌 ICC Profile（Display P3、Adobe RGB、ProPhoto RGB、Rec. 2020、sRGB）並於單張資訊顯示；生成 JPEG / PNG 縮圖與 RAW 內嵌預覽時完整保留原檔 ICC Profile，確保廣色域螢幕精準呈現色調。
 - 雙螢幕審片模式與審片統計報告：從「檢視」開啟獨立雙螢幕預覽視窗（自動定位至第二顯示器、即時同步選取照片／主題／旗標與 1:1 切換）。「交付」選單與命令面板提供「審片統計與交片報告」，按機身、鏡頭、焦段、光圈、ISO、色彩空間、拍攝日期與 AI 品質分佈產出圖表，並支援一鍵複製或匯出 Markdown／JSON 交片報告。
 - 後期軟體串接、IPTC 編目、離線客戶挑片包與硬體控制器：提供非破壞「複製精選檔至資料夾」、**「匯出離線客戶挑片包（浮水印 HTML）」**（零帳號、100% 離線壓印像素浮水印並輸出單檔 HTML 或資料夾套件，客戶於瀏覽器精選／評等／留言後匯出 JSON 即可透過「匯入外部決定」直接回匯 Cadris）、原地標準 `.xmp` Sidecar 安全合併（寫入旗標、星等、色標、備註、`dc:subject`／`lr:hierarchicalSubject` 階層關鍵字與 `dc:creator`／`dc:rights`／`photoshop:City`／`Country` IPTC 欄位，可選自動併入已命名人物名稱並完整保留 Lightroom／Capture One 調色參數）、Photo Mechanic 風格 **Code Replacement**（匯入 Tab 分隔 `.txt`，於備註與關鍵字輸入 `\代碼\` 即時展開）、外部決定匯入（`.xmp`／Finder／JSON）、色彩標籤（`6`–`9`）、Finder／外部修圖軟體直開（`⌘R`／`⌘E`），以及實體硬體控制器支援（Web Gamepad API 支援 8BitDo Micro／Joy-Con／Xbox／DualSense 與搖桿 1:1 平移；Rust `midir` 原生支援 macOS CoreMIDI 與 Windows WinMM 旋鈕／按鍵盤互動錄製映射）。內建 `tauri-plugin-updater` 條件式簽章應用程式內更新（設定簽章金鑰時啟用一鍵安裝，未設定時自動降級至 GitHub Releases 下載檢查）。
@@ -145,7 +145,7 @@ Linux（`x86_64`）自 `v1.0.0` 起已納入正式桌面交付平台，由統一
     └── snapshots/            手動建立的決定快照 JSON
 ```
 
-`manifest.sqlite`（目前 Schema v13）是篩圖決定的主要資料來源，使用相對路徑對應照片，同時持久化色彩空間、AI 分析結果（`ai_assistance_cache`）與選配離線 `f16` 語意向量（`ai_semantic_embeddings`），讓重開圖庫秒級還原評分、人臉框、多語搜尋與視覺場景聚類。Finder 標籤與 `.xmp` sidecar 為外部相容同步呈現；如需從既有工作帶回決定，可在「設定 → 匯入既有決定」手動選擇從 `.xmp`、Finder 標籤或 JSON 安全匯入（預設僅補齊未審照片）。
+`manifest.sqlite`（目前 Schema v15）是篩圖決定的主要資料來源，使用相對路徑對應照片，同時持久化色彩空間、AI 分析結果（`ai_assistance_cache`）與選配離線 `f16` 語意向量（`ai_semantic_embeddings`），讓重開圖庫秒級還原評分、人臉框、多語搜尋與視覺場景聚類。Finder 標籤與 `.xmp` sidecar 為外部相容同步呈現；如需從既有工作帶回決定，可在「設定 → 匯入既有決定」手動選擇從 `.xmp`、Finder 標籤或 JSON 安全匯入（預設僅補齊未審照片）。
 
 備份或搬移圖庫時，先關閉 Cadris，再把照片與完整的 `.cadris` 資料夾一起複製，保留內部相對路徑。不要只複製仍在使用中的 `manifest.sqlite` 而漏掉其日誌。快捷鍵、主題與部分預覽偏好存於應用程式的本機設定，不會隨圖庫搬移。
 
@@ -340,6 +340,14 @@ scripts/                    主題對比檢查與 macOS 封裝簽章驗證（che
 - 重新命名後自動保留決定只涵蓋指紋能唯一對應、且新路徑沒有既存決定的情況；若出現多個候選則需至「設定 → 路徑變更」手動處理。跨圖庫搬移與跨裝置衝突仍需另外處理。
 - 本機 AI 品質分析結果僅供人工輔助參考，不會未經確認自動淘汰或修改旗標（可透過「依 AI 建議套用」預覽彈窗手動確認批次套用並單步復原）；對於尚未產生預覽快取或無內嵌 JPEG 預覽的特殊 RAW 檔案，需先開啟或建立預覽後才能納入分析。
 - 預覽「可用」篩選目前表示沒有已記錄的失敗，不代表每張照片都已成功預先解碼。
-- Windows 端原生 WIC 解碼已通過 GitHub Actions `windows-latest` 編譯與單元測試，惟仍待 Windows 實體機以真實 HEIC／RAW 照片完成 [發行前實機驗收清單](docs/release-smoke-test.md) 並視需求配置 Apple／Authenticode 簽署憑證後再推進 `v1.0.0`；`ort` 待上游發布 `2.0.0` GA 後再由 `2.0.0-rc.15` 升級（註：`ort-sys 2.0.0-rc.15` 僅提供 Apple Silicon `aarch64-apple-darwin` 預編譯二進位檔，無 Intel Mac 預編譯包）；跨裝置自動同步與自動刪除／改寫原始照片不在產品設計範圍內。
+- Windows 端原生 WIC 解碼已通過 GitHub Actions `windows-latest` 編譯與單元測試，惟仍待 Windows 實體機以真實 HEIC／RAW 照片完成 [發行前實機驗收清單](docs/release-smoke-test.md) 並視需求配置 Apple Developer ID／Authenticode 簽署憑證；`ort` 待上游發布 `2.0.0` GA 後再由 `2.0.0-rc.15` 升級（註：`ort-sys 2.0.0-rc.15` 僅提供 Apple Silicon `aarch64-apple-darwin` 預編譯二進位檔，無 Intel Mac 預編譯包）；跨裝置自動同步與自動刪除／改寫原始照片不在產品設計範圍內。
+
+## 版本號規範（SemVer）
+
+Cadris 採用 `MAJOR.MINOR.PATCH`（例如 `1.3.0`）語意化版本：
+
+- **`MAJOR`（主版本，例 `2.0.0`）**：破壞性變更——不向下相容的 `.cadris/manifest.sqlite` 結構或資料遷移、移除核心功能、重大工作流程改版，或最低作業系統支援調升。
+- **`MINOR`（次版本，例 `1.3.0`）**：向下相容的新功能或顯著體驗升級——新工作區／工具、新格式或 AI 模型支援、CI／自動更新能力擴充、可觀察的介面與無障礙強化。
+- **`PATCH`（修補版本，例 `1.3.1`）**：向下相容的錯誤修正與維護——Bug 修復、備份／安全性修補、效能調校、相依漏洞更新與文件修正。
 
 回報問題時，請附上 Cadris 版本、作業系統、影像格式／相機型號、重現步驟與相關錯誤訊息。涉及照片預覽時，可使用可分享的測試照片說明；問題追蹤入口為 [GitHub Issues](https://github.com/AllenXiao1230/Cadris/issues)。

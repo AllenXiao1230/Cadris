@@ -34,9 +34,12 @@ describe("CommandPalette", () => {
 
     expect(screen.queryByText("不可用指令")).toBeNull();
     const dialog = screen.getByRole("dialog", { name: "命令面板" });
-    const input = screen.getByRole("textbox", { name: "搜尋指令" });
+    const input = screen.getByRole("combobox", { name: "搜尋指令" });
+    expect(input.getAttribute("aria-controls")).toBe("command-palette-listbox");
+    expect(input.getAttribute("aria-activedescendant")).toBe("command-palette-option-0");
 
     fireEvent.keyDown(dialog, { key: "ArrowDown" });
+    expect(input.getAttribute("aria-activedescendant")).toBe("command-palette-option-1");
     fireEvent.keyDown(dialog, { key: "Enter" });
 
     expect(onClose).toHaveBeenCalledTimes(1);
@@ -45,6 +48,10 @@ describe("CommandPalette", () => {
     fireEvent.change(input, { target: { value: "folder" } });
     expect(screen.getByText("開啟照片資料夾")).toBeTruthy();
     expect(screen.queryByText("僅顯示保留")).toBeNull();
+    expect(input.getAttribute("aria-activedescendant")).toBe("command-palette-option-0");
+
+    fireEvent.change(input, { target: { value: "no-match-xyz" } });
+    expect(input.getAttribute("aria-activedescendant")).toBeNull();
   });
 
   it("closes when pressing Escape", () => {
