@@ -10,7 +10,8 @@ use crate::{
         paths::{collect_photo_candidates, worker_count},
         sync::flush_native_sync_queue_detached,
         thumbnails::{
-            build_thumbnail, foreground_thumbnails_active, has_cached_thumbnail, WARMUP_POOL,
+            build_thumbnail, foreground_thumbnails_active, has_cached_thumbnail,
+            warmup_worker_count,
         },
     },
     models::{
@@ -659,10 +660,12 @@ fn spawn_background_thumbnail_warmup(
             let completed = AtomicUsize::new(already_cached);
             let generated = AtomicUsize::new(0);
             let last_emitted = Mutex::new(Instant::now());
-            let worker_total = WARMUP_POOL.current_num_threads().max(1);
+            let worker_total = warmup_worker_count().max(1);
 
-            WARMUP_POOL.scope(|scope| {
-                for _ in 0..worker_total {
+            // Use dedicated OS threads rather than a Rayon pool so `rawler` / `jxl-oxide`
+            // internal parallelism cannot work-steal another thumbnail job onto the same thread.
+            thread::scope(|scope| {
+                for worker_index in 0..worker_total {
                     let app = &app;
                     let root = &root;
                     let root_display = &root_display;
@@ -672,48 +675,52 @@ fn spawn_background_thumbnail_warmup(
                     let completed = &completed;
                     let generated = &generated;
                     let last_emitted = &last_emitted;
-                    scope.spawn(move |_| loop {
-                        if !wait_for_foreground_idle(generation) {
-                            break;
-                        }
-                        let index = cursor.fetch_add(1, Ordering::Relaxed);
-                        let Some(relative_path) = missing.get(index) else {
-                            break;
-                        };
-                        if let Ok(Some(_)) = build_thumbnail(
-                            root,
-                            relative_path,
-                            ThumbnailVariant::Grid,
-                            profile,
-                            false,
-                            Some(db),
-                        ) {
-                            generated.fetch_add(1, Ordering::Relaxed);
-                        }
-                        let done_count = completed.fetch_add(1, Ordering::Relaxed) + 1;
-                        let should_emit = done_count >= total
-                            || last_emitted
-                                .try_lock()
-                                .map(|mut timestamp| {
-                                    if timestamp.elapsed() >= Duration::from_millis(120) {
-                                        *timestamp = Instant::now();
-                                        true
-                                    } else {
-                                        false
-                                    }
-                                })
-                                .unwrap_or(false);
-                        if should_emit && WARMUP_GENERATION.load(Ordering::Relaxed) == generation {
-                            emit_warmup_update(
-                                app,
-                                root_display,
-                                done_count.min(total),
-                                total,
-                                generated.load(Ordering::Relaxed),
+                    let _ = thread::Builder::new()
+                        .name(format!("cadris-warmup-{worker_index}"))
+                        .spawn_scoped(scope, move || loop {
+                            if !wait_for_foreground_idle(generation) {
+                                break;
+                            }
+                            let index = cursor.fetch_add(1, Ordering::Relaxed);
+                            let Some(relative_path) = missing.get(index) else {
+                                break;
+                            };
+                            if let Ok(Some(_)) = build_thumbnail(
+                                root,
+                                relative_path,
+                                ThumbnailVariant::Grid,
+                                profile,
                                 false,
-                            );
-                        }
-                    });
+                                Some(db),
+                            ) {
+                                generated.fetch_add(1, Ordering::Relaxed);
+                            }
+                            let done_count = completed.fetch_add(1, Ordering::Relaxed) + 1;
+                            let should_emit = done_count >= total
+                                || last_emitted
+                                    .try_lock()
+                                    .map(|mut timestamp| {
+                                        if timestamp.elapsed() >= Duration::from_millis(120) {
+                                            *timestamp = Instant::now();
+                                            true
+                                        } else {
+                                            false
+                                        }
+                                    })
+                                    .unwrap_or(false);
+                            if should_emit
+                                && WARMUP_GENERATION.load(Ordering::Relaxed) == generation
+                            {
+                                emit_warmup_update(
+                                    app,
+                                    root_display,
+                                    done_count.min(total),
+                                    total,
+                                    generated.load(Ordering::Relaxed),
+                                    false,
+                                );
+                            }
+                        });
                 }
             });
 

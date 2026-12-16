@@ -6,6 +6,14 @@
 
 ## 2026-12-17
 
+### 任務 44　修復縮圖 Rayon work-stealing 巢狀鎖死與協定小圖阻塞（v1.3.2）
+
+- 透過實機執行緒取樣定位 `v1.3.0`/`v1.3.1` 所有圖片卡在灰底載入畫面的死鎖成因：`thumbnail_for` 執行於 Rayon `THUMBNAIL_POOL.install()` 中，當 `rawler`／`jxl-oxide` 持有 `ImagePermit` 並觸發 Rayon 並行時，work-stealing 將另一筆 `thumbnail_for` 竊取至同一條執行緒並重入 `image_budget::reserve()`，與等待預算的執行緒形成永久死鎖，進而將全部 `cadris-protocol` 執行緒一併擋死。
+- 將 `src-tauri/src/core/thumbnails/mod.rs`、`src-tauri/src/commands/library.rs` 與 `src-tauri/src/core/scan.rs` 改為非 work-stealing 的併發控制（`ThumbnailConcurrencyLimiter` 與 `std::thread::scope` 專用 OS 執行緒），徹底杜絕同執行緒巢狀重入。
+- 調整 `src-tauri/src/core/protocol.rs`，讓 `<= 4 MiB` 的小型快取縮圖與 206 影片分段略過重型解碼記憶體預算，避免大圖解碼阻塞已快取圖片回傳。
+- 新增 `thumbnail_slot_does_not_deadlock_when_worker_uses_rayon_while_holding_image_budget` 與 `small_cached_preview_bypasses_saturated_image_budget` 兩項回歸測試；Rust（`fmt`／`clippy`／73 項單元測試）與前端（72 組 IPC 契約／56 項 Vitest／`pnpm build`）全數通過。
+- 依 `docs/versioning.md` 判定為 `PATCH` 關鍵缺陷修補，同步升版至 `1.3.2` 並新增 `docs/release-notes/v1.3.2.md`。
+
 ### 任務 43　GitHub Actions 與三平台 Release 建置加速（v1.3.1）
 
 - 將 `src-tauri/Cargo.toml` 的 `[profile.release]` 改為 `lto = "thin"` 與 `codegen-units = 4`，加快三平台多核連結建置速度。

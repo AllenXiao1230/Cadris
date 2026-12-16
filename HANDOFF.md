@@ -1,17 +1,18 @@
-2026-12-17 01:18 UTC+8 - Cadris v1.3.1 CI speed optimization handoff
+2026-12-17 01:47 UTC+8 - Cadris v1.3.2 thumbnail deadlock fix handoff
 
 This snapshot reflects the state at preparation time. Branches, PRs, issues, release assets and CI may have changed. Recheck them before acting.
 
 ## Current State
 
-- Verified published `v1.3.0` release (`Run #49849474072`) via `cadris-release-check --published`: all 6 installers, 3 `.sig` files, `latest.json` (`darwin-aarch64`, `linux-x86_64`, `windows-x86_64`), SHA-256 checksums, and structured Release Notes passed.
-- Applied 4 CI & build speed optimizations in `.github/workflows/ci.yml` and `src-tauri/Cargo.toml`:
-  1. Switched `[profile.release]` to `lto = "thin"` and `codegen-units = 4`.
-  2. Parallelized `desktop-build` with `frontend`/`rust` (`cargo fmt`)/`security` while gating `publish` on all jobs, removing duplicate Linux `clippy`/`test`.
-  3. Added `actions/cache@v4` for Playwright Chromium (Linux) and WebKit (macOS).
-  4. Added `paths-ignore` for docs-only commits (`README.md`, `HANDOFF.md`, `AGENTS.md`, `docs/**`).
-- Bumped version to `1.3.1` (`PATCH` per `docs/versioning.md`) and pushed to `origin master` to publish `v1.3.1` and benchmark the accelerated CI pipeline.
+- Root-caused the "all images stuck on gray loading shimmer with zero preview failures" bug on macOS via live thread sampling:
+  - Running `thumbnail_for` inside Rayon `THUMBNAIL_POOL.install()` allowed `rawler` / `jxl-oxide` internal Rayon parallelism (while holding an `image_budget::ImagePermit`) to work-steal another `thumbnail_for` onto the same thread and re-enter `image_budget::reserve()`, causing a permanent nested-permit deadlock that also blocked all `cadris-protocol` workers on `BUDGET.admission`.
+- Fixed in `src-tauri/src/core/thumbnails/mod.rs`, `src-tauri/src/commands/library.rs`, `src-tauri/src/core/scan.rs`, and `src-tauri/src/core/protocol.rs`:
+  1. Replaced Rayon `THUMBNAIL_POOL` and `WARMUP_POOL` with non-work-stealing `ThumbnailConcurrencyLimiter` (on Tokio blocking threads) and dedicated `std::thread::scope` warmup threads.
+  2. Bypassed the heavy pixel-decode `image_budget` lock in `protocol.rs` for small cached previews and range chunks (`<= 4 MiB`).
+  3. Added regression tests `thumbnail_slot_does_not_deadlock_when_worker_uses_rayon_while_holding_image_budget` (`src-tauri/src/tests.rs`) and `small_cached_preview_bypasses_saturated_image_budget` (`src-tauri/src/core/protocol.rs`).
+- Verified `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` (73 passed), `pnpm test:contracts` (72 checked), `pnpm test` (56 passed), `pnpm build`, and `cadris-release-check` version alignment.
+- Bumped version to `1.3.2` (`PATCH` per `docs/versioning.md`), added `docs/release-notes/v1.3.2.md`, updated `docs/task-log.md`, and pushed to `origin master` to publish `v1.3.2`.
 
 ## Suggested Skills
 
-Use `cadris-release-check` after `v1.3.1` CI finishes to verify published assets and compare wall-clock duration against `v1.1.1` (~18m), and follow `AGENTS.md` + `docs/versioning.md` before future pushes.
+Use `cadris-release-check` after `v1.3.2` CI completes to verify published release assets and updater signatures, and `cadris-image-performance` if benchmarking cold thumbnail or RAW preview latency after the pool change.

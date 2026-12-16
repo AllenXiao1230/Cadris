@@ -39,7 +39,6 @@ fn test_directory(label: &str) -> PathBuf {
 #[test]
 #[ignore = "decodes six 24 MP photos concurrently"]
 fn cold_gallery_memory_probe() {
-    use rayon::prelude::*;
     let directory = test_directory("cold-gallery");
     fs::create_dir(&directory).unwrap();
     let names: Vec<_> = (0..6).map(|i| format!("{i}.jpg")).collect();
@@ -50,20 +49,24 @@ fn cold_gallery_memory_probe() {
         fs::copy(directory.join(&names[0]), directory.join(name)).unwrap();
     }
     let start = std::time::Instant::now();
-    crate::core::thumbnails::THUMBNAIL_POOL.install(|| {
-        names.par_iter().for_each(|name| {
-            let path = build_thumbnail(
-                &directory,
-                name,
-                ThumbnailVariant::Grid,
-                "balanced",
-                false,
-                None,
-            )
-            .unwrap()
-            .unwrap();
-            assert!(image::image_dimensions(path).is_ok());
-        });
+    std::thread::scope(|scope| {
+        for name in &names {
+            let directory = &directory;
+            scope.spawn(move || {
+                let _slot = crate::core::thumbnails::acquire_thumbnail_slot();
+                let path = build_thumbnail(
+                    directory,
+                    name,
+                    ThumbnailVariant::Grid,
+                    "balanced",
+                    false,
+                    None,
+                )
+                .unwrap()
+                .unwrap();
+                assert!(image::image_dimensions(path).is_ok());
+            });
+        }
     });
     eprintln!("cold gallery: {:?}", start.elapsed());
     fs::remove_dir_all(directory).unwrap();
@@ -3103,4 +3106,44 @@ fn manifest_upgrade_is_repeatable_and_rejects_future_versions() {
     db.execute_batch("PRAGMA user_version=9999;").unwrap();
     drop(db);
     assert!(open_manifest(dir.path()).is_err());
+}
+
+#[test]
+fn thumbnail_slot_does_not_deadlock_when_worker_uses_rayon_while_holding_image_budget() {
+    use rayon::prelude::*;
+    use std::sync::{mpsc, Arc, Barrier};
+
+    let (done_tx, done_rx) = mpsc::channel();
+    let worker_count = 8_usize;
+    let barrier = Arc::new(Barrier::new(worker_count));
+
+    for idx in 0..worker_count {
+        let tx = done_tx.clone();
+        let barrier = Arc::clone(&barrier);
+        std::thread::spawn(move || {
+            barrier.wait();
+            let _slot = crate::core::thumbnails::acquire_thumbnail_slot();
+            // Request > half the 512 MiB budget so concurrent workers contend on `BUDGET.admission`
+            // and wait on `BUDGET.changed` while one holder executes Rayon parallel work
+            // (matching `rawler` / `jxl-oxide` inside `thumbnail_for`).
+            let _permit = crate::core::image_budget::reserve(384 << 20);
+            let sum: u64 = (0_u64..1024).into_par_iter().map(|v| v + idx as u64).sum();
+            assert!(sum > 0);
+            let _ = tx.send(idx);
+        });
+    }
+    drop(done_tx);
+
+    let mut finished = 0_usize;
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while finished < worker_count {
+        let remaining = deadline
+            .checked_duration_since(std::time::Instant::now())
+            .expect("thumbnail workers deadlocked while combining image_budget and rayon");
+        done_rx
+            .recv_timeout(remaining)
+            .expect("thumbnail workers deadlocked while combining image_budget and rayon");
+        finished += 1;
+    }
+    assert_eq!(finished, worker_count);
 }

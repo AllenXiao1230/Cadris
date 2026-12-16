@@ -22,8 +22,8 @@ use crate::{
             suggest_semantic_tags_for_photos, SemanticState,
         },
         thumbnails::{
-            build_thumbnail_with_refresh, cache_mime_for_path, original_image_source,
-            original_video_source, ForegroundThumbnailGuard, THUMBNAIL_POOL,
+            acquire_thumbnail_slot, build_thumbnail_with_refresh, cache_mime_for_path,
+            original_image_source, original_video_source, ForegroundThumbnailGuard,
         },
         watcher::{start_watching, LibraryWatchState},
     },
@@ -58,51 +58,50 @@ pub async fn thumbnail_for(
             .as_deref()
             .filter(|value| matches!(*value, "speed" | "balanced" | "quality"))
             .unwrap_or("balanced");
-        THUMBNAIL_POOL.install(|| {
-            let _foreground_guard = ForegroundThumbnailGuard::enter();
-            let cache_only = cache_only.unwrap_or(false);
-            let result = (|| -> Result<Option<String>, String> {
-                if let Some(video_source) = original_video_source(&root, &relative_path)? {
-                    return register_preview_source(&preview_state, video_source).map(Some);
-                }
-                if matches!(variant, ThumbnailVariant::Original) {
-                    if let Some(source) = original_image_source(&root, &relative_path)? {
-                        return register_preview_source(&preview_state, source).map(Some);
-                    }
-                }
-                let Some(path) = build_thumbnail_with_refresh(
-                    &root,
-                    &relative_path,
-                    variant,
-                    profile,
-                    cache_only,
-                    Some(&db),
-                    refresh.unwrap_or(false),
-                )?
-                else {
-                    return Ok(None);
-                };
-                let path_buf = PathBuf::from(path);
-                let mime = cache_mime_for_path(&path_buf);
-                register_preview_source(
-                    &preview_state,
-                    PreviewSource {
-                        path: path_buf,
-                        mime,
-                    },
-                )
-                .map(Some)
-            })();
-            match &result {
-                Ok(Some(_)) => db.clear_preview_failure(&root, &relative_path),
-                Ok(None) if !cache_only => {
-                    db.record_preview_failure(&root, &relative_path, "沒有可用的本機預覽來源")
-                }
-                Ok(None) => (),
-                Err(error) => db.record_preview_failure(&root, &relative_path, error),
+        let _slot = acquire_thumbnail_slot();
+        let _foreground_guard = ForegroundThumbnailGuard::enter();
+        let cache_only = cache_only.unwrap_or(false);
+        let result = (|| -> Result<Option<String>, String> {
+            if let Some(video_source) = original_video_source(&root, &relative_path)? {
+                return register_preview_source(&preview_state, video_source).map(Some);
             }
-            result
-        })
+            if matches!(variant, ThumbnailVariant::Original) {
+                if let Some(source) = original_image_source(&root, &relative_path)? {
+                    return register_preview_source(&preview_state, source).map(Some);
+                }
+            }
+            let Some(path) = build_thumbnail_with_refresh(
+                &root,
+                &relative_path,
+                variant,
+                profile,
+                cache_only,
+                Some(&db),
+                refresh.unwrap_or(false),
+            )?
+            else {
+                return Ok(None);
+            };
+            let path_buf = PathBuf::from(path);
+            let mime = cache_mime_for_path(&path_buf);
+            register_preview_source(
+                &preview_state,
+                PreviewSource {
+                    path: path_buf,
+                    mime,
+                },
+            )
+            .map(Some)
+        })();
+        match &result {
+            Ok(Some(_)) => db.clear_preview_failure(&root, &relative_path),
+            Ok(None) if !cache_only => {
+                db.record_preview_failure(&root, &relative_path, "沒有可用的本機預覽來源")
+            }
+            Ok(None) => (),
+            Err(error) => db.record_preview_failure(&root, &relative_path, error),
+        }
+        result
     })
     .await
 }

@@ -206,6 +206,9 @@ const MAX_PREVIEW_BYTES: u64 = 768 * 1024 * 1024;
 const MAX_VIDEO_PREVIEW_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 /// Maximum byte span returned per HTTP 206 Range chunk to keep memory flat during 4K playback.
 const MAX_RANGE_CHUNK_BYTES: u64 = 4 * 1024 * 1024;
+/// Cached thumbnails and small previews at or below this size bypass the heavy pixel-decode
+/// memory budget so serving cached gallery images never stalls behind a full-frame RAW/HEIC decode.
+const SMALL_PREVIEW_BYPASS_BYTES: u64 = 4 * 1024 * 1024;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum ParsedByteRange {
@@ -257,14 +260,18 @@ fn read_preview_range(
     path: &Path,
     start: u64,
     end: u64,
-) -> std::io::Result<(Vec<u8>, crate::core::image_budget::ImagePermit<'static>)> {
+) -> std::io::Result<(
+    Vec<u8>,
+    Option<crate::core::image_budget::ImagePermit<'static>>,
+)> {
     use std::io::{Error, ErrorKind, Read, Seek, SeekFrom};
     let mut file = fs::File::open(path)?;
     let chunk_len = end.saturating_sub(start).saturating_add(1);
     if chunk_len > MAX_RANGE_CHUNK_BYTES {
         return Err(Error::new(ErrorKind::OutOfMemory, "range chunk too large"));
     }
-    let permit = crate::core::image_budget::reserve(chunk_len);
+    let permit = (chunk_len > SMALL_PREVIEW_BYPASS_BYTES)
+        .then(|| crate::core::image_budget::reserve(chunk_len));
     let mut bytes = Vec::new();
     bytes
         .try_reserve_exact(chunk_len as usize)
@@ -277,14 +284,18 @@ fn read_preview_range(
 
 fn read_preview_bytes(
     path: &Path,
-) -> std::io::Result<(Vec<u8>, crate::core::image_budget::ImagePermit<'static>)> {
+) -> std::io::Result<(
+    Vec<u8>,
+    Option<crate::core::image_budget::ImagePermit<'static>>,
+)> {
     use std::io::{Error, ErrorKind, Read};
     let mut file = fs::File::open(path)?;
     let len = file.metadata()?.len();
     if len > MAX_PREVIEW_BYTES {
         return Err(Error::new(ErrorKind::OutOfMemory, "preview too large"));
     }
-    let permit = crate::core::image_budget::reserve(len);
+    let permit =
+        (len > SMALL_PREVIEW_BYPASS_BYTES).then(|| crate::core::image_budget::reserve(len));
     let mut bytes = Vec::new();
     bytes
         .try_reserve_exact(len as usize)
@@ -375,7 +386,9 @@ pub fn read_preview_response_with_range(
                                         .headers_mut()
                                         .insert(http::header::CONTENT_LENGTH, val);
                                 }
-                                response.extensions_mut().insert(Arc::new(permit));
+                                if let Some(permit) = permit {
+                                    response.extensions_mut().insert(Arc::new(permit));
+                                }
                                 response
                             }
                             Err(_) => preview_response(
@@ -394,7 +407,9 @@ pub fn read_preview_response_with_range(
                     let mut response =
                         preview_response(http::StatusCode::OK, source.mime, bytes, origin);
                     // Keep the reservation until the response leaves the protocol handler.
-                    response.extensions_mut().insert(Arc::new(permit));
+                    if let Some(permit) = permit {
+                        response.extensions_mut().insert(Arc::new(permit));
+                    }
                     response
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::OutOfMemory => preview_response(
@@ -492,5 +507,31 @@ mod tests {
                 .and_then(|v| v.to_str().ok()),
             Some("bytes")
         );
+    }
+
+    #[test]
+    fn small_cached_preview_bypasses_saturated_image_budget() {
+        let dir = tempfile::tempdir().expect("create temp dir");
+        let path = dir.path().join("thumb.jpg");
+        fs::write(&path, b"\xFF\xD8\xFF\xE0small-thumb").expect("write thumb");
+
+        // Saturate 100% of the decode memory budget on this thread.
+        let _full_budget = crate::core::image_budget::reserve(512 << 20);
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let source = PreviewSource {
+            path,
+            mime: "image/jpeg",
+        };
+        std::thread::spawn(move || {
+            let response =
+                read_preview_response_with_range(Some(source), Some("tauri://localhost"), None);
+            let _ = tx.send(response.status());
+        });
+
+        let status = rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("small cached preview stalled behind saturated image_budget");
+        assert_eq!(status, http::StatusCode::OK);
     }
 }

@@ -30,14 +30,13 @@ use cache::{
     touch_thumbnail_cache_if_stale,
 };
 use decode::generate_thumbnail_file;
-use rayon::{ThreadPool, ThreadPoolBuilder};
 use std::{
     collections::HashMap,
     fs,
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicU64, AtomicUsize, Ordering},
-        Arc, LazyLock, Mutex,
+        Arc, Condvar, LazyLock, Mutex,
     },
 };
 
@@ -48,21 +47,63 @@ static FOREGROUND_THUMBNAIL_ACTIVE: AtomicUsize = AtomicUsize::new(0);
 static INFLIGHT_THUMBNAILS: LazyLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-pub static THUMBNAIL_POOL: LazyLock<ThreadPool> = LazyLock::new(|| {
-    ThreadPoolBuilder::new()
-        .num_threads(worker_count(6))
-        .thread_name(|index| format!("cadris-thumbnail-{index}"))
-        .build()
-        .expect("建立 Cadris 縮圖工作池失敗")
-});
+/// Limits concurrent foreground thumbnail tasks without using a Rayon work-stealing pool.
+///
+/// Running `thumbnail_for` inside a Rayon pool allowed `rawler` / `jxl-oxide` parallel work
+/// (which also uses Rayon) to steal another `thumbnail_for` task onto the same thread while an
+/// `ImagePermit` was held, causing a permanent nested-permit deadlock on `image_budget`.
+struct ThumbnailConcurrencyLimiter {
+    limit: usize,
+    active: Mutex<usize>,
+    available: Condvar,
+}
 
-pub static WARMUP_POOL: LazyLock<ThreadPool> = LazyLock::new(|| {
-    ThreadPoolBuilder::new()
-        .num_threads(worker_count(2))
-        .thread_name(|index| format!("cadris-warmup-{index}"))
-        .build()
-        .expect("建立 Cadris 縮圖預熱工作池失敗")
-});
+impl ThumbnailConcurrencyLimiter {
+    fn new(limit: usize) -> Self {
+        Self {
+            limit: limit.max(1),
+            active: Mutex::new(0),
+            available: Condvar::new(),
+        }
+    }
+
+    fn acquire(&'static self) -> ThumbnailSlotGuard {
+        let active = self.active.lock().unwrap_or_else(|e| e.into_inner());
+        let mut active = self
+            .available
+            .wait_while(active, |count| *count >= self.limit)
+            .unwrap_or_else(|e| e.into_inner());
+        *active += 1;
+        ThumbnailSlotGuard { limiter: self }
+    }
+}
+
+pub struct ThumbnailSlotGuard {
+    limiter: &'static ThumbnailConcurrencyLimiter,
+}
+
+impl Drop for ThumbnailSlotGuard {
+    fn drop(&mut self) {
+        let mut active = self
+            .limiter
+            .active
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *active = active.saturating_sub(1);
+        self.limiter.available.notify_one();
+    }
+}
+
+static THUMBNAIL_LIMITER: LazyLock<ThumbnailConcurrencyLimiter> =
+    LazyLock::new(|| ThumbnailConcurrencyLimiter::new(worker_count(6)));
+
+pub fn acquire_thumbnail_slot() -> ThumbnailSlotGuard {
+    THUMBNAIL_LIMITER.acquire()
+}
+
+pub fn warmup_worker_count() -> usize {
+    worker_count(2)
+}
 
 pub struct ForegroundThumbnailGuard;
 
