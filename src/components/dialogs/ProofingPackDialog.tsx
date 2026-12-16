@@ -2,8 +2,11 @@ import { useMemo, useState } from "react";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { useDialogFocus } from "../../hooks/useDialogFocus";
 import { isVideoExtension } from "../../lib/format";
+import { GLASS_DIALOG_OPTICS } from "../../lib/glassOptics";
 import { tauriApi } from "../../lib/tauriApi";
 import type { Photo, ProofingPackResult } from "../../types/photo";
+import { Icon } from "../common/Icon";
+import { GlassLayer } from "../liquid-glass/glass-layer";
 
 type ProofingPackDialogProps = {
   open: boolean;
@@ -119,13 +122,14 @@ export function ProofingPackDialog({
       }}
     >
       <div
-        className="modal-dialog"
+        className="modal-dialog proofing-dialog"
         ref={dialogRef}
         tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-labelledby="proofing-pack-title"
       >
+        <GlassLayer optics={GLASS_DIALOG_OPTICS} />
         <div className="modal-header">
           <div>
             <h2 id="proofing-pack-title">匯出離線客戶挑片包（HTML）</h2>
@@ -134,7 +138,7 @@ export function ProofingPackDialog({
             </p>
           </div>
           <button type="button" className="icon-button" disabled={exporting} onClick={onClose} aria-label="關閉">
-            ×
+            <Icon name="close" />
           </button>
         </div>
         <div className="modal-body">
@@ -175,7 +179,7 @@ export function ProofingPackDialog({
                 <option value={1600}>1600 px（細節檢視）</option>
               </select>
             </label>
-            <label>
+            <label className="proofing-field-full">
               輸出封裝模式
               <select
                 value={modeOverride}

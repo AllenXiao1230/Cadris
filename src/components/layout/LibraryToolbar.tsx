@@ -240,7 +240,7 @@ export function LibraryToolbar({
           id="photo-search"
           value={search}
           onChange={(event) => onSearchChange(event.target.value)}
-          placeholder={semanticMode ? "多語語意搜尋，如海邊夕陽" : "搜尋檔名、相機、鏡頭"}
+          placeholder={semanticMode ? "多語語意搜尋，如海邊夕陽" : "搜尋檔名、相機、鏡頭、地點"}
         />
         <label className="sort-control">
           <span className="sr-only">排序</span>

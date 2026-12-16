@@ -6,6 +6,17 @@
 
 ## 2026-12-16
 
+### 任務 37　依據 `design-taste-frontend`（tasteskill 2.5.1）全介面實機檢視與精修
+
+- **實機多視口檢視**：以 Chromium 實機擷取桌面版（`1440×900`）與窄版行動視口（`390×760`）涵蓋啟動空白頁、圖庫與篩選列、進階篩選、單張 WebGL2 GPU＋真 RAW 側欄、客戶挑片包彈窗與設定頁等 8 組前後對照畫面，逐一盤點並一次收斂 6 項介面缺陷。
+- **視覺階層、彈窗系統與微互動精修**：
+  - 修正空白啟動頁 `.empty-actions` 彈性拉伸與邊距錯位，使「開啟照片資料夾」與「多卡匯入工作台」雙膠囊按鈕等高（`46px`）並居中對齊。
+  - 為 `ProofingPackDialog.tsx` 補上 `<GlassLayer optics={GLASS_DIALOG_OPTICS} />` 液態玻璃底層、圓形 SVG 關閉按鈕（`<Icon name="close" />`）與第 5 欄滿寬排版（`.proofing-field-full`），並於 `src/styles/App.css` 補齊共用 `.modal-header .icon-button` 與 `.modal-actions button`／`.primary-action` 膠囊樣式，取代未樣式化原生按鈕。
+  - 將側欄既有 `aside label` 樣式收斂為 `aside .loupe-decision-pill`，根除 GPU 曝光滑桿與自動歸零勾選框外圈多餘膠囊邊框；將「真 RAW 直方圖」R/G/B 溢位數據改為等寬三欄對齊網格（`.histogram-raw-channels`）。
+  - 統一圖庫工具列 `.live-ingest-toggle` 高度（`36px`）與相鄰膠囊一致，並補齊 `LibraryToolbar.tsx` 搜尋佔位文字包含「地點」。
+  - 調整 `.shortcut-toast` 定位（桌面置底高於控制列、窄螢幕置頂動態島避開篩選列與多行底部工具列）、改採 `:focus-visible` 消除滑鼠點選單張畫布出現的程式焦點外框，並補上照片卡片 hover 微升（`-2px`）＋內圖平滑縮放（`1.025`）、按鈕觸感回饋、`::selection`／`caret-color` 主題化與 `App.tsx` 設定頁 `Suspense` 載入態（完整遵守 `prefers-reduced-motion: reduce`）。
+- **驗證結果**：`pnpm test:contrast` `64/64` 全數通過（零寫死色碼與未定義變數）、`impeccable detect` `0` 項目、`pnpm build` 0 錯誤、Vitest `54/54` 與 Playwright E2E `56/56` 全數通過。
+
 ### 任務 36　Phase 3B 生態延伸與三平台正式發行里程碑（`v1.0.0`）
 
 - **C4A：輕量短片（`.mp4`/`.mov`）與 Apple Live Photo（`HEIC+MOV`）HTTP Range 串流**：於 `protocol.rs` 實作 RFC 7233 HTTP `Range`（`206 Partial Content`、`416` 邊界檢查、`Accept-Ranges: bytes`、`Content-Range` 與單段 `4 MiB` 記憶體上限），於 `tauri.conf.json` 補齊 `media-src` CSP；擴充 `paths.rs`／`thumbnails/mod.rs`／`commands/library.rs` 直串影片（零 FFmpeg 依賴，並於 `ingest/planner.rs` 保持影片分類與 `scan.rs` 略過縮圖預熱）；前端 `library.ts` 自動配對同目錄同名 `HEIC`/`JPG` + `MOV` 為 Apple Live Photo，`CachedPhotoImage.tsx` 與 `LoupeView.tsx` 支援短片原生首幀／播映與 **`LIVE`** 互動播映切換。

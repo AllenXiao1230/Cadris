@@ -2288,7 +2288,7 @@ export default function App() {
       )}
 
       {settings ? (
-        <Suspense fallback={null}>
+        <Suspense fallback={<div className="suspense-loading" role="status" aria-live="polite">正在載入設定…</div>}>
           <SettingsPage
             root={root}
             theme={theme}
