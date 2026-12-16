@@ -11,7 +11,8 @@
 - **頂端 Liquid Glass 雙段工作區切換器**：於 `AppHeader.tsx` Logo 右側新增固定式雙段膠囊 `[ 選片 | 備份 ]`（切換時位置紋絲不動），預設啟動進入「選片」工作區；當記憶卡備份於背景進行時，「備份」分頁即時顯示動態狀態點與百分比徽章，點擊可隨時切回監看進度。
 - **全頁隔離式記憶卡備份工作台**：將原彈窗 `IngestDialog.tsx` 升級重構為全視窗滿版 `IngestWorkspace.tsx`，移除遮罩與 `1080px` 寬度限制，消除側欄巢狀外框並放大即時改名預覽空間；切至「備份」時，頂端選片選單、篩選列、進度條、圖庫網格與底部選片 Dock 完全退場隔離，僅保留偵測記憶卡狀態與重新偵測按鈕。
 - **互動、快捷鍵與硬體徹底隔離**：於 `App.tsx`、`useIngest.ts`、`usePhotoKeyboard.ts` 與 `useCommandPaletteItems.ts` 導入 `Workspace = "cull" | "ingest"` 狀態，新增全域 `Ctrl/⌘ + 1`（選片）與 `Ctrl/⌘ + 2`（備份，保留 `Ctrl/⌘ + I` 別名）及命令面板「工作區」群組切換；停留於「備份」時完全鎖定選片快捷鍵（`Z/X/U`、`0–5`、`Space`、`C` 等）、硬體控制器（Gamepad／MIDI）與圖庫拖放開啟，切回「選片」時原有圖庫、篩選與檢視位置 100% 保留不重掃。
-- **實機多視口驗證與測試**：以桌面（`1440×900`）與窄版（`390×760`）實機截圖檢視並修補切換鍵 hover 覆寫、雙欄下拉對齊與窄版捲動佈局；新增 Playwright 工作區隔離 E2E 測試，`pnpm test:contrast` `64/64`、`impeccable detect` `0` 項目、`pnpm build` 0 錯誤、Vitest `54/54` 與 Playwright E2E `57/57` 全數通過。
+- **三平台 CI & Release 修正**：對齊 `package.json`／`pnpm-lock.yaml` 中的 `@tauri-apps/api`（`2.13.0`）與 `@tauri-apps/plugin-dialog`（`2.9.0`）以匹配 Rust `Cargo.lock`（`tauri 2.13.1`／`tauri-plugin-dialog 2.9.0`）；修正 `.github/workflows/ci.yml` 中 macOS Bash 3.2 在 `set -u` 下展開空 `EXTRA_ARGS` 陣列的錯誤；將 `linux-x64` 建置映像由 `ubuntu-22.04` 升級至 `ubuntu-24.04`（搭配 `libfuse2t64`、`xdg-utils` 與 `NO_STRIP: true`）以滿足 `ort-sys 2.0.0-rc.15` 所需 GLIBC 2.38+。
+- **實機多視口驗證與測試**：以桌面（`1440×900`）與窄版（`390×760`）實機截圖檢視並修補切換鍵 hover 覆寫、雙欄下拉對齊與窄版捲動佈局；新增 Playwright 工作區隔離 E2E 測試，`pnpm audit:dependencies` 0 漏洞、`pnpm test:contrast` `64/64`、`impeccable detect` `0` 項目、`pnpm build` 0 錯誤、Vitest `54/54`、Playwright E2E `57/57`、`cargo fmt`／`cargo clippy` 0 警告、`cargo test` `66/66` 與本機 `pnpm tauri build --no-bundle` 全數通過。
 
 ### 任務 37　依據 `design-taste-frontend`（tasteskill 2.5.1）全介面實機檢視與精修
 

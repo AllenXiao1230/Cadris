@@ -138,7 +138,7 @@ jobs:
             target: x86_64-pc-windows-msvc
             bundles: msi,nsis
           - platform: linux-x64
-            os: ubuntu-22.04
+            os: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
             bundles: appimage,deb
     runs-on: ${{ matrix.os }}
@@ -146,7 +146,7 @@ jobs:
       - uses: actions/checkout@v7
       - name: Install Linux desktop build dependencies
         if: matrix.platform == 'linux-x64'
-        run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libfuse2
+        run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf xdg-utils libfuse2t64
       - uses: pnpm/action-setup@v6
         with:
           version: 11
@@ -209,7 +209,11 @@ jobs:
             fi
             EXTRA_ARGS+=(--config '{"bundle":{"createUpdaterArtifacts":true}}')
           fi
-          pnpm tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} "${EXTRA_ARGS[@]}"
+          if [[ ${#EXTRA_ARGS[@]} -gt 0 ]]; then
+            pnpm tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} "${EXTRA_ARGS[@]}"
+          else
+            pnpm tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}
+          fi
           bash scripts/verify-macos-bundle.sh "src-tauri/target/${{ matrix.target }}/release/bundle"
       - name: Build Tauri binary (Windows, non-release)
         if: matrix.os == 'windows-latest' && needs.detect.outputs.should_release != 'true'
@@ -255,7 +259,11 @@ jobs:
             fi
             EXTRA_ARGS+=(--config '{"bundle":{"createUpdaterArtifacts":true}}')
           fi
-          pnpm tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} "${EXTRA_ARGS[@]}"
+          if [[ ${#EXTRA_ARGS[@]} -gt 0 ]]; then
+            pnpm tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} "${EXTRA_ARGS[@]}"
+          else
+            pnpm tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}
+          fi
       - name: Upload ad-hoc macOS test DMG (non-release)
         if: matrix.os == 'macos-latest' && github.event_name == 'push' && needs.detect.outputs.should_release != 'true'
         uses: actions/upload-artifact@v7

@@ -1,6 +1,6 @@
 # Cadris Handoff
 
-> Written at: 2026-12-16 20:09 (UTC+8)
+> Written at: 2026-12-16 20:27 (UTC+8)
 > Note to next agent: Every claim below was verified at the timestamp above, but repository state (branches, CI runs, tags, releases, issues) may have moved on. Verify `git status`, `git log -n 5`, and GitHub Actions before acting.
 
 ## Current State
@@ -19,12 +19,20 @@
     - Added global shortcuts `Ctrl/⌘ + 1` (`選片`) and `Ctrl/⌘ + 2` (`備份`, keeping `Ctrl/⌘ + I` as alias) plus a dedicated `"工作區"` group in Command Palette (`Ctrl/⌘ + K`).
     - While in `"ingest"`, culling keyboard shortcuts (`Z/X/U`, `0–5`, `Space`, `C`, arrows, etc.), Gamepad/MIDI hardware controller actions, and drag-and-drop library opening are completely suppressed so background library state cannot be mutated accidentally.
   - **E2E Coverage (`e2e/cadris.spec.ts`)**: Added `isolates culling and card backup into separate full-page workspaces with keyboard switching`.
+  - **Three-Platform CI & Release Fixes (`package.json`, `pnpm-lock.yaml`, `.github/workflows/ci.yml`)**:
+    - Aligned `@tauri-apps/api` (`2.13.0`) and `@tauri-apps/plugin-dialog` (`2.9.0`) with Rust `Cargo.lock` (`tauri 2.13.1`, `tauri-plugin-dialog 2.9.0`) so `pnpm tauri build` passes Tauri's JS/Rust minor-version check on all platforms.
+    - Guarded empty `EXTRA_ARGS` array expansion in `.github/workflows/ci.yml` for macOS Bash 3.2 under `set -u`.
+    - Upgraded Linux desktop runner from `ubuntu-22.04` (GLIBC 2.35) to `ubuntu-24.04` with `libfuse2t64`, `xdg-utils`, and `NO_STRIP: true` to satisfy `ort-sys 2.0.0-rc.15` GLIBC 2.38+ symbols and avoid `linuxdeploy` `.relr.dyn` strip errors.
 - **Verification Status (Local before push)**:
+  - `pnpm audit:dependencies`: **0 vulnerabilities**
   - `pnpm test:contrast`: **64/64 passed** (0 hardcoded colors, 0 undefined CSS variables)
   - `impeccable detect --json`: **`[]` (0 findings)**
   - `pnpm build`: **0 errors**
   - `pnpm test` (Vitest): **14 files, 54/54 passed**
   - Playwright E2E (`CI=1`): **57/57 passed**
+  - `cargo fmt --check` & `cargo clippy --all-targets -- -D warnings`: **0 warnings**
+  - `cargo test`: **66/66 passed** (1 ignored)
+  - `pnpm tauri build --no-bundle` (Windows release binary): **Built cleanly**
 
 ## Next Suggested Follow-Ups
 
