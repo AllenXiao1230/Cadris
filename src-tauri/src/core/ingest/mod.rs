@@ -1,3 +1,4 @@
+pub mod browse;
 pub mod datetime;
 pub mod engine;
 pub mod planner;
@@ -16,6 +17,8 @@ use std::sync::{
 #[derive(Default)]
 pub struct IngestState {
     next_id: AtomicU64,
+    pub(crate) listing: Mutex<Option<browse::ListingAccess>>,
+    pub(crate) grid_cache: Mutex<Option<browse::GridCache>>,
     latest_scan: Mutex<(String, Option<Arc<CachedScan>>)>,
     latest_plan: Mutex<(String, Option<Arc<BuiltIngestPlan>>)>,
     active_cancel: Mutex<Option<Arc<AtomicBool>>>,
@@ -34,6 +37,9 @@ impl IngestState {
 
     pub fn reserve_scan(&self) -> String {
         let token = self.next_token("scan");
+        if let Ok(mut cache) = self.grid_cache.lock() {
+            *cache = None;
+        }
         if let Ok(mut slot) = self.latest_scan.lock() {
             *slot = (token.clone(), None);
         }

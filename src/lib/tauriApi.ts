@@ -39,6 +39,9 @@ import type {
 import type {
   ClockSyncCompareResult,
   IngestJobResult,
+  IngestDirectoryListing,
+  IngestPlannedFile,
+  DestinationRole,
   IngestPlanRequest,
   IngestPlanSummary,
   IngestReportExportResult,
@@ -241,6 +244,14 @@ export const tauriApi = {
     invoke<SecondaryDisplayState | null>("secondary_display_state"),
   secondaryDisplayOpen: () => invoke<boolean>("secondary_display_open"),
 
+  listIngestDirectoryEntries: (rootPath: string, relativeDir: string) =>
+    invoke<IngestDirectoryListing>("list_ingest_directory_entries", { rootPath, relativeDir }),
+  createIngestSubfolder: (rootPath: string, relativeDir: string, folderName: string) =>
+    invoke<string>("create_ingest_subfolder", { rootPath, relativeDir, folderName }),
+  ingestPreviewUrl: (sourcePath: string) =>
+    invoke<string | null>("ingest_preview_url", { sourcePath }),
+  listIngestPlannedFiles: (planId: string, role: DestinationRole, relativeDir: string) =>
+    invoke<IngestPlannedFile[]>("list_ingest_planned_files", { planId, role, relativeDir }),
   listIngestVolumes: () => invoke<IngestVolume[]>("list_ingest_volumes"),
   scanIngestSources: (sources: IngestSourceInput[]) =>
     invoke<IngestScanResult>("scan_ingest_sources", { sources }),
@@ -253,8 +264,8 @@ export const tauriApi = {
   retryFailedIngest: (jobId?: string | null) =>
     invoke<IngestJobResult>("retry_failed_ingest", { jobId: jobId ?? null }),
   cancelIngestJob: () => invoke<boolean>("cancel_ingest_job"),
-  ejectIngestVolume: (jobId: string, sourceId: string) =>
-    invoke<string>("eject_ingest_volume", { jobId, sourceId }),
+  ejectIngestVolume: (jobId: string, sourceId: string, confirmPartial = false) =>
+    invoke<string>("eject_ingest_volume", { jobId, sourceId, confirmPartial }),
   exportIngestReport: (format: "mhl" | "markdown", outputPath: string, jobId?: string | null) =>
     invoke<IngestReportExportResult>("export_ingest_report", {
       jobId: jobId ?? null,

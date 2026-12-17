@@ -126,6 +126,8 @@ pub struct IngestSourceSummary {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct IngestScanResult {
+    pub available_dates: Vec<IngestDateBucket>,
+    pub files: Vec<IngestBrowseFile>,
     pub scan_id: String,
     pub sources: Vec<IngestSourceSummary>,
     pub cameras: Vec<IngestCameraSummary>,
@@ -137,6 +139,10 @@ pub struct IngestScanResult {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct IngestPlanRequest {
+    #[serde(default)]
+    pub date_filter: Option<IngestDateFilter>,
+    #[serde(default)]
+    pub excluded_keys: Vec<String>,
     pub scan_id: String,
     pub sources: Vec<IngestSourceInput>,
     #[serde(default)]
@@ -216,6 +222,10 @@ pub struct IngestDestinationSpace {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct IngestPlanSummary {
+    pub excluded_date_count: usize,
+    pub excluded_manual_count: usize,
+    pub planned_folders: Vec<IngestPlannedFolderSummary>,
+    pub unselected_by_source: HashMap<String, usize>,
     pub plan_id: String,
     pub total_considered: usize,
     pub to_copy_count: usize,
@@ -305,6 +315,8 @@ pub struct IngestCopiedRecord {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct IngestJobResult {
+    #[serde(default)]
+    pub partial_verified_sources: HashMap<String, usize>,
     pub job_id: String,
     pub primary_destination: String,
     pub secondary_destination: Option<String>,
@@ -340,4 +352,76 @@ pub struct IngestReportExportResult {
     pub path: String,
     pub format: String,
     pub entry_count: usize,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "mode", rename_all = "camelCase")]
+pub enum IngestDateFilter {
+    All,
+    SpecificDate { date: String },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IngestDateBucket {
+    pub date: String,
+    pub file_count: usize,
+    pub total_bytes: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IngestBrowseFile {
+    pub source_id: String,
+    pub relative_path: String,
+    pub file_name: String,
+    pub extension: String,
+    pub media_kind: IngestMediaKind,
+    pub is_raw: bool,
+    pub size: u64,
+    pub modified_at: u64,
+    pub captured_date: String,
+    pub captured_display: String,
+    pub camera_key: String,
+    pub pair_key: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub health_warning: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IngestPlannedFolderSummary {
+    pub role: String,
+    pub relative_dir: String,
+    pub file_count: usize,
+    pub total_bytes: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IngestDirEntry {
+    pub name: String,
+    pub is_dir: bool,
+    pub size: u64,
+    pub modified_at: u64,
+    pub is_photo: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IngestDirectoryListing {
+    pub current_relative: String,
+    pub exists: bool,
+    pub entries: Vec<IngestDirEntry>,
+    pub available_bytes: Option<u64>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IngestPlannedFile {
+    pub source_id: String,
+    pub source_relative: String,
+    pub target_relative: String,
+    pub size: u64,
+    pub conflict_renamed: bool,
 }

@@ -120,3 +120,81 @@ export async function installCadrisTauriMock(page: Page) {
     testHost.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: () => undefined };
   });
 }
+
+/** A removable card plus a lazy disk listing. The test controls when the copy finishes. */
+export async function mockBackupCard(page: Page) {
+  await page.evaluate(() => {
+    const host = window as unknown as {
+      __TAURI_INTERNALS__: { invoke: (command: string, args?: Record<string, unknown>) => Promise<unknown> };
+      __CADRIS_TEST__: { emit: (event: string, payload: unknown) => void };
+    };
+    const api = host.__TAURI_INTERNALS__;
+    const invoke = api.invoke;
+    const sourceId = "vol:a";
+    const files = ["DCIM/A.ARW", "DCIM/A.JPG", "DCIM/A.XMP", "DCIM/B.JPG", "OLD/C.JPG"].map(relativePath => {
+      const fileName = relativePath.split("/")[1];
+      const extension = fileName.split(".")[1];
+      const capturedDate = relativePath.startsWith("OLD") ? "2026-12-15" : "2026-12-17";
+      return { relativePath, fileName, extension, sourceId, mediaKind: extension === "XMP" ? "sidecar" : "photo",
+        isRaw: extension === "ARW", cameraKey: "camera", size: 1000, pairKey: fileName[0],
+        capturedDate, capturedDisplay: capturedDate + " 10:30:00" };
+    });
+    let selected = files;
+    let finished = false;
+    let generation = 0;
+    const created = new Set<string>();
+    const diskEntry = (name: string, isDir = true) => ({ name, isDir, size: isDir ? 0 : 1000, modifiedAt: 10, isPhoto: !isDir });
+    api.invoke = async (command, args = {}) => {
+      const dir = String(args.relativeDir ?? "");
+      switch (command) {
+        case "list_ingest_volumes":
+          return [{ id: sourceId, name: "CARD A", path: "/card", removable: true, hasDcim: true }];
+        case "scan_ingest_sources":
+          return { scanId: "a", files, sources: [], cameras: [], warnings: [], totalFiles: files.length };
+        case "plugin:dialog|open": return "/Backup";
+        case "preview_ingest_plan": {
+          const req = args.request as { dateFilter: { date?: string }; excludedKeys: string[]; autoEject: boolean };
+          selected = files.filter(f => (!req.dateFilter.date || f.capturedDate === req.dateFilter.date)
+            && !req.excludedKeys.includes(sourceId + "::" + f.relativePath));
+          if (req.autoEject && selected.length < files.length) throw Error("unsafe partial plan");
+          const plannedFolders = [...new Set(selected.map(f => f.capturedDate))].map(relativeDir => {
+            const fileCount = selected.filter(f => f.capturedDate === relativeDir).length;
+            return { role: "primary", relativeDir, fileCount, totalBytes: fileCount * 1000 };
+          });
+          return { planId: String(++generation), plannedFolders, toCopyCount: selected.length, toCopyBytes: selected.length * 1000,
+            skippedLedgerCount: 0, skippedDualSlotCount: 0, spaces: [{ role: "primary", sufficient: true,
+              availableBytes: 200000000, requiredBytes: selected.length * 1000 }], previewItems: [], warnings: [] };
+        }
+        case "list_ingest_planned_files":
+          return selected.filter(f => f.capturedDate === dir).map(f => ({ sourceId, sourceRelative: f.relativePath,
+            targetRelative: dir + "/" + f.fileName, size: f.size }));
+        case "list_ingest_directory_entries":
+          return { currentRelative: dir, exists: !dir || created.has(dir) || finished, availableBytes: 200000000,
+            entries: !dir ? [diskEntry("Archive"), ...[...created].map(n => diskEntry(n))] :
+              finished ? selected.filter(f => f.capturedDate === dir).map(f => diskEntry(f.fileName, false)) : [] };
+        case "create_ingest_subfolder":
+          created.add(String(args.folderName));
+          return args.folderName;
+        case "ingest_preview_url":
+          document.body.dataset.thumb = "requested";
+          return null;
+        case "start_ingest_job": {
+          const cards = [{ sourceId, label: "CARD A", speedBps: 1000, totalBytes: 1000, copiedBytes: 500 }];
+          host.__CADRIS_TEST__.emit("cadris://ingest-progress", { totalBytes: 1000, copiedBytes: 500, speedBps: 1000,
+            processedFiles: 0, totalFiles: 1, etaSeconds: 1, cards, destinations: [] });
+          await new Promise<void>(resolve => window.addEventListener("finish-backup", () => resolve(), { once: true }));
+          finished = true;
+          return { jobId: "job", cards, destinations: [], warnings: [], failedEntries: [], elapsedMs: 100,
+            primaryDestination: "/Backup", verifyMode: "readBack", totalFiles: selected.length, verifiedFiles: selected.length,
+            copiedFiles: selected.length, skippedLedger: 0, skippedDualSlot: 0, averageSpeedBps: 1000,
+            autoEjectedSources: [], safeToEjectSources: [], partialVerifiedSources: { [sourceId]: files.length - selected.length } };
+        }
+        case "eject_ingest_volume":
+          if (!args.confirmPartial) throw Error("missing confirmation");
+          document.body.dataset.ejected = String(args.sourceId);
+          return "已退出";
+        default: return invoke(command, args);
+      }
+    };
+  });
+}

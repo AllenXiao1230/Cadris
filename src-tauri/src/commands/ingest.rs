@@ -1,3 +1,11 @@
+use crate::core::{
+    ingest::{
+        browse::{self, ListingAccess},
+        types::{IngestDirectoryListing, IngestPlannedFile},
+    },
+    protocol::{register_preview_source, PreviewState},
+    thumbnails::{acquire_thumbnail_slot, ingest_grid_preview},
+};
 use crate::{
     commands::run_blocking,
     core::ingest::{
@@ -13,6 +21,7 @@ use crate::{
         IngestState,
     },
 };
+use std::path::PathBuf;
 use tauri::{AppHandle, Manager, State};
 
 #[tauri::command]
@@ -109,6 +118,7 @@ pub fn cancel_ingest_job(state: State<'_, IngestState>) -> bool {
 
 #[tauri::command]
 pub async fn eject_ingest_volume(
+    confirm_partial: Option<bool>,
     job_id: String,
     source_id: String,
     app: AppHandle,
@@ -118,7 +128,11 @@ pub async fn eject_ingest_volume(
         let job = state
             .get_completed(Some(&job_id))
             .ok_or("批次已變更，請重新確認")?;
-        if !job.result.safe_to_eject_sources.contains(&source_id) || !source_id.starts_with("vol:")
+        let partial = confirm_partial == Some(true)
+            && job.result.partial_verified_sources.contains_key(&source_id);
+        if state.busy()
+            || !(partial || job.result.safe_to_eject_sources.contains(&source_id))
+            || !source_id.starts_with("vol:")
         {
             return Err("尚未完成回讀校驗".into());
         }
@@ -142,6 +156,132 @@ pub async fn export_ingest_report(
             .get_completed(job_id.as_deref())
             .ok_or_else(|| "找不到備份結果紀錄，無法匯出報表".to_string())?;
         export_report_impl(&record, &format, &output_path)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn list_ingest_directory_entries(
+    root_path: String,
+    relative_dir: String,
+    app: AppHandle,
+) -> Result<IngestDirectoryListing, String> {
+    let state = app.state::<IngestState>();
+    let token = state.next_token("listing");
+    *state.listing.lock().map_err(|e| e.to_string())? = Some(ListingAccess {
+        token: token.clone(),
+        root: PathBuf::new(),
+        relative_dir: String::new(),
+        files: Default::default(),
+    });
+    run_blocking(move || {
+        let state = app.state::<IngestState>();
+        let root = PathBuf::from(root_path);
+        let listing = browse::list_ingest_directory_entries(&root, &relative_dir)?;
+        let mut guard = state.listing.lock().map_err(|e| e.to_string())?;
+        if let Some(access) = guard.as_mut().filter(|a| a.token == token) {
+            access.files = listing
+                .entries
+                .iter()
+                .filter(|f| f.is_photo)
+                .map(|f| root.join(&relative_dir).join(&f.name))
+                .collect();
+            access.root = root;
+            access.relative_dir = relative_dir;
+        }
+        Ok(listing)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn create_ingest_subfolder(
+    root_path: String,
+    relative_dir: String,
+    folder_name: String,
+    app: AppHandle,
+) -> Result<String, String> {
+    run_blocking(move || {
+        let state = app.state::<IngestState>();
+        let root = PathBuf::from(root_path);
+        if state.busy() {
+            return Err("備份中無法建立資料夾".into());
+        }
+        state.check_destination(&root, &relative_dir)?;
+        browse::create_ingest_subfolder(&root, &relative_dir, &folder_name)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn ingest_preview_url(
+    source_path: String,
+    app: AppHandle,
+) -> Result<Option<String>, String> {
+    run_blocking(move || {
+        let state = app.state::<IngestState>();
+        if state.busy() {
+            return Ok(None);
+        }
+        let _slot = acquire_thumbnail_slot();
+        if state.busy() {
+            return Ok(None);
+        }
+        let photo = state.preview_path(&PathBuf::from(source_path))?;
+        let modified = photo
+            .metadata()
+            .and_then(|m| m.modified())
+            .map_err(|e| e.to_string())?;
+        let previews = app.state::<PreviewState>();
+        let dir = {
+            let mut slot = state.grid_cache.lock().map_err(|e| e.to_string())?;
+            if slot.is_none() {
+                *slot = Some(browse::GridCache {
+                    dir: tempfile::tempdir().map_err(|e| e.to_string())?,
+                    entries: Default::default(),
+                });
+            }
+            let cache = slot.as_ref().ok_or("無法建立預覽")?;
+            if let Some((_, _, preview)) = cache
+                .entries
+                .iter()
+                .find(|(p, t, _)| *p == photo && *t == modified)
+            {
+                return register_preview_source(&previews, preview.clone()).map(Some);
+            }
+            cache.dir.path().to_owned()
+        };
+        let Some(preview) = ingest_grid_preview(&photo, &dir)? else {
+            return Ok(None);
+        };
+        let mut slot = state.grid_cache.lock().map_err(|e| e.to_string())?;
+        let Some(cache) = slot.as_mut().filter(|c| c.dir.path() == dir) else {
+            return Ok(None);
+        };
+        if cache.entries.len() >= 512 {
+            if let Some((_, _, expired)) = cache.entries.pop_front() {
+                let _ = std::fs::remove_file(expired.path);
+            }
+        }
+        cache.entries.push_back((photo, modified, preview.clone()));
+        register_preview_source(&previews, preview).map(Some)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn list_ingest_planned_files(
+    plan_id: String,
+    role: String,
+    relative_dir: String,
+    app: AppHandle,
+) -> Result<Vec<IngestPlannedFile>, String> {
+    run_blocking(move || {
+        let plan = app
+            .state::<IngestState>()
+            .get_plan(&plan_id)
+            .ok_or("預覽已更新")?;
+        Ok(plan.files_in(&role, &relative_dir))
     })
     .await
 }

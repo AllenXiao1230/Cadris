@@ -341,3 +341,26 @@ pub fn build_thumbnail_with_refresh(
     }
     Ok(Some(final_path.to_string_lossy().into()))
 }
+
+// Never create a library cache on a card or in the destination being inspected.
+pub(crate) fn ingest_grid_preview(
+    photo: &Path,
+    cache: &Path,
+) -> Result<Option<PreviewSource>, String> {
+    let tmp = tempfile::Builder::new()
+        .suffix(".jpg")
+        .tempfile_in(cache)
+        .map_err(|e| e.to_string())?
+        .into_temp_path();
+    let Some(format) = generate_thumbnail_file(photo, &tmp, ThumbnailVariant::Grid, "balanced")?
+    else {
+        return Ok(None);
+    };
+    let mime = if format.extension() == "png" {
+        "image/png"
+    } else {
+        "image/jpeg"
+    };
+    let path = tmp.keep().map_err(|e| e.to_string())?;
+    Ok(Some(PreviewSource { path, mime }))
+}

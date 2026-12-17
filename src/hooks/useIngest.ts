@@ -8,9 +8,12 @@ import {
   saveIngestPresets,
   saveLastIngestConfig,
 } from "../lib/ingestPresets";
+import { localDate, selection, sourceScope, toggleFiles } from "../lib/ingestTree";
 import { tauriApi } from "../lib/tauriApi";
 import type {
   ClockSyncCompareResult,
+  IngestBrowseFile,
+  DestinationRole,
   IngestConfig,
   IngestJobResult,
   IngestPlanRequest,
@@ -28,6 +31,11 @@ type UseIngestOptions = {
   onEnterCullWorkspace: () => void;
   onOpenLibraryFolder: (folder: string) => Promise<void>;
 };
+
+function clockOffset(value: number) {
+  // Keep invalid or overflowing numeric input out of calendar and IPC calculations.
+  return Number.isFinite(value) ? Math.max(-3155760000, Math.min(3155760000, Math.trunc(value))) : 0;
+}
 
 export function useIngest({
   active,
@@ -56,6 +64,33 @@ export function useIngest({
   const [ejectedIds, setEjectedIds] = useState<string[]>([]);
 
   const showingActivity = running || (lastResult !== null && viewMode === "activity");
+  const [dateMode, setDateMode] = useState<"all" | "today" | "date">("all");
+  const [specificDate, setSpecificDate] = useState(() => localDate());
+  const [today, setToday] = useState(() => localDate());
+  useEffect(() => {
+    if (dateMode !== "today" || showingActivity) return;
+    const refresh = () => setToday(localDate());
+    refresh();
+    const timer = window.setInterval(refresh, 30000);
+    window.addEventListener("focus", refresh);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("focus", refresh);
+    };
+  }, [dateMode, showingActivity]);
+  const date = dateMode === "all" ? "" : dateMode === "today" ? today : specificDate;
+  const [activeSourceView, setActiveSourceView] = useState("");
+  const [sourceCwd, setSourceCwd] = useState("");
+  const [activeDestRole, setActiveDestRole] = useState<DestinationRole>("primary");
+  const [destCwd, setDestCwd] = useState("");
+  const [viewStyle, setViewStyle] = useState<"list" | "grid">("list");
+  const [panel, setPanel] = useState<"rules" | "results" | null>(null);
+  const [showAllDestFolders, setShowAllDestFolders] = useState(false);
+  const destRoot = (activeDestRole === "primary" ? config.primaryDestination : config.secondaryDestination).trim();
+  useEffect(() => {
+    setDestCwd("");
+    setShowAllDestFolders(false);
+  }, [activeDestRole, destRoot, date]);
   const volumeGen = useRef(0);
 
   // Persist last used config automatically.
@@ -172,14 +207,14 @@ export function useIngest({
   const setSourceOffset = useCallback((sourceId: string, offsetSeconds: number) => {
     setSources((prev) =>
       prev.map((src) =>
-        src.id === sourceId ? { ...src, offsetSeconds: Math.trunc(offsetSeconds) || 0 } : src,
+        src.id === sourceId ? { ...src, offsetSeconds: clockOffset(offsetSeconds) } : src,
       ),
     );
   }, []);
 
   const setCameraOffset = useCallback((cameraKey: string, offsetSeconds: number) => {
     setCameraOffsets((prev) => {
-      const value = Math.trunc(offsetSeconds) || 0;
+      const value = clockOffset(offsetSeconds);
       const next = { ...prev };
       if (value === 0) delete next[cameraKey];
       else next[cameraKey] = value;
@@ -208,10 +243,24 @@ export function useIngest({
     return () => { current = false; };
   }, [active, showingActivity, loadingVolumes, sourceKey]);
 
+  const scope = useMemo(() => sourceScope(scanResult?.files ?? [], activeSources, cameraOffsets, config, date),
+    [scanResult, activeSources, cameraOffsets, config.includeVideos, config.includeSidecars, date]);
+  const [excludedKeys, setExcludedKeys] = useState(() => new Set<string>());
+  useEffect(() => {
+    setExcludedKeys(new Set());
+  }, [date, sourceKey]);
+  const selected = useMemo(() => selection(scope.visible, excludedKeys), [scope, excludedKeys]);
+  const partial = Boolean(scope.mediaExcluded || scope.otherDates || selected.count < scope.visible.length);
+  const toggleSelection = useCallback((files: IngestBrowseFile[]) => {
+    setExcludedKeys(prev => toggleFiles(files, prev));
+  }, []);
+
   const request = useMemo<IngestPlanRequest | null>(() => {
     if (!active || showingActivity || loadingVolumes || scanningSources || !scanResult || !config.primaryDestination.trim()) return null;
     return {
       scanId: scanResult.scanId,
+      dateFilter: date ? { mode: "specificDate", date } : { mode: "all" },
+      excludedKeys: [...excludedKeys],
       sources: activeSources,
       cameraOffsets,
       primaryDestination: config.primaryDestination.trim(),
@@ -231,9 +280,9 @@ export function useIngest({
       skipDuplicates: config.skipDuplicates,
       verifyMode: config.verifyMode,
       hddSerialWrite: config.hddSerialWrite,
-      autoEject: config.verifyMode === "readBack" && config.autoEject,
+      autoEject: !partial && config.verifyMode === "readBack" && config.autoEject,
     };
-  }, [active, showingActivity, loadingVolumes, scanningSources, scanResult, activeSources, cameraOffsets, config]);
+  }, [active, showingActivity, loadingVolumes, scanningSources, scanResult, activeSources, cameraOffsets, config, partial, date, excludedKeys]);
 
   // A preview is valid only for the exact inputs that produced it, including during debounce.
   const planSummary = preview?.request === request ? preview.summary : null;
@@ -312,7 +361,7 @@ export function useIngest({
     }
     setRunning(true);
     setViewMode("activity");
-    setScan(null);
+    setPanel(null);
     setLastResult(null);
     setEjectedIds([]);
     setProgress(null);
@@ -347,6 +396,9 @@ export function useIngest({
   const retryFailed = useCallback(async () => {
     if (running || !lastResult || lastResult.cancelled || lastResult.failedEntries.length === 0) return;
     setRunning(true);
+    setViewMode("activity");
+    setPanel(null);
+    setProgress(null);
     try {
       const updated = await tauriApi.retryFailedIngest(lastResult.jobId);
       setLastResult(updated);
@@ -372,11 +424,12 @@ export function useIngest({
   }, [notify]);
 
   const ejectCard = useCallback(
-    async (sourceId: string) => {
+    async (sourceId: string, confirmPartial = false) => {
       const target = sources.find((s) => s.id === sourceId);
-      if (!target || !lastResult?.safeToEjectSources.includes(sourceId)) return;
+      if (!target || !lastResult || running || (!lastResult.safeToEjectSources.includes(sourceId)
+        && !(confirmPartial && lastResult.partialVerifiedSources[sourceId] > 0))) return;
       try {
-        const message = await tauriApi.ejectIngestVolume(lastResult.jobId, sourceId);
+        const message = await tauriApi.ejectIngestVolume(lastResult.jobId, sourceId, confirmPartial);
         setEjectedIds((prev) => Array.from(new Set([...prev, sourceId])));
         notify(message);
         void refreshVolumes();
@@ -384,7 +437,7 @@ export function useIngest({
         notify(String(error));
       }
     },
-    [lastResult, notify, refreshVolumes, sources],
+    [lastResult, notify, refreshVolumes, sources, running],
   );
 
   const exportReport = useCallback(
@@ -483,7 +536,11 @@ export function useIngest({
     scanningSources,
     scanResult,
     planning,
-    planSummary,
+    planSummary: running && !lastResult ? preview?.summary ?? null : planSummary,
+    date, dateMode, setDateMode, specificDate, setSpecificDate, scope, selected, partial, excludedKeys, toggleSelection,
+    activeSourceView, setActiveSourceView, sourceCwd, setSourceCwd,
+    activeDestRole, setActiveDestRole, destCwd, setDestCwd, destRoot,
+    showAllDestFolders, setShowAllDestFolders, viewStyle, setViewStyle, panel, setPanel,
     planError,
     running,
     showingActivity,
@@ -499,3 +556,5 @@ export function useIngest({
     openPrimaryAndStartCulling,
   };
 }
+
+export type IngestModel = ReturnType<typeof useIngest>;

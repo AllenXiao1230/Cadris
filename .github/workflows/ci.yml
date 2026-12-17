@@ -180,20 +180,25 @@ jobs:
         with:
           path: ~/Library/Caches/ms-playwright
           key: playwright-webkit-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
-      - name: Verify Retina loupe pixels in WebKit
+      - name: Verify Retina loupe pixels and card backup in WebKit
         if: matrix.os == 'macos-latest'
         env:
           CADRIS_WEBKIT: '1'
         run: |
           pnpm exec playwright install webkit
-          pnpm exec playwright test --grep 'Retina loupe|fits a full-size|fits tall|pans a zoomed photo' --workers=1
-      - name: Build Tauri binary (macOS, non-release)
+          pnpm exec playwright test --grep 'Retina loupe|fits a full-size|fits tall|pans a zoomed photo|filters and links a card selection' --workers=1
+      - name: Build Tauri app and ad-hoc test DMG (macOS, non-release)
         if: matrix.os == 'macos-latest' && needs.detect.outputs.should_release != 'true'
         shell: bash
         run: |
           set -euo pipefail
           export APPLE_SIGNING_IDENTITY="-"
-          pnpm tauri build --target ${{ matrix.target }} --no-bundle
+          if [[ "${{ github.event_name }}" == "push" ]]; then
+            pnpm tauri build --target ${{ matrix.target }} --bundles dmg,app
+            bash scripts/verify-macos-bundle.sh "src-tauri/target/${{ matrix.target }}/release/bundle"
+          else
+            pnpm tauri build --target ${{ matrix.target }} --no-bundle
+          fi
       - name: Build Tauri release bundles (macOS)
         if: matrix.os == 'macos-latest' && needs.detect.outputs.should_release == 'true'
         shell: bash

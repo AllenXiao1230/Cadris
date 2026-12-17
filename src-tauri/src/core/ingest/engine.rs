@@ -35,6 +35,8 @@ pub struct CompletedJobRecord {
     pub verify_mode: IngestVerifyMode,
     pub copied_records: Vec<IngestCopiedRecord>,
     pub source_paths: HashMap<String, (String, PathBuf, bool)>,
+    #[serde(default)]
+    pub unselected_by_source: HashMap<String, usize>,
     pub final_max_seq: u32,
     #[serde(skip)]
     proofs: Vec<(PathBuf, String)>,
@@ -766,6 +768,7 @@ fn finish_job(job: &mut CompletedJobRecord, auto_eject: bool, cancel: &AtomicBoo
     let result = &mut job.result;
     result.cancelled |= cancel.load(Ordering::Relaxed);
     result.safe_to_eject_sources.clear();
+    result.partial_verified_sources.clear();
     result.copied_files = job.copied_records.len();
     let failed: std::collections::HashSet<_> = result
         .failed_entries
@@ -806,6 +809,12 @@ fn finish_job(job: &mut CompletedJobRecord, auto_eject: bool, cancel: &AtomicBoo
                     result.warnings.push(e);
                     continue;
                 }
+                if let Some(&n) = job.unselected_by_source.get(&card.source_id) {
+                    result
+                        .partial_verified_sources
+                        .insert(card.source_id.clone(), n);
+                    continue;
+                }
                 result.safe_to_eject_sources.push(card.source_id.clone());
                 if auto_eject && card.source_id.starts_with("vol:") {
                     match eject_volume(&path.to_string_lossy()) {
@@ -820,6 +829,9 @@ fn finish_job(job: &mut CompletedJobRecord, auto_eject: bool, cancel: &AtomicBoo
     job.result.log_file_path = save_job_log_json(&root, job);
     if job.result.log_file_path.is_none() {
         job.result.warnings.push("無法保存批次紀錄".into());
+    }
+    if job.result.cancelled || !job.result.warnings.is_empty() {
+        job.result.partial_verified_sources.clear();
     }
 }
 
@@ -1090,7 +1102,9 @@ pub fn execute_ingest_plan(
     );
 
     let mut completed = CompletedJobRecord {
+        unselected_by_source: plan.summary.unselected_by_source.clone(),
         result: IngestJobResult {
+            partial_verified_sources: HashMap::new(),
             job_id,
             primary_destination: plan.primary_root.to_string_lossy().into_owned(),
             secondary_destination: plan

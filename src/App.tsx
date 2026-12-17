@@ -2102,7 +2102,7 @@ export default function App() {
     settings,
     onCloseSettings: closeSettings,
     commandPaletteOpen,
-    modalOpen: aiBatchDialogOpen || copyPicksOpen || analyticsOpen || peopleDialogOpen || iptcDialogOpen || proofingPackOpen,
+    modalOpen: ingest.panel !== null || aiBatchDialogOpen || copyPicksOpen || analyticsOpen || peopleDialogOpen || iptcDialogOpen || proofingPackOpen,
     onToggleCommandPalette: () => setCommandPaletteOpen((openState) => !openState),
     onToggleFilmstrip: toggleFilmstrip,
     onToggleClipping: () => setShowClipping((on) => {
@@ -2424,43 +2424,7 @@ export default function App() {
         </Suspense>
       ) : workspace === "ingest" ? (
         <Suspense fallback={<div className="suspense-loading" role="status" aria-live="polite">正在載入記憶卡備份工作區…</div>}>
-          <IngestWorkspace
-            volumes={ingest.volumes}
-            loadingVolumes={ingest.loadingVolumes}
-            sources={ingest.sources}
-            selectedSourceIds={ingest.selectedSourceIds}
-            cameraOffsets={ingest.cameraOffsets}
-            config={ingest.config}
-            presets={ingest.presets}
-            scanningSources={ingest.scanningSources}
-            scanResult={ingest.scanResult}
-            planning={ingest.planning}
-            planSummary={ingest.planSummary}
-            planError={ingest.planError}
-            running={ingest.running}
-            showingActivity={ingest.showingActivity}
-            setViewMode={ingest.setViewMode}
-            progress={ingest.progress}
-            lastResult={ingest.lastResult}
-            ejectedIds={ingest.ejectedIds}
-            onRefreshVolumes={() => void ingest.refreshVolumes()}
-            onToggleSource={ingest.toggleSourceSelection}
-            onAddManualFolder={() => void ingest.addManualFolderSource()}
-            onRemoveManualSource={ingest.removeManualSource}
-            onSetSourceOffset={ingest.setSourceOffset}
-            onSetCameraOffset={ingest.setCameraOffset}
-            onCompareReferenceShots={ingest.compareReferenceShots}
-            onChangeConfig={ingest.setConfig}
-            onChooseDestination={(role) => void ingest.chooseDestination(role)}
-            onSavePreset={ingest.saveCurrentAsPreset}
-            onApplyPreset={ingest.applyPreset}
-            onDeletePreset={ingest.deletePreset}
-            onStartIngest={() => void ingest.startIngest()}
-            onRetryFailed={() => void ingest.retryFailed()}
-            onCancelIngest={() => void ingest.cancelIngest()}
-            onEjectCard={(sid) => void ingest.ejectCard(sid)}
-            onExportReport={(fmt) => void ingest.exportReport(fmt)}
-            onOpenPrimaryLibrary={() => void ingest.openPrimaryAndStartCulling()}
+          <IngestWorkspace model={ingest}
             onSwitchToCull={() => switchWorkspace("cull")}
           />
         </Suspense>

@@ -1,3 +1,6 @@
+use super::types::{
+    IngestBrowseFile, IngestDateBucket, IngestDateFilter, IngestPlannedFolderSummary,
+};
 use crate::core::{
     ingest::{
         datetime::{format_subsec_token, parse_subsec_ms, CivilDateTime},
@@ -62,6 +65,7 @@ pub struct PlannedCopyItem {
     pub size: u64,
     pub modified_at: u64,
     pub fingerprint: String,
+    pub conflict_renamed: bool,
     pub need_primary: bool,
     pub need_secondary: bool,
 }
@@ -412,6 +416,86 @@ fn finish_scan_file(
     }
 }
 
+fn pair_anchor<'a>(members: &mut [&'a IngestScanFile]) -> &'a IngestScanFile {
+    // Order members deterministically: RAW photo -> JPEG photo -> Video -> Sidecar.
+    members.sort_by_key(|f| match (f.media_kind, f.is_raw) {
+        (IngestMediaKind::Photo, true) => 0u8,
+        (IngestMediaKind::Photo, false) => 1,
+        (IngestMediaKind::Video, _) => 2,
+        (IngestMediaKind::Sidecar, _) => 3,
+    });
+
+    members
+        .iter()
+        .find(|f| f.captured_at.is_some())
+        .copied()
+        .unwrap_or(members[0])
+}
+
+fn capture_time(file: &IngestScanFile) -> (CivilDateTime, bool) {
+    if let Some(dt) = file.captured_at.as_deref().and_then(CivilDateTime::parse) {
+        return (dt, false);
+    }
+    let timestamp = file.modified_at as i64;
+    let local = chrono::DateTime::from_timestamp(timestamp, 0)
+        .map(|dt| {
+            dt.with_timezone(&chrono::Local)
+                .naive_local()
+                .and_utc()
+                .timestamp()
+        })
+        .unwrap_or(timestamp);
+    (CivilDateTime::from_epoch_seconds(local), true)
+}
+
+fn browse_files(
+    files: &[IngestScanFile],
+    sources: &[IngestSourceInput],
+) -> (Vec<IngestBrowseFile>, Vec<IngestDateBucket>) {
+    let mut pairs: BTreeMap<&str, Vec<&IngestScanFile>> = BTreeMap::new();
+    for f in files {
+        pairs.entry(&f.pair_key).or_default().push(f);
+    }
+    let mut entries = Vec::with_capacity(files.len());
+    let mut buckets = BTreeMap::new();
+    for mut group in pairs.into_values() {
+        let anchor = pair_anchor(&mut group);
+        let (dt, _) = capture_time(anchor);
+        let offset = sources
+            .iter()
+            .find(|s| s.id == anchor.source_id)
+            .map_or(0, |s| s.offset_seconds);
+        let date = dt.add_seconds(offset).format_display()[..10].to_string();
+        let bucket = buckets
+            .entry(date.clone())
+            .or_insert_with(|| IngestDateBucket {
+                date: date.clone(),
+                file_count: 0,
+                total_bytes: 0,
+            });
+        for f in group {
+            bucket.file_count += 1;
+            bucket.total_bytes += f.size;
+            entries.push(IngestBrowseFile {
+                source_id: f.source_id.clone(),
+                relative_path: f.relative_path.clone(),
+                file_name: f.file_name.clone(),
+                extension: f.extension.clone(),
+                media_kind: f.media_kind,
+                is_raw: f.is_raw,
+                size: f.size,
+                modified_at: f.modified_at,
+                captured_date: date.clone(),
+                captured_display: dt.format_display(),
+                camera_key: anchor.camera_key.clone(),
+                pair_key: f.pair_key.clone(),
+                health_warning: f.health_warning.clone(),
+            });
+        }
+    }
+    (entries, buckets.into_values().rev().collect())
+}
+
 pub fn scan_sources(
     scan_id: String,
     sources: &[IngestSourceInput],
@@ -525,12 +609,15 @@ pub fn scan_sources(
     let total_files = all_files.len();
     let total_bytes: u64 = all_files.iter().map(|f| f.size).sum();
 
+    let (files, available_dates) = browse_files(&all_files, sources);
     let cached = CachedScan {
         scan_id: scan_id.clone(),
         files: all_files,
         source_meta,
     };
     let result = IngestScanResult {
+        files,
+        available_dates,
         scan_id,
         sources: source_summaries,
         cameras,
@@ -787,6 +874,7 @@ fn check_destination_space(
             let src_canon = fs::canonicalize(src).unwrap_or_else(|_| src.clone());
             if dest_canon == src_canon
                 || dest_canon.starts_with(&src_canon)
+                || (dest_path.exists() && src_canon.starts_with(&dest_canon))
                 || dest_path.starts_with(src)
             {
                 return IngestDestinationSpace {
@@ -795,7 +883,7 @@ fn check_destination_space(
                     required_bytes,
                     available_bytes: None,
                     sufficient: false,
-                    error: Some("目的地不能位於來源記憶卡或來源資料夾之內".into()),
+                    error: Some("目的地與來源記憶卡或資料夾不能互相包含".into()),
                 };
             }
         }
@@ -954,22 +1042,26 @@ pub fn build_ingest_plan(
         missing_exif: bool,
     }
 
+    let selected_date = match &request.date_filter {
+        Some(IngestDateFilter::SpecificDate { date }) => {
+            let valid = CivilDateTime::parse(&format!("{date} 00:00:00"))
+                .is_some_and(|dt| dt.format_display().get(..10) == Some(date.as_str()));
+            if !valid {
+                return Err("請選擇有效的備份日期".into());
+            }
+            Some(date.as_str())
+        }
+        _ => None,
+    };
+    let excluded: HashSet<_> = request.excluded_keys.iter().map(String::as_str).collect();
+    let (mut excluded_date_count, mut excluded_manual_count) = (0, 0);
+    let mut remaining = HashMap::new();
+    for file in &scan.files {
+        *remaining.entry(file.source_id.clone()).or_insert(0usize) += 1;
+    }
     let mut groups: Vec<GroupInfo<'_>> = Vec::with_capacity(groups_map.len());
     for (pair_key, mut members) in groups_map {
-        // Order members deterministically: RAW photo -> JPEG photo -> Video -> Sidecar.
-        members.sort_by_key(|f| match (f.media_kind, f.is_raw) {
-            (IngestMediaKind::Photo, true) => 0u8,
-            (IngestMediaKind::Photo, false) => 1,
-            (IngestMediaKind::Video, _) => 2,
-            (IngestMediaKind::Sidecar, _) => 3,
-        });
-
-        let primary_member = members
-            .iter()
-            .find(|f| f.captured_at.is_some())
-            .copied()
-            .unwrap_or(members[0]);
-
+        let primary_member = pair_anchor(&mut members);
         let has_raw = members.iter().any(|f| f.is_raw);
         let source_id = primary_member.source_id.clone();
         let source_label = source_labels
@@ -985,18 +1077,23 @@ pub fn build_ingest_plan(
         let card_offset = source_offsets.get(source_id.as_str()).copied().unwrap_or(0);
         let effective_offset = camera_offset.unwrap_or(card_offset);
 
-        let (base_dt, missing_exif) = match primary_member
-            .captured_at
-            .as_deref()
-            .and_then(CivilDateTime::parse)
-        {
-            Some(dt) => (dt, false),
-            None => (
-                CivilDateTime::from_epoch_seconds(primary_member.modified_at as i64),
-                true,
-            ),
-        };
+        let (base_dt, missing_exif) = capture_time(primary_member);
         let adjusted_dt = base_dt.add_seconds(effective_offset);
+        if selected_date.is_some_and(|date| !adjusted_dt.format_display().starts_with(date)) {
+            excluded_date_count += members.len();
+            continue;
+        }
+        if !excluded.is_empty()
+            && members
+                .iter()
+                .any(|f| excluded.contains(format!("{}::{}", source_id, f.relative_path).as_str()))
+        {
+            excluded_manual_count += members.len();
+            continue;
+        }
+        if let Some(n) = remaining.get_mut(&source_id) {
+            *n -= members.len();
+        }
         let subsec_ms = parse_subsec_ms(primary_member.subsec.as_deref());
         let adjusted_epoch_ms = adjusted_dt.to_epoch_seconds() * 1000 + i64::from(subsec_ms);
         let subsec_str = format_subsec_token(primary_member.subsec.as_deref());
@@ -1285,6 +1382,7 @@ pub fn build_ingest_plan(
                     size: mp.file.size,
                     modified_at: mp.file.modified_at,
                     fingerprint: mp.file.fingerprint.clone(),
+                    conflict_renamed,
                     need_primary: mp.need_primary,
                     need_secondary: mp.need_secondary,
                 });
@@ -1334,12 +1432,40 @@ pub fn build_ingest_plan(
         ));
     }
 
-    let total_considered = eligible.len();
+    remaining.retain(|_, n| *n > 0);
+    let total_considered = eligible.len() - excluded_date_count - excluded_manual_count;
+    let mut folders = BTreeMap::new();
+    for item in &planned_items {
+        let dir = item.target_relative.rsplit_once('/').map_or("", |(d, _)| d);
+        for (role, needed) in [
+            ("primary", item.need_primary),
+            ("secondary", item.need_secondary),
+        ] {
+            if !needed {
+                continue;
+            }
+            let summary =
+                folders
+                    .entry((role, dir))
+                    .or_insert_with(|| IngestPlannedFolderSummary {
+                        role: role.into(),
+                        relative_dir: dir.into(),
+                        file_count: 0,
+                        total_bytes: 0,
+                    });
+            summary.file_count += 1;
+            summary.total_bytes += item.size;
+        }
+    }
     let to_copy_count = planned_items.len();
     let to_copy_bytes: u64 = planned_items.iter().map(|i| i.size).sum();
     let preview_truncated = total_considered > PREVIEW_LIMIT;
 
     let summary = IngestPlanSummary {
+        excluded_date_count,
+        excluded_manual_count,
+        planned_folders: folders.into_values().collect(),
+        unselected_by_source: remaining,
         plan_id: plan_id.clone(),
         total_considered,
         to_copy_count,
@@ -1450,5 +1576,26 @@ fn build_member_target_relative(
         file_name
     } else {
         format!("{}/{}", folder_segments.join("/"), file_name)
+    }
+}
+
+impl BuiltIngestPlan {
+    pub fn files_in(&self, role: &str, dir: &str) -> Vec<super::types::IngestPlannedFile> {
+        self.items
+            .iter()
+            .filter(|i| match role {
+                "primary" => i.need_primary,
+                "secondary" => i.need_secondary,
+                _ => false,
+            })
+            .filter(|i| i.target_relative.rsplit_once('/').map_or("", |(d, _)| d) == dir)
+            .map(|i| super::types::IngestPlannedFile {
+                source_id: i.source_id.clone(),
+                source_relative: i.source_relative.clone(),
+                target_relative: i.target_relative.clone(),
+                size: i.size,
+                conflict_renamed: i.conflict_renamed,
+            })
+            .collect()
     }
 }

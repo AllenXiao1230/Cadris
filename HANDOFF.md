@@ -1,18 +1,16 @@
-2026-12-17 11:50 UTC+8 - Cadris v1.3.4 released & Dual-Pane Finder Backup Redesign Plan committed
+2026-12-17 13:29:02 +08:00
 
-This snapshot reflects the state at preparation time. Branches, PRs, issues, release assets and CI may have changed. Recheck them before acting.
+This snapshot reflects the state at the time above. Branches, workflow runs, tags, releases and issues may have changed. Check live state before acting.
 
-## Current State
+## Cadris v1.4.0
 
-- **`v1.3.4`** (`efd804e`) is tagged and published on `origin/master`.
-- Completed `/grill-me` design alignment for redesigning the Backup workspace into a **Dual-Pane Finder layout with date filtering** and saved the full engineering specification to `docs/ingest-dual-pane-plan.md`:
-  - **Left Pane (Source)** + **Right Pane (Destination: lazy single-level disk listing merged with virtual planned files)**; collapsible right-side rules drawer (collapsed by default).
-  - **WYSIWYG Date Filter (`全部 / 今日 / 指定日期` + detected-date chips)** that controls both visibility (auto-hiding empty folders on both panes) and actual backup scope, plus granular left-pane folder/file selection with RAW+JPG `pairKey`-linked toggling.
-  - **Partial-backup safe-eject guardrails**: disables `autoEject` and shows explicit remaining-files warning whenever date filtering or manual exclusions leave unselected files on a card.
-  - Planned implementation phases (Phase 1 Rust contracts/tests → Phase 2 `ingestTree.ts` → Phase 3 dual-pane UI/a11y → Phase 4 E2E & `v1.4.0` `MINOR` release).
-- Committed `docs/ingest-dual-pane-plan.md` and `HANDOFF.md` as a pure docs planning commit (covered by `.github/workflows/ci.yml` `paths-ignore`; app version remains `1.3.4` until implementation begins).
+- Implementation and automated checks for the dual-pane backup workspace are documented in docs/ingest-dual-pane-plan.md, docs/architecture.md and task 47 in docs/task-log.md. Release notes are in docs/release-notes/v1.4.0.md. All four local versions agree.
+- The macOS non-release push now builds and verifies the ad-hoc DMG expected by artifact upload. Local event simulation covered push, PR and manual build conditions. A release run exercises the separate release path.
+- At handoff the release commit is being prepared for master. Check CI & Release for the pushed SHA, the generated v1.4.0 tag, all three builds and the published assets. Use the release checker with --published after publication.
+- Windows local tests used temporary files and simulated cards. Physical media, device ejection and native installation on each OS still need the checks in docs/release-smoke-test.md.
 
 ## Suggested Skills
 
-- `cadris-backup-integrity`, `cadris-tauri-contracts`, `cadris-native-platform`, `impeccable`, `vercel-react-best-practices`: Read before starting Phase 1–4 implementation of `docs/ingest-dual-pane-plan.md`.
-- `cadris-release-check`: Verify published `v1.3.4` assets or pre-push checks when `v1.4.0` is ready.
+- cadris-release-check and cadris-native-platform for CI and artifact verification.
+- cadris-backup-integrity, cadris-tauri-contracts and playwright-interactive for backup regression checks.
+- handoff before the next commit.

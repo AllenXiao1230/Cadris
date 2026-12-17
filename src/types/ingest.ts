@@ -61,7 +61,54 @@ export type IngestSourceSummary = {
   cameras: string[];
 };
 
+export type IngestDateFilter = { mode: "all" } | { mode: "specificDate"; date: string };
+export type IngestDateBucket = { date: string; fileCount: number; totalBytes: number };
+export type IngestBrowseFile = {
+  sourceId: string;
+  relativePath: string;
+  fileName: string;
+  extension: string;
+  mediaKind: IngestMediaKind;
+  isRaw: boolean;
+  size: number;
+  modifiedAt: number;
+  capturedDate: string;
+  capturedDisplay: string;
+  cameraKey: string;
+  pairKey: string;
+  healthWarning?: string;
+};
+export type DestinationRole = "primary" | "secondary";
+export type IngestPlannedFolderSummary = {
+  role: DestinationRole;
+  relativeDir: string;
+  fileCount: number;
+  totalBytes: number;
+};
+export type IngestPlannedFile = {
+  sourceId: string;
+  sourceRelative: string;
+  targetRelative: string;
+  conflictRenamed: boolean;
+  size: number;
+};
+export type IngestDirEntry = {
+  name: string;
+  isDir: boolean;
+  size: number;
+  modifiedAt: number;
+  isPhoto: boolean;
+};
+export type IngestDirectoryListing = {
+  currentRelative: string;
+  exists: boolean;
+  entries: IngestDirEntry[];
+  availableBytes: number | null;
+};
+
 export type IngestScanResult = {
+  files: IngestBrowseFile[];
+  availableDates: IngestDateBucket[];
   scanId: string;
   sources: IngestSourceSummary[];
   cameras: IngestCameraSummary[];
@@ -71,6 +118,8 @@ export type IngestScanResult = {
 };
 
 export type IngestPlanRequest = {
+  dateFilter?: IngestDateFilter;
+  excludedKeys?: string[];
   scanId: string;
   sources: IngestSourceInput[];
   cameraOffsets: Record<string, number>;
@@ -118,6 +167,10 @@ export type IngestDestinationSpace = {
 };
 
 export type IngestPlanSummary = {
+  excludedDateCount: number;
+  excludedManualCount: number;
+  plannedFolders: IngestPlannedFolderSummary[];
+  unselectedBySource: Record<string, number>;
   planId: string;
   totalConsidered: number;
   toCopyCount: number;
@@ -183,6 +236,7 @@ export type IngestFailedEntry = {
 };
 
 export type IngestJobResult = {
+  partialVerifiedSources: Record<string, number>;
   jobId: string;
   primaryDestination: string;
   secondaryDestination: string | null;

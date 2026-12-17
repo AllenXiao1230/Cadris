@@ -187,6 +187,8 @@ fn multi_card_pair_protection_prefix_seq_dedup_and_dual_write() {
 
     // Test PrefixSeq mode ("Wedding_0010", "Wedding_0011", ...) + MediaTypeSplit + Dual destinations + ReadBack
     let req = IngestPlanRequest {
+        date_filter: None,
+        excluded_keys: vec![],
         scan_id: "scan-1".into(),
         sources: sources.clone(),
         camera_offsets: HashMap::new(),
@@ -331,6 +333,8 @@ fn secondary_failure_is_isolated_and_retryable() {
     }];
     let (cached_scan, _) = scan_sources("scan-retry".into(), &sources).expect("scan");
     let req = IngestPlanRequest {
+        date_filter: None,
+        excluded_keys: vec![],
         scan_id: "scan-retry".into(),
         sources,
         camera_offsets: HashMap::new(),
@@ -437,6 +441,8 @@ fn sampled_matches_are_not_proof_and_late_targets_are_preserved() {
     }
     let (scan, _) = scan_sources("scan-1".into(), &sources).unwrap();
     let req = IngestPlanRequest {
+        date_filter: None,
+        excluded_keys: vec![],
         scan_id: "scan-1".into(),
         sources: sources.clone(),
         camera_offsets: HashMap::new(),
@@ -511,6 +517,8 @@ fn retry_clears_stale_warnings_and_cancel_during_retry_preserves_retryability() 
     }];
     let (cached_scan, _) = scan_sources("scan-rcw".into(), &sources).unwrap();
     let req = IngestPlanRequest {
+        date_filter: None,
+        excluded_keys: vec![],
         scan_id: "scan-rcw".into(),
         sources,
         camera_offsets: HashMap::new(),
@@ -577,4 +585,186 @@ fn retry_clears_stale_warnings_and_cancel_during_retry_preserves_retryability() 
     );
 
     let _ = fs::remove_dir_all(&base);
+}
+
+fn browse_fixture(root: &Path) -> (super::planner::CachedScan, IngestPlanRequest) {
+    let card = root.join("source");
+    for (name, time) in [
+        ("DCIM/1.JPG", "2026:12:16 23:59:59"),
+        ("DCIM/2.JPG", "2026:12:15 16:00:00"),
+    ] {
+        write_test_file(
+            &card.join(name),
+            &minimal_jpeg_with_exif(time, "01"),
+            1_797_429_600,
+        );
+    }
+    write_test_file(&card.join("DCIM/1.ARW"), b"raw", 1_797_429_600);
+    write_test_file(&card.join("DCIM/1.XMP"), b"sidecar", 1_797_429_600);
+    let sources = vec![IngestSourceInput {
+        id: "a".into(),
+        label: "card".into(),
+        path: card.to_string_lossy().into(),
+        removable: true,
+        offset_seconds: 0,
+    }];
+    let (scan, summary) = scan_sources("scan".into(), &sources).unwrap();
+    assert_eq!(summary.available_dates[0].file_count, 3);
+    assert_eq!(summary.files.len(), 4);
+    assert!(!serde_json::to_string(&summary.files)
+        .unwrap()
+        .contains("absolutePath"));
+    let req=serde_json::from_value(serde_json::json!({
+        "scanId":"scan","sources":sources,"primaryDestination":root.join("dest"),
+        "renameMode":"original","folderMode":"date","extCase":"keep","verifyMode":"readBack","autoEject":true
+    })).unwrap();
+    (scan, req)
+}
+
+#[test]
+fn date_filter_restricts_plan_and_locks_auto_eject_as_partial_backup() {
+    let base = tempfile::tempdir().unwrap();
+    let (scan, mut req) = browse_fixture(base.path());
+    req.sources[0].offset_seconds = 2;
+    req.date_filter = Some(super::types::IngestDateFilter::SpecificDate {
+        date: "2026-12-17".into(),
+    });
+    let plan = build_ingest_plan("p".into(), &scan, req).unwrap();
+    assert_eq!(plan.summary.excluded_date_count, 1);
+    assert_eq!(plan.summary.to_copy_count, 3);
+    assert_eq!(plan.files_in("primary", "2026-12-17").len(), 3);
+    let job =
+        execute_ingest_plan("test".into(), &plan, Arc::new(AtomicBool::new(false)), None).unwrap();
+    assert_eq!(job.result.partial_verified_sources["a"], 1);
+    assert!(job.result.safe_to_eject_sources.is_empty());
+    assert!(job.result.auto_ejected_sources.is_empty());
+    assert!(!base.path().join("dest/2026-12-15").exists());
+}
+
+#[test]
+fn manual_exclusion_respects_selected_subset_and_reports_remaining_count() {
+    let base = tempfile::tempdir().unwrap();
+    let (scan, mut req) = browse_fixture(base.path());
+    req.excluded_keys = vec!["a::DCIM/1.ARW".into()];
+    let plan = build_ingest_plan("p".into(), &scan, req).unwrap();
+    assert_eq!(plan.summary.excluded_manual_count, 3);
+    assert_eq!(plan.items.len(), 1);
+    let job =
+        execute_ingest_plan("job".into(), &plan, Arc::new(AtomicBool::new(false)), None).unwrap();
+    assert_eq!(job.result.partial_verified_sources["a"], 3);
+    assert!(job.result.safe_to_eject_sources.is_empty());
+    let mut quick = plan.clone();
+    quick.request.verify_mode = IngestVerifyMode::SizeOnly;
+    quick.primary_root = base.path().join("quick");
+    let result = execute_ingest_plan(
+        "quick".into(),
+        &quick,
+        Arc::new(AtomicBool::new(false)),
+        None,
+    )
+    .unwrap();
+    assert!(result.result.partial_verified_sources.is_empty());
+}
+
+#[test]
+fn planned_folders_include_files_beyond_the_preview_limit() {
+    let base = tempfile::tempdir().unwrap();
+    let (mut scan, req) = browse_fixture(base.path());
+    let original = scan.files[0].clone();
+    scan.files = (0..305)
+        .map(|i| {
+            let mut f = original.clone();
+            f.relative_path = format!("{i}.JPG");
+            f.stem = i.to_string();
+            f.pair_key = i.to_string();
+            f
+        })
+        .collect();
+    let plan = build_ingest_plan("p".into(), &scan, req).unwrap();
+    assert_eq!(plan.summary.preview_items.len(), 300);
+    let folder = &plan.summary.planned_folders[0];
+    assert_eq!(folder.file_count, 305);
+    assert_eq!(plan.files_in("primary", &folder.relative_dir).len(), 305);
+    assert!(plan.files_in("secondary", &folder.relative_dir).is_empty());
+}
+
+#[test]
+fn list_ingest_directory_entries_blocks_traversal_and_symlinks() {
+    use super::browse::list_ingest_directory_entries as list;
+    let base = tempfile::tempdir().unwrap();
+    let root = base.path().join("dest");
+    fs::create_dir_all(root.join("z/sub")).unwrap();
+    for name in ["a.jpg", "Thumbs.db", ".DS_Store", ".cadris-part-1"] {
+        fs::write(root.join(name), b"test").unwrap();
+    }
+    for invalid in ["..", "z/../sub", "/etc", "a\\b", "bad\nname", "C:/temp"] {
+        assert!(list(&root, invalid).is_err());
+    }
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(base.path(), root.join("link")).unwrap();
+    #[cfg(windows)]
+    let _ = std::os::windows::fs::symlink_dir(base.path(), root.join("link"));
+    if root.join("link").exists() {
+        assert!(list(&root, "link").is_err());
+    }
+    let entries = list(&root, "").unwrap().entries;
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0].name, "z");
+    assert!(entries[1].is_photo);
+    assert!(!list(&root, "planned").unwrap().exists);
+}
+
+#[test]
+fn create_ingest_subfolder_sanitizes_and_rejects_existing_targets() {
+    use super::browse::create_ingest_subfolder as create;
+    let base = tempfile::tempdir().unwrap();
+    let root = base.path();
+    for bad in [
+        "",
+        " ",
+        "CON",
+        "NUL.txt",
+        "../outside",
+        "a/b",
+        "a\\b",
+        ".cadris",
+    ] {
+        assert!(create(root, "", bad).is_err());
+    }
+    assert_eq!(create(root, "", "相片 1").unwrap(), "相片 1");
+    assert!(create(root, "", "相片 1").is_err());
+    assert_eq!(create(root, "相片 1", "精選").unwrap(), "相片 1/精選");
+    assert!(create(root, "../", "unsafe").is_err());
+}
+
+#[test]
+fn browse_permissions_follow_scan_and_current_listing() {
+    use super::browse::ListingAccess;
+    let base = tempfile::tempdir().unwrap();
+    let (scan, _) = browse_fixture(base.path());
+    let state = super::IngestState::default();
+    let root = base.path();
+    let file = root.join("source/DCIM/1.JPG");
+    assert!(state.preview_path(&file).is_err());
+    let mut scan = scan;
+    scan.scan_id = state.reserve_scan();
+    state.store_scan(scan);
+    assert_eq!(
+        state.preview_path(&file).unwrap(),
+        file.canonicalize().unwrap()
+    );
+    assert!(state.preview_path(&root.join("source/DCIM/1.XMP")).is_err());
+    assert!(state.check_destination(root, "").is_err());
+    for dir in ["source/DCIM", ""] {
+        *state.listing.lock().unwrap() = Some(ListingAccess {
+            token: "test".into(),
+            root: root.into(),
+            relative_dir: dir.into(),
+            files: Default::default(),
+        });
+        assert_eq!(state.check_destination(root, dir).is_ok(), dir.is_empty());
+    }
+    state.reserve_scan();
+    assert!(state.preview_path(&file).is_err());
+    assert!(state.check_destination(root, "").is_err());
 }

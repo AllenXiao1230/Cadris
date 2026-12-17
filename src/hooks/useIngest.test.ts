@@ -18,7 +18,7 @@ it("rejects stale previews, pauses scans on results and prevents ejection after 
   const card = { id: "a", path: "/a", name: "a", removable: true, hasDcim: true, totalBytes: 10, freeBytes: 0 };
   vi.spyOn(tauriApi, "listIngestVolumes").mockResolvedValue([card]);
   const scan = vi.spyOn(tauriApi, "scanIngestSources").mockResolvedValue({
-    scanId: "scan", sources: [], cameras: [], totalFiles: 1, totalBytes: 10, warnings: [],
+    scanId: "scan", files: [], availableDates: [], sources: [], cameras: [], totalFiles: 1, totalBytes: 10, warnings: [],
   });
   type Summary = Awaited<ReturnType<typeof tauriApi.previewIngestPlan>>;
   const summary = (planId: string) => ({ planId, spaces: [], toCopyCount: 1 } as Summary);
@@ -51,7 +51,7 @@ it("rejects stale previews, pauses scans on results and prevents ejection after 
     jobId: "job", primaryDestination: "/latest", secondaryDestination: null,
     totalFiles: 1, copiedFiles: 1, verifiedFiles: 1, skippedLedger: 0, skippedDualSlot: 0,
     failedEntries: [], warnings: [], verifyMode: "readBack", elapsedMs: 500, averageSpeedBps: 20,
-    cancelled: false, safeToEjectSources: ["a"], autoEjectedSources: [], logFilePath: null,
+    cancelled: false, partialVerifiedSources: {}, safeToEjectSources: ["a"], autoEjectedSources: [], logFilePath: null,
     cards: [], destinations: [],
   });
   await act(() => result.current.startIngest());

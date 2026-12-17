@@ -200,6 +200,10 @@ Cadris 採「前端管理檢視與互動狀態、Rust 負責檔案系統與持�
 | `commands::library` | `compute_raw_histogram` | 計算 RAW 感測器資料直方圖 |
 | `commands::tools` | `export_proofing_pack` | 產生單檔或資料夾形式的離線客戶挑片包 |
 | `commands::tools` | `install_app_update` | 透過已設定的簽署更新來源安裝更新 |
+| `commands::ingest` | `list_ingest_directory_entries` | 只讀 rootPath 內 relativeDir 這一層，略過隱藏檔與連結，未建立的虛擬目錄回傳 exists=false |
+| `commands::ingest` | `create_ingest_subfolder` | 在既有目的地建立單一子目錄，拒絕越界、連結、保留名及同名項目 |
+| `commands::ingest` | `ingest_preview_url` | 只為已掃描或目前列出的圖片產生暫存 Grid 縮圖與唯讀 token，備份時暫停 |
+| `commands::ingest` | `list_ingest_planned_files` | 依 planId、role 及 relativeDir 按需取得當層完整待寫清單，不受 300 筆預覽上限影響 |
 | `commands::ingest` | `list_ingest_volumes` | 列出來源裝置與識別值 |
 | `commands::ingest` | `scan_ingest_sources` | 掃描檔案並計算完整 BLAKE3 |
 | `commands::ingest` | `preview_ingest_plan` | 依 scanId、偏移及目的地建立預覽與 planId |
@@ -211,6 +215,14 @@ Cadris 採「前端管理檢視與互動狀態、Rust 負責檔案系統與持�
 | `commands::ingest` | `export_ingest_report` | 建立新 .mhl 或 .md 報表，拒絕覆寫 |
 
 副螢幕透過獨立 capability 訂閱和解除事件，自訂命令只允許 `secondary_display_state` 與 `thumbnail_for`。主視窗負責對話框與更新。資料庫升級以交易更新結構與 user_version，較新版本的圖庫會被拒絕開啟。
+
+### 雙欄備份範圍
+
+雙欄共用 useIngest 的來源、日期與規劃狀態。目的地只讀取當前目錄，建立子資料夾前會核對最近瀏覽範圍與來源邊界。縮圖經過預覽授權檢查，最多保留 512 張 Grid 暫存影像，重新掃描時釋放。主副目的地各自依 plannedFolders 和當層明細與磁碟內容合併。
+
+掃描回傳 files 與 availableDates。相同來源的配對共用代表照片的 capturedDisplay，優先使用拍攝時間，缺失時使用本機修改時間。介面與規劃器均以機身校正優先於來源卡校正，依校正後的日期套用 dateFilter（all 或 specificDate）。excludedKeys 使用來源 ID、雙冒號和相對路徑，排除任一檔即排除整組。缺省代表全部納入。規劃回傳 excludedDateCount、excludedManualCount、unselectedBySource 與依目的地區分的 plannedFolders。
+
+未選項包含媒體開關略過的檔案。部分卡不允許自動退卡或列入 safeToEjectSources。回讀驗證完整且無中斷、失敗與警告時，partialVerifiedSources 才提供該卡剩餘檔數。部分退卡需明確傳入 confirmPartial 並重新核對裝置。
 
 ### 後端事件
 

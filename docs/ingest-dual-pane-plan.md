@@ -1,7 +1,7 @@
 # Cadris 備份工作區雙欄 Finder 改版規劃書
 
-> **狀態**：設計定案（待實作）  
-> **預計發布版本**：`v1.4.0`（依 `docs/versioning.md`，屬向下相容之顯著工作流與介面升級，判定為 `MINOR`）  
+> **狀態**：Phase 1–4 已實作並加入自動化驗收。實體卡與各平台安裝測試見 [實機清單](release-smoke-test.md)。
+> **目標版本**：`v1.4.0`（依 `docs/versioning.md`，屬向下相容之顯著工作流與介面升級，判定為 `MINOR`）
 > **建立日期**：2026-12-17  
 > **相關模組**：`src/components/ingest/`、`src/hooks/useIngest.ts`、`src-tauri/src/core/ingest/`、`src-tauri/src/commands/ingest.rs`
 
