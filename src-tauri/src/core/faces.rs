@@ -59,6 +59,7 @@ pub struct FaceIdState {
     models_dir: PathBuf,
     session: Arc<Mutex<Option<Arc<Mutex<Session>>>>>,
     load_lock: Arc<Mutex<()>>,
+    download_lock: Arc<Mutex<()>>,
 }
 
 impl FaceIdState {
@@ -67,6 +68,7 @@ impl FaceIdState {
             models_dir,
             session: Arc::new(Mutex::new(None)),
             load_lock: Arc::new(Mutex::new(())),
+            download_lock: Arc::new(Mutex::new(())),
         }
     }
 
@@ -76,8 +78,12 @@ impl FaceIdState {
 
     pub fn is_installed(&self) -> bool {
         let path = self.model_path();
-        fs::metadata(&path)
-            .map(|meta| meta.len() >= 1024 * 1024)
+        fs::symlink_metadata(&path)
+            .map(|meta| {
+                !meta.file_type().is_symlink()
+                    && meta.file_type().is_file()
+                    && meta.len() == FACE_ID_MODEL_SPEC.size_bytes
+            })
             .unwrap_or(false)
     }
 
@@ -98,6 +104,10 @@ impl FaceIdState {
     }
 
     pub fn download_model(&self, app: &tauri::AppHandle) -> Result<FaceIdModelStatus, String> {
+        let _download_guard = self
+            .download_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         fs::create_dir_all(&self.models_dir)
             .map_err(|error| format!("無法建立人物辨識模型目錄：{error}"))?;
         let target = self.model_path();
@@ -113,6 +123,12 @@ impl FaceIdState {
                 .header("User-Agent", concat!("Cadris/", env!("CARGO_PKG_VERSION")))
                 .call()
                 .map_err(|error| format!("下載人物辨識模型失敗：{error}"))?;
+            if !response.status().is_success() {
+                return Err(format!(
+                    "下載人物辨識模型失敗（HTTP {}）",
+                    response.status().as_u16()
+                ));
+            }
 
             let total_bytes = response
                 .headers()
@@ -196,9 +212,11 @@ impl FaceIdState {
             drop(file);
 
             let digest = hasher.finalize().to_hex().to_string();
-            if !digest.eq_ignore_ascii_case(FACE_ID_MODEL_SPEC.blake3_hex) {
+            if downloaded != FACE_ID_MODEL_SPEC.size_bytes
+                || !digest.eq_ignore_ascii_case(FACE_ID_MODEL_SPEC.blake3_hex)
+            {
                 let _ = fs::remove_file(&temp_path);
-                return Err("人物辨識模型 BLAKE3 雜湊校驗失敗，已移除損毀檔案".into());
+                return Err("人物辨識模型完整性校驗失敗，已移除損毀檔案".into());
             }
 
             if target.exists() {
@@ -228,8 +246,12 @@ impl FaceIdState {
     }
 
     pub fn delete_model(&self) -> Result<FaceIdModelStatus, String> {
+        let _download_guard = self
+            .download_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let target = self.model_path();
-        if target.exists() {
+        if fs::symlink_metadata(&target).is_ok() {
             fs::remove_file(&target).map_err(|error| format!("無法刪除人物辨識模型：{error}"))?;
         }
         if let Ok(mut guard) = self.session.lock() {

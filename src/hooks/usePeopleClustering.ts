@@ -77,10 +77,12 @@ export function usePeopleClustering({
     listen<AiDownloadProgress>("cadris://face-id-download-progress", (event) => {
       if (!active) return;
       setFaceIdDownloadProgress(event.payload.done ? null : event.payload);
-    }).then((fn) => {
-      if (active) unlisten = fn;
-      else fn();
-    });
+    })
+      .then((fn) => {
+        if (active) unlisten = fn;
+        else fn();
+      })
+      .catch(() => undefined);
     return () => {
       active = false;
       unlisten?.();

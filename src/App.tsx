@@ -787,14 +787,10 @@ export default function App() {
         setView(data.length ? previousView : "grid");
       }
       setExternalChanges(0);
-      let watching = true;
-      try {
-        await tauriApi.watchLibrary(folder);
-      } catch {
-        watching = false;
-      }
-      if (!isCurrentScan()) return;
-      const tools = await refreshLibraryTools(folder, libGen);
+      const [watching, tools] = await Promise.all([
+        tauriApi.watchLibrary(folder).then(() => true).catch(() => false),
+        refreshLibraryTools(folder, libGen),
+      ]);
       if (!isCurrentScan()) return;
       if (changedLibrary && tools?.session?.activePath && data.length) {
         const savedEntry = availablePaths.get(tools.session.activePath);
@@ -1585,10 +1581,13 @@ export default function App() {
   useEffect(() => { setActive((index) => Math.max(0, Math.min(index, Math.max(libraryItems.length - 1, 0)))); }, [libraryItems.length]);
   useEffect(() => { resetLoupe(); setActiveFaceIndex(-1); }, [current?.relativePath, resetLoupe]);
   useEffect(() => {
-    if (workspace !== "cull" || settings || view !== "loupe" || analyticsOpen || aiBatchDialogOpen || commandPaletteOpen || copyPicksOpen) return;
+    if (
+      workspace !== "cull" || settings || view !== "loupe" || analyticsOpen || aiBatchDialogOpen
+      || commandPaletteOpen || copyPicksOpen || peopleDialogOpen || iptcDialogOpen || proofingPackOpen
+    ) return;
     const frame = window.requestAnimationFrame(() => loupeStageRef.current?.focus());
     return () => window.cancelAnimationFrame(frame);
-  }, [workspace, view, settings, current?.relativePath, loupeStageRef]);
+  }, [workspace, view, settings, current?.relativePath, loupeStageRef, analyticsOpen, aiBatchDialogOpen, commandPaletteOpen, copyPicksOpen, peopleDialogOpen, iptcDialogOpen, proofingPackOpen]);
   useEffect(() => {
     setComparison((items) => {
       const next = items.filter((relativePath) => photoIndex.has(relativePath));
@@ -1989,9 +1988,9 @@ export default function App() {
     async (suggestions: SemanticTagSuggestion[]) => {
       if (!root || suggestions.length === 0) return;
       try {
-        for (const entry of suggestions) {
-          await tauriApi.saveKeywordsBatch(root, [entry.relativePath], entry.tags, "add");
-        }
+        await Promise.all(
+          suggestions.map((entry) => tauriApi.saveKeywordsBatch(root, [entry.relativePath], entry.tags, "add")),
+        );
         const byPath = new Map(suggestions.map((s) => [s.relativePath, s.tags]));
         setLibrary((library) => ({
           ...library,

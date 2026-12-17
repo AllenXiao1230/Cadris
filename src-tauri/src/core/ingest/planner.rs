@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fs,
-    io::{BufReader, Cursor, Read, Seek, SeekFrom},
+    io::Read,
     path::{Path, PathBuf},
 };
 use walkdir::{DirEntry, WalkDir};
@@ -140,17 +140,7 @@ struct ExtractedExif {
 }
 
 fn read_file_exif(file: &mut fs::File, head: &[u8], file_size: u64) -> ExtractedExif {
-    let parsed = exif::Reader::new()
-        .read_from_container(&mut Cursor::new(head))
-        .ok()
-        .or_else(|| {
-            if file_size <= head.len() as u64 || file.seek(SeekFrom::Start(0)).is_err() {
-                return None;
-            }
-            exif::Reader::new()
-                .read_from_container(&mut BufReader::with_capacity(64 * 1024, file))
-                .ok()
-        });
+    let parsed = crate::core::thumbnails::read_bounded_exif(file, head, file_size);
     let Some(exif_data) = parsed else {
         return ExtractedExif {
             captured_at: None,

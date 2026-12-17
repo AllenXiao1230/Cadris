@@ -41,7 +41,7 @@ fn next_suffixed_path(path: &Path) -> Option<PathBuf> {
             _ => format!("{stem}_{index}"),
         };
         let candidate = parent.join(name);
-        if !candidate.exists() {
+        if fs::symlink_metadata(&candidate).is_err() {
             return Some(candidate);
         }
     }
@@ -116,6 +116,7 @@ pub fn copy_picks_impl(
                     .ok_or_else(|| format!("無效的檔案名稱：{relative_path}"))?;
                 target = canonical_parent.join(file_name);
             }
+            let mut was_renamed = false;
             if let Ok(target_meta) = fs::symlink_metadata(&target) {
                 if target_meta.file_type().is_symlink() {
                     return Err(format!("{relative_path}：拒絕覆寫符號連結目標"));
@@ -130,7 +131,7 @@ pub fn copy_picks_impl(
                 if fs::symlink_metadata(&target).is_ok() {
                     return Err(format!("{relative_path}：目標檔案已存在或為符號連結"));
                 }
-                renamed += 1;
+                was_renamed = true;
             }
             let copy = || -> std::io::Result<()> {
                 let mut input = fs::File::open(&source)?;
@@ -143,10 +144,13 @@ pub fn copy_picks_impl(
                     let _ = tmp.as_file().set_modified(mtime);
                 }
                 tmp.as_file().sync_all()?;
-                tmp.persist_noclobber(&target)?;
+                crate::core::paths::persist_named_temp_noclobber(tmp, &target)?;
                 Ok(())
             };
             copy().map_err(|error| format!("{relative_path}：複製失敗（{error}）"))?;
+            if was_renamed {
+                renamed += 1;
+            }
             copied += 1;
             Ok(())
         })();

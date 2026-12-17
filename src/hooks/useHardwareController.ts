@@ -32,7 +32,6 @@ export function useHardwareController({
   const [connectedGamepads, setConnectedGamepads] = useState<string[]>([]);
   const [midiPorts, setMidiPorts] = useState<MidiPortInfo[]>([]);
   const [connectedMidiPort, setConnectedMidiPort] = useState<string | null>(null);
-  const [lastHardwareInput, setLastHardwareInput] = useState<string | null>(null);
 
   const bindingsRef = useRef(bindings);
   bindingsRef.current = bindings;
@@ -85,7 +84,6 @@ export function useHardwareController({
   }, [showToast]);
 
   const dispatchInputKey = useCallback((inputKey: string) => {
-    setLastHardwareInput(inputKey);
     if (recordingRef.current) {
       onCaptureRef.current(recordingRef.current, inputKey);
       return;
@@ -110,10 +108,12 @@ export function useHardwareController({
     listen<MidiInputEvent>("cadris://midi-input", (event) => {
       if (!active) return;
       dispatchInputKey(event.payload.key);
-    }).then((fn) => {
-      if (active) unlisten = fn;
-      else fn();
-    });
+    })
+      .then((fn) => {
+        if (active) unlisten = fn;
+        else fn();
+      })
+      .catch(() => undefined);
     return () => {
       active = false;
       unlisten?.();
@@ -211,7 +211,6 @@ export function useHardwareController({
     connectedGamepads,
     midiPorts,
     connectedMidiPort,
-    lastHardwareInput,
     refreshMidiPorts,
     connectMidiPort,
     disconnectMidiPort,

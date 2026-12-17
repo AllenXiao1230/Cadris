@@ -1,5 +1,6 @@
 use crate::core::db::{configured_cache_limit_mb, open_manifest, DbState};
 use crate::core::paths::cache_directory;
+use crate::core::protocol::{evict_preview_paths, PreviewState};
 use crate::models::{CacheStatus, PreviewFailure, ThumbnailVariant};
 use rusqlite::Connection;
 use std::{
@@ -147,7 +148,12 @@ pub(super) fn touch_thumbnail_cache_if_stale(path: &Path) {
     }
 }
 
-pub fn prune_thumbnail_cache(root: &Path, db: Option<&DbState>, protected: Option<&Path>) {
+pub fn prune_thumbnail_cache(
+    root: &Path,
+    db: Option<&DbState>,
+    preview_state: Option<&PreviewState>,
+    protected: Option<&Path>,
+) {
     let cache = cache_directory(root);
     let limit = db
         .and_then(|state| {
@@ -163,7 +169,10 @@ pub fn prune_thumbnail_cache(root: &Path, db: Option<&DbState>, protected: Optio
                 .map(|connection| configured_cache_limit_mb(&connection) * 1024 * 1024)
         })
         .unwrap_or(THUMBNAIL_CACHE_LIMIT_BYTES);
-    prune_thumbnail_cache_to_limit(&cache, limit, protected);
+    let removed = prune_thumbnail_cache_to_limit(&cache, limit, protected);
+    if let Some(state) = preview_state {
+        evict_preview_paths(state, &removed);
+    }
 }
 
 pub fn prune_thumbnail_cache_to_limit(
@@ -224,6 +233,7 @@ pub fn prune_thumbnail_cache_to_limit(
 pub(super) fn spawn_background_prune_thumbnail_cache(
     root: &Path,
     db: Option<&DbState>,
+    preview_state: Option<&PreviewState>,
     protected: &Path,
 ) {
     if BACKGROUND_PRUNE_ACTIVE
@@ -234,11 +244,12 @@ pub(super) fn spawn_background_prune_thumbnail_cache(
     }
     let root = root.to_path_buf();
     let db = db.cloned();
+    let preview_state = preview_state.cloned();
     let protected = protected.to_path_buf();
     if thread::Builder::new()
         .name("cadris-cache-prune".into())
         .spawn(move || {
-            prune_thumbnail_cache(&root, db.as_ref(), Some(&protected));
+            prune_thumbnail_cache(&root, db.as_ref(), preview_state.as_ref(), Some(&protected));
             BACKGROUND_PRUNE_ACTIVE.store(false, Ordering::Release);
         })
         .is_err()

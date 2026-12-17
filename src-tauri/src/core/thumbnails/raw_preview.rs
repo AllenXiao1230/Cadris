@@ -6,6 +6,9 @@ use std::{
 };
 
 const MAX_EMBEDDED_JPEG_BYTES: usize = 32 * 1024 * 1024;
+const MAX_BOUNDED_EXIF_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_ORIENTATION_FALLBACK_BYTES: u64 = 512 * 1024;
+const MAX_CR3_EXIF_BOX_BYTES: usize = 256 * 1024;
 pub(super) const RAW_EXTENSIONS: &[&str] =
     &["dng", "raf", "cr3", "cr2", "nef", "arw", "orf", "rw2"];
 
@@ -226,16 +229,238 @@ fn read_raf_jpeg_range(file: &mut fs::File, file_len: u64) -> Option<(u64, usize
     Some((offset, length))
 }
 
+fn read_tiff_orientation_at(
+    file: &mut fs::File,
+    base_offset: u64,
+    limit: u64,
+) -> Option<image::metadata::Orientation> {
+    if base_offset.checked_add(8)? > limit {
+        return None;
+    }
+    file.seek(SeekFrom::Start(base_offset)).ok()?;
+    let mut header = [0u8; 8];
+    file.read_exact(&mut header).ok()?;
+    let little_endian = match &header[0..2] {
+        b"II" => true,
+        b"MM" => false,
+        _ => return None,
+    };
+    let magic = read_u16_endian(&header[2..4], little_endian);
+    if !matches!(magic, 42 | 0x0055 | 0x4F52 | 0x5352) {
+        return None;
+    }
+    let first_ifd = base_offset.checked_add(read_u32_endian(&header[4..8], little_endian) as u64)?;
+    if first_ifd == base_offset || first_ifd.checked_add(2)? > limit {
+        return None;
+    }
+    file.seek(SeekFrom::Start(first_ifd)).ok()?;
+    let mut count_buf = [0u8; 2];
+    file.read_exact(&mut count_buf).ok()?;
+    let entry_count = (read_u16_endian(&count_buf, little_endian) as usize).min(256);
+    let entries_len = (entry_count as u64).checked_mul(12)?;
+    if first_ifd.checked_add(2)?.checked_add(entries_len)? > limit {
+        return None;
+    }
+    let mut entries_buf = vec![0u8; entry_count * 12];
+    file.read_exact(&mut entries_buf).ok()?;
+    for entry in entries_buf.as_chunks::<12>().0 {
+        let tag = read_u16_endian(&entry[0..2], little_endian);
+        if tag == 0x0112 {
+            let field_type = read_u16_endian(&entry[2..4], little_endian);
+            let count = read_u32_endian(&entry[4..8], little_endian);
+            let value_bytes = [entry[8], entry[9], entry[10], entry[11]];
+            if field_type == 3 && count == 1 {
+                let code = read_u16_endian(&value_bytes[0..2], little_endian);
+                return u8::try_from(code)
+                    .ok()
+                    .and_then(image::metadata::Orientation::from_exif);
+            }
+        }
+    }
+    None
+}
+
+fn find_cr3_box(
+    file: &mut fs::File,
+    start: u64,
+    end: u64,
+    target_box: &[u8; 4],
+    depth: u8,
+    budget: &mut usize,
+) -> Option<(u64, u64)> {
+    if depth > 6 {
+        return None;
+    }
+    let mut pos = start;
+    while pos < end && *budget > 0 {
+        *budget -= 1;
+        let (box_type, body_start, box_end) = read_isobmff_box_header(file, pos, end)?;
+        if &box_type == target_box {
+            return Some((body_start, box_end));
+        }
+        match &box_type {
+            b"moov" | b"trak" | b"mdia" | b"minf" => {
+                if let Some(found) =
+                    find_cr3_box(file, body_start, box_end, target_box, depth + 1, budget)
+                {
+                    return Some(found);
+                }
+            }
+            b"uuid"
+                if box_end.saturating_sub(body_start) >= 16
+                    && file.seek(SeekFrom::Start(body_start)).is_ok() =>
+            {
+                let mut uuid = [0u8; 16];
+                if file.read_exact(&mut uuid).is_ok() && uuid == CANON_CR3_META_UUID {
+                    if let Some(found) = find_cr3_box(
+                        file,
+                        body_start + 16,
+                        box_end,
+                        target_box,
+                        depth + 1,
+                        budget,
+                    ) {
+                        return Some(found);
+                    }
+                }
+            }
+            _ => {}
+        }
+        if box_end <= pos {
+            break;
+        }
+        pos = box_end;
+    }
+    None
+}
+
+fn read_cr3_cmt1_range(file: &mut fs::File, file_len: u64) -> Option<(u64, u64)> {
+    if file_len < 24 || file.seek(SeekFrom::Start(0)).is_err() {
+        return None;
+    }
+    let mut head = [0u8; 24];
+    file.read_exact(&mut head).ok()?;
+    if &head[4..8] != b"ftyp" {
+        return None;
+    }
+    let major = &head[8..12];
+    let has_crx = major == b"crx " || head[16..24].windows(4).any(|brand| brand == b"crx ");
+    if !has_crx {
+        return None;
+    }
+    let mut budget = 256_usize;
+    find_cr3_box(file, 0, file_len, b"CMT1", 0, &mut budget)
+}
+
 pub(crate) fn read_raw_exif_orientation(photo_path: &Path) -> Option<image::metadata::Orientation> {
-    let file = fs::File::open(photo_path).ok()?;
+    let mut file = fs::File::open(photo_path).ok()?;
+    let file_len = file.metadata().ok()?.len();
+
+    // 1. Fujifilm RAF: parse EXIF orientation from the embedded JPEG header (bounded 64 KiB).
+    if let Some((offset, length)) = read_raf_jpeg_range(&mut file, file_len) {
+        if file.seek(SeekFrom::Start(offset)).is_ok() {
+            let mut probe = vec![0u8; length.min(64 * 1024)];
+            if file.read_exact(&mut probe).is_ok() {
+                if let Ok(exif) =
+                    exif::Reader::new().read_from_container(&mut std::io::Cursor::new(&probe))
+                {
+                    if let Some(value) = exif
+                        .get_field(exif::Tag::Orientation, exif::In::PRIMARY)
+                        .and_then(|field| field.value.get_uint(0))
+                    {
+                        return image::metadata::Orientation::from_exif(value as u8);
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Canon CR3: read orientation directly from the small CMT1 TIFF IFD0 box.
+    if let Some((cmt_start, cmt_end)) = read_cr3_cmt1_range(&mut file, file_len) {
+        if let Some(orientation) = read_tiff_orientation_at(&mut file, cmt_start, cmt_end) {
+            return Some(orientation);
+        }
+    }
+
+    // 3. TIFF-based RAWs (DNG/NEF/ARW/CR2/ORF/RW2): seek directly to IFD0 (~3 KiB read,
+    //    never slurping a 40–120 MB RAW file into RAM via kamadak-exif).
+    if let Some(orientation) = read_tiff_orientation_at(&mut file, 0, file_len) {
+        return Some(orientation);
+    }
+
+    // 4. Non-TIFF fallback (e.g. HEIC/JPEG): strictly bounded container read.
+    if file.seek(SeekFrom::Start(0)).is_err() {
+        return None;
+    }
     let exif = exif::Reader::new()
-        .read_from_container(&mut BufReader::with_capacity(64 * 1024, file))
+        .read_from_container(&mut BufReader::with_capacity(
+            64 * 1024,
+            file.take(MAX_ORIENTATION_FALLBACK_BYTES),
+        ))
         .ok()?;
     let value = exif
         .get_field(exif::Tag::Orientation, exif::In::PRIMARY)?
         .value
         .get_uint(0)?;
     image::metadata::Orientation::from_exif(value as u8)
+}
+
+/// Reads EXIF metadata with strict memory bounds (<= 2 MiB), including Fujifilm RAF and Canon CR3
+/// containers that `kamadak-exif` cannot parse directly, and never slurping entire TIFF RAW files.
+pub(crate) fn read_bounded_exif(
+    file: &mut fs::File,
+    head: &[u8],
+    file_size: u64,
+) -> Option<exif::Exif> {
+    if let Ok(parsed) = exif::Reader::new().read_from_container(&mut std::io::Cursor::new(head)) {
+        return Some(parsed);
+    }
+
+    // Fujifilm RAF: EXIF lives inside the embedded JPEG preview.
+    if head.len() >= 16 && &head[0..16] == b"FUJIFILMCCD-RAW " {
+        if let Some((offset, length)) = read_raf_jpeg_range(file, file_size) {
+            if file.seek(SeekFrom::Start(offset)).is_ok() {
+                let mut probe = vec![0u8; length.min(256 * 1024)];
+                if file.read_exact(&mut probe).is_ok() {
+                    if let Ok(parsed) =
+                        exif::Reader::new().read_from_container(&mut std::io::Cursor::new(&probe))
+                    {
+                        return Some(parsed);
+                    }
+                }
+            }
+        }
+        return None;
+    }
+
+    // Canon CR3: primary EXIF TIFF block lives in `moov -> uuid(CANON_CR3_META_UUID) -> CMT1`.
+    if head.len() >= 12 && &head[4..8] == b"ftyp" {
+        if let Some((cmt_start, cmt_end)) = read_cr3_cmt1_range(file, file_size) {
+            let box_len = cmt_end.saturating_sub(cmt_start) as usize;
+            if (8..=MAX_CR3_EXIF_BOX_BYTES).contains(&box_len)
+                && file.seek(SeekFrom::Start(cmt_start)).is_ok()
+            {
+                let mut tiff_bytes = vec![0u8; box_len];
+                if file.read_exact(&mut tiff_bytes).is_ok() {
+                    if let Ok(parsed) = exif::Reader::new()
+                        .read_from_container(&mut std::io::Cursor::new(&tiff_bytes))
+                    {
+                        return Some(parsed);
+                    }
+                }
+            }
+        }
+    }
+
+    if file_size <= head.len() as u64 || file.seek(SeekFrom::Start(0)).is_err() {
+        return None;
+    }
+    exif::Reader::new()
+        .read_from_container(&mut BufReader::with_capacity(
+            64 * 1024,
+            file.take(MAX_BOUNDED_EXIF_BYTES),
+        ))
+        .ok()
 }
 
 fn read_isobmff_box_header(

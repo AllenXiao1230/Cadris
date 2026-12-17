@@ -26,10 +26,11 @@ export function SecondaryLoupeApp() {
 
   useEffect(() => {
     let active = true;
+    let receivedSync = false;
     tauriApi
       .secondaryDisplayState()
       .then((initial) => {
-        if (active && initial) {
+        if (active && !receivedSync && initial) {
           setState(initial);
           setZoomMode(initial.zoomMode);
         }
@@ -39,6 +40,7 @@ export function SecondaryLoupeApp() {
     let unlisten: (() => void) | null = null;
     listen<SecondaryDisplayState>("cadris://secondary-sync", (event) => {
       if (!active) return;
+      receivedSync = true;
       setState(event.payload);
       setZoomMode(event.payload.zoomMode);
     })
@@ -51,6 +53,7 @@ export function SecondaryLoupeApp() {
     const onCustomSync = (event: Event) => {
       const detail = (event as CustomEvent<SecondaryDisplayState>).detail;
       if (detail) {
+        receivedSync = true;
         setState(detail);
         setZoomMode(detail.zoomMode);
       }

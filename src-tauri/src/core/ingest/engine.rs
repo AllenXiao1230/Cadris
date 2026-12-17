@@ -284,7 +284,7 @@ fn finalize_part_file(
     }
 
     tempfile::TempPath::try_from_path(part_path)
-        .and_then(|path| path.persist_noclobber(final_path).map_err(|e| e.error))
+        .and_then(|path| crate::core::paths::persist_temp_path_noclobber(path, final_path))
         .map_err(|e| format!("無法建立檔案，未覆寫既有目標：{e}"))?;
     Ok(())
 }
@@ -571,7 +571,22 @@ fn copy_item_single_read(
                     let _ = fs::remove_file(&other.part_path);
                 }
             }
-            return (None, failed_entries);
+            let record = if verified_primary || verified_secondary {
+                Some(IngestCopiedRecord {
+                    source_id: item.source_id.clone(),
+                    source_label: item.source_label.clone(),
+                    source_relative: item.source_relative.clone(),
+                    target_relative: item.target_relative.clone(),
+                    size: total_read,
+                    blake3: source_blake3,
+                    fingerprint: item.fingerprint.clone(),
+                    verified_primary,
+                    verified_secondary,
+                })
+            } else {
+                None
+            };
+            return (record, failed_entries);
         }
 
         match finalize_part_file(
@@ -1122,6 +1137,8 @@ pub fn retry_failed_entries(
     }
 
     let mut updated = previous.clone();
+    // Drop stale warnings from the previous attempt so a clean retry can unlock Safe Eject.
+    updated.result.warnings.clear();
     // A previous successful destination can change while the user fixes the other one.
     for rec in &previous.copied_records {
         for (root, written) in [
@@ -1154,9 +1171,10 @@ pub fn retry_failed_entries(
     let total_bytes: u64 = old_failures.iter().map(|e| e.size).sum();
     let mut copied_bytes = 0u64;
 
+    let mut retry_cancelled = false;
     for (idx, entry) in old_failures.into_iter().enumerate() {
         if cancel.load(Ordering::Relaxed) {
-            updated.result.cancelled = true;
+            retry_cancelled = true;
             remaining_failures.push(entry);
             continue;
         }
@@ -1282,7 +1300,11 @@ pub fn retry_failed_entries(
             }
             Err(error) => {
                 let mut failed = entry;
-                failed.error = error;
+                if cancel.load(Ordering::Relaxed) {
+                    retry_cancelled = true;
+                } else {
+                    failed.error = error;
+                }
                 remaining_failures.push(failed);
             }
         }
@@ -1332,8 +1354,13 @@ pub fn retry_failed_entries(
             }
         }
     }
-    updated.result.cancelled |= cancel.load(Ordering::Relaxed);
+    // Only mark the overall batch cancelled when retry was cancelled with no remaining failures
+    // (otherwise keeping `failed_entries` non-empty already blocks Safe Eject and allows another retry).
     updated.result.failed_entries = remaining_failures;
+    let finish_cancel = AtomicBool::new(
+        (retry_cancelled || cancel.load(Ordering::Relaxed))
+            && updated.result.failed_entries.is_empty(),
+    );
     for card in &mut updated.result.cards {
         card.failed_files = updated
             .result
@@ -1351,7 +1378,7 @@ pub fn retry_failed_entries(
         }
         .into();
     }
-    finish_job(&mut updated, false, &cancel);
+    finish_job(&mut updated, false, &finish_cancel);
 
     Ok(updated)
 }
@@ -1556,8 +1583,7 @@ pub fn export_ingest_report(
         .write_all(content.as_bytes())
         .and_then(|()| report.as_file().sync_all())
         .map_err(|e| e.to_string())?;
-    report
-        .persist_noclobber(&target)
+    crate::core::paths::persist_named_temp_noclobber(report, &target)
         .map_err(|e| format!("寫入報表檔案失敗：{e}"))?;
     Ok(IngestReportExportResult {
         path: target.to_string_lossy().into_owned(),

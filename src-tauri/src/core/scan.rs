@@ -24,7 +24,7 @@ use rusqlite::{params, Connection};
 use std::{
     collections::{HashMap, HashSet},
     fs,
-    io::{BufReader, Cursor, Read, Seek, SeekFrom},
+    io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicU64, AtomicUsize, Ordering},
@@ -211,18 +211,8 @@ fn extract_photo_exif(exif: exif::Exif) -> PhotoExif {
 }
 
 fn parse_exif_with_head(file: &mut fs::File, head: &[u8], file_size: u64) -> PhotoExif {
-    // Most JPEGs and many RAWs keep their EXIF block inside the first 64 KB already read for fingerprinting.
-    let parsed_exif = exif::Reader::new()
-        .read_from_container(&mut Cursor::new(head))
-        .ok()
-        .or_else(|| {
-            if file_size <= head.len() as u64 || file.seek(SeekFrom::Start(0)).is_err() {
-                return None;
-            }
-            exif::Reader::new()
-                .read_from_container(&mut BufReader::with_capacity(64 * 1024, file))
-                .ok()
-        });
+    // Bounded EXIF reader handles JPEG/HEIC/TIFF (<= 2 MiB) plus Fujifilm RAF and Canon CR3.
+    let parsed_exif = crate::core::thumbnails::read_bounded_exif(file, head, file_size);
     let color_space = detect_color_space_from_head(head, parsed_exif.as_ref());
     let mut photo_exif = parsed_exif.map(extract_photo_exif).unwrap_or_default();
     photo_exif.color_space = color_space;

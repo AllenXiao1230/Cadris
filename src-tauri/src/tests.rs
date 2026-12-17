@@ -174,9 +174,11 @@ fn refresh_replaces_only_the_failed_derivative_and_preserves_source() {
     image::RgbImage::new(120, 80).save(&source).unwrap();
     let original = fs::read(&source).unwrap();
     let build = |variant, refresh| {
-        build_thumbnail_with_refresh(&dir, "shot.png", variant, "balanced", false, None, refresh)
-            .unwrap()
-            .unwrap()
+        build_thumbnail_with_refresh(
+            &dir, "shot.png", variant, "balanced", false, None, None, refresh,
+        )
+        .unwrap()
+        .unwrap()
     };
     let grid = build(ThumbnailVariant::Grid, false);
     let detail = build(ThumbnailVariant::Detail, false);
@@ -3146,4 +3148,178 @@ fn thumbnail_slot_does_not_deadlock_when_worker_uses_rayon_while_holding_image_b
         finished += 1;
     }
     assert_eq!(finished, worker_count);
+}
+
+#[test]
+fn tiff_raw_original_skips_rust_tiff_ifd0_decoder_and_reads_bounded_exif_orientation() {
+    use crate::core::thumbnails::{
+        create_rust_thumbnail, read_bounded_exif, read_raw_exif_orientation,
+    };
+
+    let root = test_directory("raw-tiff-ifd0-guard");
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+
+    // Save a valid 16x12 TIFF masquerading as a .dng (simulating TIFF-based RAW IFD0 tiny preview).
+    let tiny_dng = root.join("tiny_ifd0.dng");
+    let img = image::RgbImage::from_pixel(16, 12, image::Rgb([10, 20, 30]));
+    img.save_with_format(&tiny_dng, image::ImageFormat::Tiff)
+        .unwrap();
+    let out = root.join("out.jpg");
+    assert_eq!(
+        create_rust_thumbnail(&tiny_dng, &out, ThumbnailVariant::Original, "balanced").unwrap(),
+        None,
+        "create_rust_thumbnail must skip TIFF-based RAW files instead of decoding tiny IFD0"
+    );
+
+    // Synthetic TIFF LE header with Orientation = 6 (Rotate90) at IFD0.
+    let tiff_rot6: [u8; 26] = [
+        b'I', b'I', 0x2A, 0x00, 0x08, 0x00, 0x00, 0x00, // LE TIFF, IFD0 @ 8
+        0x01, 0x00, // 1 entry
+        0x12, 0x01, 0x03, 0x00, 0x01, 0x00, 0x00, 0x00, 0x06, 0x00, 0x00,
+        0x00, // Orientation = 6
+        0x00, 0x00, 0x00, 0x00, // next IFD = 0
+    ];
+    let nef_path = root.join("orient.nef");
+    fs::write(&nef_path, tiff_rot6).unwrap();
+    assert_eq!(
+        read_raw_exif_orientation(&nef_path),
+        Some(image::metadata::Orientation::Rotate90)
+    );
+    let mut nef_file = fs::File::open(&nef_path).unwrap();
+    assert!(read_bounded_exif(&mut nef_file, &tiff_rot6, tiff_rot6.len() as u64).is_some());
+
+    // Synthetic CR3 ISO-BMFF with `moov -> uuid(CANON_CR3_META_UUID) -> CMT1(tiff_rot6)`.
+    let box_bytes = |kind: &[u8; 4], payload: &[u8]| -> Vec<u8> {
+        let mut out = Vec::with_capacity(8 + payload.len());
+        out.extend_from_slice(&((8 + payload.len()) as u32).to_be_bytes());
+        out.extend_from_slice(kind);
+        out.extend_from_slice(payload);
+        out
+    };
+    let cmt1 = box_bytes(b"CMT1", &tiff_rot6);
+    let canon_meta_uuid: [u8; 16] = [
+        0x85, 0xC0, 0xB6, 0x87, 0x82, 0x0F, 0x11, 0xE0, 0x81, 0x11, 0xF4, 0xCE, 0x46, 0x2B, 0x66,
+        0x36,
+    ];
+    let mut uuid_payload = Vec::new();
+    uuid_payload.extend_from_slice(&canon_meta_uuid);
+    uuid_payload.extend_from_slice(&cmt1);
+    let moov = box_bytes(b"moov", &box_bytes(b"uuid", &uuid_payload));
+    let mut ftyp_payload = Vec::new();
+    ftyp_payload.extend_from_slice(b"crx ");
+    ftyp_payload.extend_from_slice(&1_u32.to_be_bytes());
+    ftyp_payload.extend_from_slice(b"crx isom");
+    let mut cr3 = box_bytes(b"ftyp", &ftyp_payload);
+    cr3.extend_from_slice(&moov);
+    let cr3_path = root.join("orient.cr3");
+    fs::write(&cr3_path, &cr3).unwrap();
+    assert_eq!(
+        read_raw_exif_orientation(&cr3_path),
+        Some(image::metadata::Orientation::Rotate90)
+    );
+    let mut cr3_file = fs::File::open(&cr3_path).unwrap();
+    assert!(read_bounded_exif(&mut cr3_file, &cr3, cr3.len() as u64).is_some());
+
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn open_manifest_rejects_sqlite_wal_symlink() {
+    use std::os::unix::fs::symlink;
+
+    let root = test_directory("manifest-wal-symlink");
+    let _ = fs::remove_dir_all(&root);
+    let cadris_dir = root.join(".cadris");
+    fs::create_dir_all(&cadris_dir).unwrap();
+    let outside = root.join("outside-target.bin");
+    fs::write(&outside, b"do-not-touch").unwrap();
+    symlink(&outside, cadris_dir.join("manifest.sqlite-wal")).unwrap();
+
+    let err = open_manifest(&root).unwrap_err();
+    assert!(
+        err.contains("符號連結") || err.contains("不是一般檔案"),
+        "unexpected error: {err}"
+    );
+
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn json_import_sanitizes_iptc_and_note_control_chars_and_models_omit_none() {
+    use crate::core::export::import_external_decisions_impl;
+    use crate::models::{AssistanceResult, CacheStatus};
+
+    let root = test_directory("json-import-sanitize");
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("shot.jpg"), b"jpg").unwrap();
+
+    let mut conn = open_manifest(&root).unwrap();
+    let photos = vec![test_photo(&root, "shot.jpg")];
+    let fingerprints = HashMap::from([("shot.jpg".to_string(), "fp-s".to_string())]);
+    index_photos(&mut conn, &photos, &fingerprints, &HashMap::new()).unwrap();
+
+    let long_creator = format!("  Alice\x00\x07{}  ", "X".repeat(300));
+    let payload = serde_json::json!({
+        "decisions": [{
+            "relativePath": "shot.jpg",
+            "decision": "keep",
+            "rating": 4,
+            "note": "line1\x00\x08\nline2",
+            "iptc": {
+                "creator": long_creator,
+                "city": "Tai\x1bpei"
+            }
+        }]
+    });
+    let json_path = root.join("import.json");
+    fs::write(&json_path, serde_json::to_string(&payload).unwrap()).unwrap();
+
+    let imported =
+        import_external_decisions_impl(&mut conn, &root, "json", Some(&json_path), true).unwrap();
+    assert_eq!(imported.imported, 1);
+
+    let extras = crate::core::db::read_decision_extras(&conn).unwrap();
+    let meta = extras.get("shot.jpg").expect("imported shot metadata");
+    assert_eq!(meta.note, "line1\nline2");
+    let creator = meta.iptc.creator.as_deref().expect("sanitized creator");
+    assert!(!creator.chars().any(|c| c.is_control()));
+    assert_eq!(creator.chars().count(), 256);
+    assert_eq!(meta.iptc.city.as_deref(), Some("Taipei"));
+
+    // Verify Option<T> None fields omit null keys in JSON to match TypeScript optional properties.
+    let cache_json = serde_json::to_value(CacheStatus {
+        bytes: 0,
+        files: 0,
+        limit_mb: 1024,
+        available_bytes: None,
+        failures: vec![],
+    })
+    .unwrap();
+    assert!(cache_json.get("availableBytes").is_none());
+
+    let assist_json = serde_json::to_value(AssistanceResult {
+        relative_path: "shot.jpg".into(),
+        blur_hint: false,
+        blink_hint: false,
+        exposure_hint: None,
+        similar_group: None,
+        eye_hint: None,
+        sharpness_score: 85,
+        aesthetic_score: None,
+        quality_score: 80,
+        face_count: 0,
+        faces: vec![],
+        recommended_best: false,
+        summary: None,
+        engine: "heuristic".into(),
+    })
+    .unwrap();
+    assert!(assist_json.get("aestheticScore").is_none());
+    assert!(assist_json.get("exposureHint").is_none());
+
+    drop(conn);
+    fs::remove_dir_all(&root).unwrap();
 }

@@ -124,6 +124,7 @@ export function ProofingPackDialog({
       }}
     >
       <div
+        data-glass-host=""
         className="modal-dialog proofing-dialog"
         ref={dialogRef}
         tabIndex={-1}

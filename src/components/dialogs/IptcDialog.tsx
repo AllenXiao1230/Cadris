@@ -222,6 +222,7 @@ export function IptcDialog({
     <div className="modal-backdrop" role="presentation" onMouseDown={onClose}>
       <div
         ref={dialogRef}
+        data-glass-host=""
         className="modal-dialog iptc-dialog"
         role="dialog"
         aria-modal="true"

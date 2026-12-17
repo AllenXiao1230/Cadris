@@ -180,11 +180,14 @@ const PRO_MODEL_SPECS: [ModelSpec; 3] = [CLIPIQA_SPEC, SCRFD_10G_SPEC, OCEC_L_SP
 const MODEL_ROLES: [ModelRole; 3] = [ModelRole::Aesthetic, ModelRole::Face, ModelRole::Blink];
 
 fn spec_for_role(tier: AiTier, role: ModelRole) -> ModelSpec {
-    *tier
-        .specs()
-        .iter()
-        .find(|spec| spec.role == role)
-        .expect("every tier defines all model roles")
+    match (tier, role) {
+        (AiTier::Standard, ModelRole::Aesthetic) => NIMA_SPEC,
+        (AiTier::Standard, ModelRole::Face) => ULTRAFACE_SPEC,
+        (AiTier::Standard, ModelRole::Blink) => OCEC_BLINK_SPEC,
+        (AiTier::Pro, ModelRole::Aesthetic) => CLIPIQA_SPEC,
+        (AiTier::Pro, ModelRole::Face) => SCRFD_10G_SPEC,
+        (AiTier::Pro, ModelRole::Blink) => OCEC_L_SPEC,
+    }
 }
 
 pub(crate) fn build_download_agent() -> ureq::Agent {

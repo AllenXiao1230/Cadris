@@ -6,6 +6,18 @@
 
 ## 2026-12-17
 
+### 任務 46　全專案 Skill 稽核修復、回歸測試與 4 項領域新 Skill（v1.3.4）
+
+- **P0 關鍵缺陷修復**：
+  - `src-tauri/src/core/paths.rs`、`core/ingest/engine.rs`、`core/copy_picks.rs`：實作 `persist_temp_path_noclobber` / `persist_named_temp_noclobber` 以支援 exFAT/FAT32/SMB 安全落盤且絕不覆寫既有檔或符號連結；修復雙寫中途取消記錄遺失、重試過期 `warnings` 鎖死安全退卡、重試中途取消鎖死再重試，以及 `next_suffixed_path` 符號連結與 `renamed` 計數。
+  - `src-tauri/src/core/thumbnails/decode.rs`、`core/raw_engine.rs`：排除 `RAW_EXTENSIONS` 進入 `create_rust_thumbnail`（避免 TIFF-RAW 誤解碼 IFD0 縮圖為 `Original`），原生 `Original` 預算改為 256 MiB，並讓 `ImagePermit` 保護 JXL/rawler 寫檔完成。
+  - `src-tauri/src/core/thumbnails/raw_preview.rs`、`core/scan.rs`、`core/ingest/planner.rs`：改為 seek 式與有界 2 MiB EXIF 讀取（支援 TIFF-RAW、Canon CR3 `CMT1`、Fujifilm RAF）。
+- **P1 安全、契約、CI 與前端無障礙／效能**：
+  - 強化 SQLite `manifest.sqlite` 與 `-wal`/`-shm`/`-journal` 符號連結防護與 `busy_timeout` 順序、`.cadris/snapshots` 邊界檢查、CI 非發行 macOS 建置密鑰隔離、JSON 匯入 `iptc`/`note` 淨化、人臉模型下載併發鎖與位元組校驗、`Option<T>` 序列化省略 `null`、背景縮圖清理同步逐出 `PreviewState`，以及修復 macOS Python 3.14 執行 `check.py --published` 的 SSL 憑證回退。
+  - 修正 `GpuLoupeCanvas` 暫態停用、`SecondaryLoupeApp` 初次同步競態、彈窗 `data-glass-host=""` 與次要按鈕樣式、`SettingsPage` radiogroup 鍵盤操作、`IngestWorkspace` 無障礙語意、彈窗開啟時 Loupe 搶焦點，並平行化多項批次 IPC。
+- **新 Skill 與知識圖譜**：新增 `cadris-metadata-color`、`cadris-offline-ai`、`cadris-loupe-gpu`、`cadris-native-platform` 四項領域 Skill，深化 `cadris-tauri-contracts`，並以 `.venv/bin/graphify update .` 重建圖譜。
+- **驗證**：`cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test`（77 passed，含 4 項新回歸測試）、`pnpm test:contracts`（80/80 命令、12/12 事件、72 參數契約）、`pnpm test:contrast`、`pnpm test`（58/58）、`pnpm build` 與 `cadris-release-check` 全數通過；依 `docs/versioning.md` 升版至 `1.3.4`（`PATCH`）並新增 `docs/release-notes/v1.3.4.md`。
+
 ### 任務 45　單張檢視（Loupe）縮放倍率上限調整為 200%（v1.3.3）
 
 - 於 `src/lib/constants.ts` 新增 `LOUPE_MAX_ACTUAL_SCALE = 2`，並在 `src/lib/loupe.ts` 的 `measureLoupe()` 依當前 `fit` 動態計算 `maxScale = 2 / fit`（對應原始 1:1 像素的 200% 上限），同時維持 1:1 原像素檢視（100%）不變。

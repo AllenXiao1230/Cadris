@@ -223,12 +223,17 @@ fn create_embedded_raw_thumbnail(
     )
 }
 
-fn create_rust_thumbnail(
+pub(crate) fn create_rust_thumbnail(
     photo_path: &Path,
     temporary_path: &Path,
     variant: ThumbnailVariant,
     profile: &str,
 ) -> Result<Option<GeneratedFormat>, String> {
+    // TIFF-based RAW formats (NEF/ARW/DNG/CR2/ORF/RW2) carry tiny IFD0 thumbnails (~160x120)
+    // that the `image` TIFF decoder would mistakenly decode as full-resolution Originals.
+    if image_extension(photo_path).is_some_and(|ext| RAW_EXTENSIONS.contains(&ext.as_str())) {
+        return Ok(None);
+    }
     let Ok(reader) = image::ImageReader::open(photo_path) else {
         return Ok(None);
     };
@@ -898,7 +903,9 @@ fn create_jxl_thumbnail(
     if image_extension(photo_path).as_deref() != Some("jxl") {
         return Ok(None);
     }
-    let Some((decoded, icc_profile)) = crate::core::raw_engine::decode_jxl_image(photo_path) else {
+    let Some((_permit, decoded, icc_profile)) =
+        crate::core::raw_engine::decode_jxl_image(photo_path)
+    else {
         return Ok(None);
     };
     write_preview_image(
@@ -922,7 +929,7 @@ fn create_rawler_thumbnail(
     if !RAW_EXTENSIONS.contains(&extension.as_str()) {
         return Ok(None);
     }
-    let Some(decoded) = crate::core::raw_engine::decode_rawler_image(photo_path) else {
+    let Some((_permit, decoded)) = crate::core::raw_engine::decode_rawler_image(photo_path) else {
         return Ok(None);
     };
     write_preview_image(decoded, temporary_path, variant, profile, None)
@@ -949,10 +956,11 @@ pub(super) fn generate_thumbnail_file(
         return Ok(Some(format));
     }
     {
-        // Native codecs can allocate the full frame even for a scaled thumbnail.
+        // Native codecs can allocate the full frame even for a scaled thumbnail; cap Original at
+        // 256 MiB (half of CAPACITY) so one RAW/HEIC decode does not stall all concurrent thumbnails.
         let _permit =
             crate::core::image_budget::reserve(if matches!(variant, ThumbnailVariant::Original) {
-                512 << 20
+                256 << 20
             } else {
                 160 << 20
             });

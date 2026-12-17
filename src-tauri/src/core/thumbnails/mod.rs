@@ -10,18 +10,21 @@ pub use cache::{
 #[cfg(target_os = "macos")]
 #[cfg(test)]
 pub(crate) use decode::create_macos_imageio_thumbnail;
+#[cfg(test)]
+pub(crate) use decode::create_rust_thumbnail;
 #[cfg(target_os = "windows")]
 #[cfg(test)]
 pub(crate) use decode::create_windows_wic_thumbnail;
 #[cfg(all(test, any(target_os = "macos", target_os = "windows")))]
 pub(crate) use decode::GeneratedFormat;
 pub use raw_preview::extract_embedded_jpeg_preview;
-pub(crate) use raw_preview::read_raw_exif_orientation;
+pub(crate) use raw_preview::{read_bounded_exif, read_raw_exif_orientation};
 
 use crate::{
     core::{
         db::DbState,
         paths::{image_extension, library_photo_path, modified_at, worker_count},
+        protocol::PreviewState,
     },
     models::{PreviewSource, ThumbnailVariant},
 };
@@ -228,10 +231,20 @@ pub fn build_thumbnail(
     cache_only: bool,
     db: Option<&DbState>,
 ) -> Result<Option<String>, String> {
-    build_thumbnail_with_refresh(root, relative_path, variant, profile, cache_only, db, false)
+    build_thumbnail_with_refresh(
+        root,
+        relative_path,
+        variant,
+        profile,
+        cache_only,
+        db,
+        None,
+        false,
+    )
 }
 
 /// Rebuild only the requested derivative. Keep the old file until the replacement succeeds.
+#[allow(clippy::too_many_arguments)]
 pub fn build_thumbnail_with_refresh(
     root: &Path,
     relative_path: &str,
@@ -239,6 +252,7 @@ pub fn build_thumbnail_with_refresh(
     profile: &str,
     cache_only: bool,
     db: Option<&DbState>,
+    preview_state: Option<&PreviewState>,
     refresh: bool,
 ) -> Result<Option<String>, String> {
     let refresh = refresh && !cache_only;
@@ -323,7 +337,7 @@ pub fn build_thumbnail_with_refresh(
     }
     touch_thumbnail_cache(&final_path);
     if (THUMBNAIL_PRUNE_SEQUENCE.fetch_add(1, Ordering::Relaxed) + 1).is_multiple_of(64) {
-        spawn_background_prune_thumbnail_cache(root, db, &final_path);
+        spawn_background_prune_thumbnail_cache(root, db, preview_state, &final_path);
     }
     Ok(Some(final_path.to_string_lossy().into()))
 }

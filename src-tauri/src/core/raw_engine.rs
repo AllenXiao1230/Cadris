@@ -79,7 +79,14 @@ fn is_safe_regular_file(path: &Path, max_bytes: u64) -> Option<fs::Metadata> {
 }
 
 /// Pure-Rust JPEG XL decode via `jxl-oxide` with memory budget enforcement and ICC preservation.
-pub fn decode_jxl_image(path: &Path) -> Option<(DynamicImage, Option<Vec<u8>>)> {
+/// Returns the active `ImagePermit` so callers hold budget until resize/encode finishes.
+pub(crate) fn decode_jxl_image(
+    path: &Path,
+) -> Option<(
+    image_budget::ImagePermit<'static>,
+    DynamicImage,
+    Option<Vec<u8>>,
+)> {
     is_safe_regular_file(path, MAX_JXL_FILE_BYTES)?;
     let jxl = jxl_oxide::JxlImage::builder().open(path).ok()?;
     let width = jxl.width();
@@ -91,7 +98,7 @@ pub fn decode_jxl_image(path: &Path) -> Option<(DynamicImage, Option<Vec<u8>>)> 
 
     // Reserve working memory budget before rendering full f32 grids.
     let estimated_bytes = pixels.saturating_mul(16).max(1 << 20);
-    let _permit = image_budget::reserve(estimated_bytes);
+    let permit = image_budget::reserve(estimated_bytes);
 
     let render = jxl.render_frame(0).ok()?;
     let mut stream = render.stream();
@@ -120,7 +127,7 @@ pub fn decode_jxl_image(path: &Path) -> Option<(DynamicImage, Option<Vec<u8>>)> 
         _ => return None,
     };
     let icc = jxl.rendered_icc();
-    Some((decoded, (!icc.is_empty()).then_some(icc)))
+    Some((permit, decoded, (!icc.is_empty()).then_some(icc)))
 }
 
 fn map_rawler_orientation(orientation: RawlerOrientation) -> image::metadata::Orientation {
@@ -161,14 +168,18 @@ fn can_safely_develop(raw: &RawImage) -> bool {
 
 /// Pure-Rust RAW fallback decoder via `rawler` (for Windows without Raw Image Extension,
 /// Linux, or RAW files lacking a full embedded JPEG preview).
-pub fn decode_rawler_image(path: &Path) -> Option<DynamicImage> {
-    is_safe_regular_file(path, MAX_RAW_FILE_BYTES)?;
+/// Reserves budget up-front before demosaicing and returns the permit for the encode phase.
+pub(crate) fn decode_rawler_image(
+    path: &Path,
+) -> Option<(image_budget::ImagePermit<'static>, DynamicImage)> {
+    let meta = is_safe_regular_file(path, MAX_RAW_FILE_BYTES)?;
+    // Reserve estimated working memory up-front before `rawler::decode_file` allocates the sensor grid.
+    let estimated_bytes = meta.len().saturating_mul(4).clamp(64 << 20, 384 << 20);
+    let permit = image_budget::reserve(estimated_bytes);
     let raw = rawler::decode_file(path).ok()?;
     if !can_safely_develop(&raw) {
         return None;
     }
-    let pixels = (raw.width as u64).saturating_mul(raw.height as u64);
-    let _permit = image_budget::reserve(pixels.saturating_mul(16).max(4 << 20));
 
     let orientation = map_rawler_orientation(raw.orientation);
     let develop = RawDevelop::new_with(&[
@@ -183,7 +194,7 @@ pub fn decode_rawler_image(path: &Path) -> Option<DynamicImage> {
     let intermediate = develop.develop_intermediate(&raw).ok()?;
     let mut dynamic = intermediate.to_dynamic_image()?;
     dynamic.apply_orientation(orientation);
-    Some(dynamic)
+    Some((permit, dynamic))
 }
 
 fn cfa_rgb_channel(cfa: &CFA, row: usize, col: usize) -> Option<usize> {
@@ -565,7 +576,7 @@ mod tests {
 
         let decoded = decode_jxl_image(&path);
         let _ = fs::remove_dir_all(&dir);
-        let (img, _icc) = decoded.expect("jxl-oxide should decode valid codestream");
+        let (_permit, img, _icc) = decoded.expect("jxl-oxide should decode valid codestream");
         assert!(img.width() > 0 && img.height() > 0);
     }
 

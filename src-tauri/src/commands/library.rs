@@ -77,6 +77,7 @@ pub async fn thumbnail_for(
                 profile,
                 cache_only,
                 Some(&db),
+                Some(&preview_state),
                 refresh.unwrap_or(false),
             )?
             else {

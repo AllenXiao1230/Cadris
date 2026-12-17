@@ -1306,6 +1306,28 @@ dd { margin: 0; color: var(--ink); overflow-wrap: anywhere; }
   padding: 0;
   border-radius: 999px;
 }
+.modal-dialog button.secondary {
+  flex: none;
+  min-height: 34px;
+  padding: 6px 14px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--control);
+  color: var(--ink);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 140ms var(--ease-out), border-color 140ms var(--ease-out);
+}
+.modal-dialog button.secondary:hover:not(:disabled) {
+  background: var(--control-hover);
+  border-color: var(--border-strong);
+}
+.modal-dialog button.secondary:disabled {
+  opacity: .5;
+  cursor: default;
+}
 .modal-actions {
   display: flex;
   justify-content: flex-end;
@@ -1792,7 +1814,7 @@ aside.ingest-sidebar {
   gap: 8px;
   flex-wrap: wrap;
 }
-.ingest-panel-head h3 {
+.ingest-panel-head :is(h2, h3) {
   margin: 0;
   font-size: 13px;
   font-weight: 720;

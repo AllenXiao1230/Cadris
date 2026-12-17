@@ -92,17 +92,29 @@ pub struct Photo {
     pub extension: String,
     pub size: u64,
     pub modified_at: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub camera: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub lens: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub captured_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub exposure: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub aperture: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub iso: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub focal_length: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub exposure_compensation: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub dimensions: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub shooting: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub orientation: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub color_space: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub af_points: Vec<AfFocusPoint>,
@@ -154,8 +166,11 @@ pub struct ReviewSession {
     pub id: String,
     pub started_at: i64,
     pub updated_at: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub paused_at: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub active_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub active_filter: Option<String>,
     pub reviewed_count: usize,
     pub total_count: usize,
@@ -199,6 +214,7 @@ pub struct SyncIssue {
     pub decision: String,
     pub queued_at: i64,
     pub attempts: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
 }
 
@@ -216,6 +232,7 @@ pub struct CacheStatus {
     pub bytes: u64,
     pub files: usize,
     pub limit_mb: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub available_bytes: Option<u64>,
     pub failures: Vec<PreviewFailure>,
 }
@@ -247,6 +264,7 @@ pub struct FaceFocusMetric {
     pub y2: f32,
     pub sharpness_score: u8,
     pub eyes_closed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub eye_open_prob: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub eye_x: Option<f32>,
@@ -266,15 +284,20 @@ pub struct AssistanceResult {
     pub relative_path: String,
     pub blur_hint: bool,
     pub blink_hint: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub exposure_hint: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub similar_group: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub eye_hint: Option<String>,
     pub sharpness_score: u8,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub aesthetic_score: Option<u8>,
     pub quality_score: u8,
     pub face_count: u8,
     pub faces: Vec<FaceFocusMetric>,
     pub recommended_best: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
     pub engine: String,
 }

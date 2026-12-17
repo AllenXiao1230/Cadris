@@ -57,14 +57,16 @@ export function GpuLoupeCanvas({
 
   useEffect(() => {
     const renderer = rendererRef.current;
-    if (!renderer || !image) {
+    if (!renderer || !image || renderer.isContextLost() || !image.complete || image.naturalWidth < 2 || image.naturalHeight < 2) {
       setReady(false);
       return;
     }
     const uploaded = renderer.uploadImage(image, imageKey);
     if (!uploaded) {
       setReady(false);
-      onSupportChange?.(false);
+      if (!renderer.isContextLost()) {
+        onSupportChange?.(false);
+      }
       return;
     }
     const rendered = renderer.render(params);

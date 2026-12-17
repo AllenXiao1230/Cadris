@@ -179,3 +179,65 @@ pub(crate) fn file_blake3_hex(path: &Path) -> Result<String, String> {
     }
     Ok(hasher.finalize().to_hex().to_string())
 }
+
+fn is_noclobber_unsupported(error: &std::io::Error) -> bool {
+    if error.kind() == std::io::ErrorKind::Unsupported {
+        return true;
+    }
+    match error.raw_os_error() {
+        // exFAT / FAT32 / SMB on macOS (ENOTSUP=45, EINVAL=22, EPERM=1) and
+        // Linux (EOPNOTSUPP/ENOTSUP=95, EINVAL=22, ENOSYS=38, EPERM=1) reject
+        // RENAME_EXCL / RENAME_NOREPLACE and hard_link fallback.
+        #[cfg(target_os = "macos")]
+        Some(1 | 22 | 45) => true,
+        #[cfg(target_os = "linux")]
+        Some(1 | 22 | 38 | 95) => true,
+        _ => false,
+    }
+}
+
+/// Persists a `TempPath` without overwriting any existing file or dangling symlink,
+/// falling back gracefully on filesystems (exFAT/FAT32/SMB) that reject atomic noclobber rename.
+pub(crate) fn persist_temp_path_noclobber(
+    temp: tempfile::TempPath,
+    target: &Path,
+) -> std::io::Result<()> {
+    match temp.persist_noclobber(target) {
+        Ok(()) => Ok(()),
+        Err(err) if err.error.kind() == std::io::ErrorKind::AlreadyExists => Err(err.error),
+        Err(err) if is_noclobber_unsupported(&err.error) => match fs::symlink_metadata(target) {
+            Ok(_) => Err(std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                "target already exists",
+            )),
+            Err(meta_err) if meta_err.kind() == std::io::ErrorKind::NotFound => {
+                err.path.persist(target).map_err(|e| e.error)
+            }
+            Err(meta_err) => Err(meta_err),
+        },
+        Err(err) => Err(err.error),
+    }
+}
+
+/// Persists a `NamedTempFile` without overwriting any existing file or dangling symlink,
+/// falling back gracefully on filesystems (exFAT/FAT32/SMB) that reject atomic noclobber rename.
+pub(crate) fn persist_named_temp_noclobber(
+    temp: tempfile::NamedTempFile,
+    target: &Path,
+) -> std::io::Result<()> {
+    match temp.persist_noclobber(target) {
+        Ok(_) => Ok(()),
+        Err(err) if err.error.kind() == std::io::ErrorKind::AlreadyExists => Err(err.error),
+        Err(err) if is_noclobber_unsupported(&err.error) => match fs::symlink_metadata(target) {
+            Ok(_) => Err(std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                "target already exists",
+            )),
+            Err(meta_err) if meta_err.kind() == std::io::ErrorKind::NotFound => {
+                err.file.persist(target).map(|_| ()).map_err(|e| e.error)
+            }
+            Err(meta_err) => Err(meta_err),
+        },
+        Err(err) => Err(err.error),
+    }
+}

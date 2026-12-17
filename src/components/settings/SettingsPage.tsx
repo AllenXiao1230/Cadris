@@ -911,13 +911,14 @@ export function SettingsPage({
         </div>
 
         {onSelectHardwarePreset && (
-          <div className="hardware-preset-row" role="radiogroup" aria-label="硬體映射預設">
+          <div className="hardware-preset-row" role="radiogroup" aria-label="硬體映射預設" onKeyDown={moveRadioFocus}>
             {(["micro-handheld", "standard-gamepad", "custom"] as const).map((presetId) => (
               <button
                 key={presetId}
                 type="button"
                 role="radio"
                 aria-checked={hardwarePreset === presetId}
+                tabIndex={hardwarePreset === presetId ? 0 : -1}
                 className={hardwarePreset === presetId ? "active" : ""}
                 onClick={() => onSelectHardwarePreset(presetId)}
               >

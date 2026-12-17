@@ -742,7 +742,7 @@ export function LoupeView({
             </b>
             <div className="ai-metrics">
               <span>清晰 {assistance.sharpnessScore}</span>
-              {assistance.aestheticScore !== undefined && <span>美學 {assistance.aestheticScore}</span>}
+              {assistance.aestheticScore != null && <span>美學 {assistance.aestheticScore}</span>}
               {assistance.faceCount > 0 && <span>人臉 {assistance.faceCount}</span>}
             </div>
             {(assistance.summary || assistance.blurHint || assistance.exposureHint || assistance.similarGroup) && (

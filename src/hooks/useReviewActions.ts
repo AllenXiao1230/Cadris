@@ -227,8 +227,10 @@ export function useReviewActions({
       await tauriApi.restoreHistoryEntry(root, entry.id);
       if (targetPaths.length > 1) {
         const siblingPaths = targetPaths.filter((path) => path !== current.relativePath);
-        await tauriApi.saveDecisionsBatch(root, siblingPaths, entry.previousDecision);
-        await tauriApi.saveRatingsBatch(root, siblingPaths, entry.previousRating);
+        await Promise.all([
+          tauriApi.saveDecisionsBatch(root, siblingPaths, entry.previousDecision),
+          tauriApi.saveRatingsBatch(root, siblingPaths, entry.previousRating),
+        ]);
       }
       if (libraryGenerationRef.current !== libGen) return;
       updatePhotos({ paths: targetPaths, patch: { decision: entry.previousDecision, rating: entry.previousRating } });

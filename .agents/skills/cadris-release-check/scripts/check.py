@@ -2,13 +2,29 @@
 import argparse
 import hashlib
 import json
+import os
 import re
+import ssl
 import tomllib
 from pathlib import Path
 from urllib.parse import quote
 from urllib.request import urlopen
 
 REPO = "AllenXiao1230/Cadris"
+
+
+def _ssl_context():
+    if os.environ.get("SSL_CERT_FILE"):
+        return ssl.create_default_context()
+    try:
+        import certifi
+        return ssl.create_default_context(cafile=certifi.where())
+    except ImportError:
+        pass
+    mac_ca = Path("/etc/ssl/cert.pem")
+    if mac_ca.is_file():
+        return ssl.create_default_context(cafile=str(mac_ca))
+    return ssl.create_default_context()
 
 
 def local_version():
@@ -38,15 +54,16 @@ def checksums(data):
 
 
 def published(version):
+    ctx = _ssl_context()
     tag = "v" + version
     api = f"https://api.github.com/repos/{REPO}/releases/tags/{quote(tag, safe='')}"
-    with urlopen(api, timeout=30) as response:
+    with urlopen(api, timeout=30, context=ctx) as response:
         release = json.load(response)
     if release["tag_name"] != tag or release["draft"]:
         raise ValueError("Unexpected release tag or draft")
     assets = {a["name"]: a for a in release["assets"]}
     manifest = assets.pop("SHA256SUMS.txt")
-    with urlopen(manifest["browser_download_url"], timeout=30) as response:
+    with urlopen(manifest["browser_download_url"], timeout=30, context=ctx) as response:
         hashes = checksums(response.read().decode("utf-8"))
     suffixes = ("aarch64.dmg", "x64-setup.exe",
                 "x64_en-US.msi", "amd64.AppImage", "amd64.deb")
@@ -60,7 +77,7 @@ def published(version):
         raise ValueError(f"Manifest differs from assets: {sorted(hashes.keys() ^ assets.keys())}")
     downloaded_text = {}
     for name, asset in sorted(assets.items()):
-        with urlopen(asset["browser_download_url"], timeout=90) as response:
+        with urlopen(asset["browser_download_url"], timeout=90, context=ctx) as response:
             if name == "latest.json" or name.endswith(".sig"):
                 raw = response.read()
                 digest = hashlib.sha256(raw).hexdigest()

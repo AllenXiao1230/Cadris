@@ -490,3 +490,91 @@ fn late_scan_cannot_replace_the_current_plan() {
     assert!(state.reserve_plan(&current).is_some());
     assert!(state.reserve_plan(&old).is_none());
 }
+
+#[test]
+fn retry_clears_stale_warnings_and_cancel_during_retry_preserves_retryability() {
+    let base = unique_temp_dir("retry-cancel-warnings");
+    let card_a = base.join("card-a");
+    let primary = base.join("primary");
+    let secondary_blocker = base.join("secondary");
+
+    let jpg_1 = minimal_jpeg_with_exif("2026:12:16 14:00:00", "11");
+    write_test_file(&card_a.join("DCIM/DSC00001.JPG"), &jpg_1, 1_797_429_600);
+    fs::write(&secondary_blocker, b"blocker").unwrap();
+
+    let sources = vec![IngestSourceInput {
+        id: "card-a".into(),
+        label: "CardA".into(),
+        path: card_a.to_string_lossy().into_owned(),
+        removable: true,
+        offset_seconds: 0,
+    }];
+    let (cached_scan, _) = scan_sources("scan-rcw".into(), &sources).unwrap();
+    let req = IngestPlanRequest {
+        scan_id: "scan-rcw".into(),
+        sources,
+        camera_offsets: HashMap::new(),
+        primary_destination: primary.to_string_lossy().into_owned(),
+        secondary_destination: Some(secondary_blocker.to_string_lossy().into_owned()),
+        include_videos: false,
+        include_sidecars: false,
+        rename_mode: IngestRenameMode::TimestampSubsec,
+        custom_template: String::new(),
+        prefix: String::new(),
+        job_name: String::new(),
+        seq_digits: 4,
+        start_seq: 1,
+        continue_seq_from_ledger: false,
+        ext_case: IngestExtCase::Keep,
+        folder_mode: IngestFolderMode::Date,
+        custom_folder_template: String::new(),
+        skip_duplicates: true,
+        verify_mode: IngestVerifyMode::ReadBack,
+        hdd_serial_write: false,
+        auto_eject: false,
+    };
+
+    let mut plan = build_ingest_plan("plan-rcw".into(), &cached_scan, req).unwrap();
+    for s in &mut plan.summary.spaces {
+        s.sufficient = true;
+    }
+
+    let mut completed = execute_ingest_plan(
+        "job-rcw".into(),
+        &plan,
+        Arc::new(AtomicBool::new(false)),
+        None,
+    )
+    .unwrap();
+    assert_eq!(completed.result.failed_entries.len(), 1);
+    completed
+        .result
+        .warnings
+        .push("無法保存備份帳本：模擬前次暫時錯誤".into());
+    let original_error = completed.result.failed_entries[0].error.clone();
+
+    // Cancelling a retry must preserve the original failure reason and MUST NOT poison `cancelled = true`
+    // so the user can still retry again once the blocker is cleared.
+    let cancelled_retry =
+        retry_failed_entries(&completed, Arc::new(AtomicBool::new(true)), None).unwrap();
+    assert!(!cancelled_retry.result.cancelled);
+    assert_eq!(cancelled_retry.result.failed_entries.len(), 1);
+    assert_eq!(
+        cancelled_retry.result.failed_entries[0].error,
+        original_error
+    );
+    assert!(cancelled_retry.result.safe_to_eject_sources.is_empty());
+
+    // Now clear the blocker and retry from `cancelled_retry` -> succeeds cleanly with cleared warnings!
+    fs::remove_file(&secondary_blocker).unwrap();
+    let recovered =
+        retry_failed_entries(&cancelled_retry, Arc::new(AtomicBool::new(false)), None).unwrap();
+    assert!(recovered.result.failed_entries.is_empty());
+    assert!(recovered.result.warnings.is_empty());
+    assert_eq!(
+        recovered.result.safe_to_eject_sources,
+        vec!["card-a".to_string()]
+    );
+
+    let _ = fs::remove_dir_all(&base);
+}

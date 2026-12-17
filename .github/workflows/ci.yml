@@ -187,8 +187,15 @@ jobs:
         run: |
           pnpm exec playwright install webkit
           pnpm exec playwright test --grep 'Retina loupe|fits a full-size|fits tall|pans a zoomed photo' --workers=1
-      - name: Build Tauri bundles (macOS)
-        if: matrix.os == 'macos-latest'
+      - name: Build Tauri binary (macOS, non-release)
+        if: matrix.os == 'macos-latest' && needs.detect.outputs.should_release != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          export APPLE_SIGNING_IDENTITY="-"
+          pnpm tauri build --target ${{ matrix.target }} --no-bundle
+      - name: Build Tauri release bundles (macOS)
+        if: matrix.os == 'macos-latest' && needs.detect.outputs.should_release == 'true'
         shell: bash
         env:
           GH_REPO: ${{ github.repository }}

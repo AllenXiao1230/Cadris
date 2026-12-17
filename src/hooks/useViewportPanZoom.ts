@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useCallback, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { LOUPE_MAX_ACTUAL_SCALE, LOUPE_MIN_SCALE } from "../lib/constants";
 import { measureLoupe } from "../lib/loupe";
 
@@ -13,27 +13,12 @@ const clampComparePan = (pan: { x: number; y: number }) => ({
 export function useViewportPanZoom() {
   const [loupeScale, setLoupeScale] = useState(LOUPE_MIN_SCALE);
   const [loupePan, setLoupePan] = useState({ x: 0, y: 0 });
-  const [loupeInteracting, setLoupeInteracting] = useState(false);
   const [compareZoom, setCompareZoom] = useState(false);
   const [comparePan, setComparePan] = useState({ x: 0, y: 0 });
 
   const loupeStageRef = useRef<HTMLDivElement>(null);
   const loupePointerRef = useRef<PointerOrigin | null>(null);
   const comparePointerRef = useRef<PointerOrigin | null>(null);
-  const interactTimerRef = useRef<number | null>(null);
-
-  const pulseLoupeInteraction = useCallback(() => {
-    setLoupeInteracting(true);
-    if (interactTimerRef.current !== null) window.clearTimeout(interactTimerRef.current);
-    interactTimerRef.current = window.setTimeout(() => {
-      interactTimerRef.current = null;
-      if (!loupePointerRef.current) setLoupeInteracting(false);
-    }, 240);
-  }, []);
-
-  useEffect(() => () => {
-    if (interactTimerRef.current !== null) window.clearTimeout(interactTimerRef.current);
-  }, []);
 
   const clampLoupePan = useCallback((pan: { x: number; y: number }, scale: number) => {
     const stage = loupeStageRef.current;
@@ -58,22 +43,19 @@ export function useViewportPanZoom() {
       : Math.max(LOUPE_MIN_SCALE, Math.min(maxScale, Math.round(clamped * 100) / 100));
     setLoupeScale(nextScale);
     setLoupePan((pan) => clampLoupePan(pan, nextScale));
-    pulseLoupeInteraction();
-  }, [clampLoupePan, getLoupeMaxScale, pulseLoupeInteraction]);
+  }, [clampLoupePan, getLoupeMaxScale]);
 
   const setLoupeNativeScale = useCallback((value: number) => {
     const maxScale = getLoupeMaxScale();
     const nextScale = Math.max(LOUPE_MIN_SCALE, Math.min(maxScale, value));
     setLoupeScale(nextScale);
     setLoupePan((pan) => clampLoupePan(pan, nextScale));
-    pulseLoupeInteraction();
-  }, [clampLoupePan, getLoupeMaxScale, pulseLoupeInteraction]);
+  }, [clampLoupePan, getLoupeMaxScale]);
 
   const resetLoupe = useCallback(() => {
     setLoupeScale(LOUPE_MIN_SCALE);
     setLoupePan({ x: 0, y: 0 });
-    pulseLoupeInteraction();
-  }, [pulseLoupeInteraction]);
+  }, []);
 
   const toggleLoupeDetail = useCallback(() => {
     const stage = loupeStageRef.current;
@@ -105,8 +87,7 @@ export function useViewportPanZoom() {
     const offsetY = (0.5 - clampedY) * size.nativeHeight * size.fit * nativeScale;
     setLoupeScale(nativeScale);
     setLoupePan(clampLoupePan({ x: offsetX, y: offsetY }, nativeScale));
-    pulseLoupeInteraction();
-  }, [clampLoupePan, pulseLoupeInteraction, updateLoupeScale]);
+  }, [clampLoupePan, updateLoupeScale]);
 
   const startLoupePan = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
     if (loupeScale <= LOUPE_MIN_SCALE) return;
@@ -116,7 +97,6 @@ export function useViewportPanZoom() {
       // Synthetic or detached pointer events may reject capture.
     }
     loupePointerRef.current = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, originX: loupePan.x, originY: loupePan.y };
-    setLoupeInteracting(true);
   }, [loupeScale, loupePan.x, loupePan.y]);
 
   const moveLoupePan = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
@@ -135,15 +115,13 @@ export function useViewportPanZoom() {
       } catch {
         // Ignore capture release errors.
       }
-      pulseLoupeInteraction();
     }
-  }, [pulseLoupeInteraction]);
+  }, []);
 
   const nudgeLoupePan = useCallback((offset: { x: number; y: number }) => {
     if (loupeScale <= LOUPE_MIN_SCALE) return;
     setLoupePan((pan) => clampLoupePan({ x: pan.x + offset.x, y: pan.y + offset.y }, loupeScale));
-    pulseLoupeInteraction();
-  }, [clampLoupePan, loupeScale, pulseLoupeInteraction]);
+  }, [clampLoupePan, loupeScale]);
 
   const startComparePan = useCallback((event: ReactPointerEvent<HTMLElement>) => {
     if (!compareZoom) return;
@@ -187,7 +165,6 @@ export function useViewportPanZoom() {
   return {
     loupeScale,
     loupePan,
-    loupeInteracting,
     loupeStageRef,
     updateLoupeScale,
     setLoupeNativeScale,

@@ -193,13 +193,24 @@ pub fn open_manifest(root: &Path) -> Result<Connection, String> {
         return Err("拒絕存取圖庫外部的 .cadris 目錄".into());
     }
     let db_path = canonical_state.join("manifest.sqlite");
-    if let Ok(meta) = fs::symlink_metadata(&db_path) {
-        if meta.file_type().is_symlink() {
-            return Err("拒絕開啟符號連結指向的 manifest.sqlite".into());
+    for companion in [
+        "manifest.sqlite",
+        "manifest.sqlite-wal",
+        "manifest.sqlite-shm",
+        "manifest.sqlite-journal",
+    ] {
+        let candidate = canonical_state.join(companion);
+        if let Ok(meta) = fs::symlink_metadata(&candidate) {
+            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                return Err(format!("拒絕開啟符號連結或無效的 {companion}"));
+            }
         }
     }
     let connection =
         Connection::open(db_path).map_err(|error| format!("無法開啟 Cadris 圖庫資料：{error}"))?;
+    connection
+        .busy_timeout(std::time::Duration::from_millis(3000))
+        .map_err(|error| format!("無法設定 Cadris 圖庫等待逾時：{error}"))?;
     let current_version: u32 = connection
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .map_err(|error| format!("無法讀取 Cadris 圖庫版本：{error}"))?;
@@ -210,8 +221,7 @@ pub fn open_manifest(root: &Path) -> Result<Connection, String> {
         .execute_batch(
             "PRAGMA journal_mode = WAL;
              PRAGMA synchronous = NORMAL;
-             PRAGMA foreign_keys = ON;
-             PRAGMA busy_timeout = 3000;",
+             PRAGMA foreign_keys = ON;",
         )
         .map_err(|error| format!("無法設定 Cadris 圖庫資料：{error}"))?;
     if current_version < MANIFEST_SCHEMA_VERSION {

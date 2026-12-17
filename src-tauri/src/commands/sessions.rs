@@ -185,10 +185,28 @@ pub async fn create_review_snapshot(
         });
         let content =
             serde_json::to_string_pretty(&state).map_err(|error| error.to_string())?;
-        let directory = root_path.join(".cadris").join("snapshots");
+        let canonical_root =
+            fs::canonicalize(&root_path).map_err(|_| "找不到目前圖庫資料夾".to_string())?;
+        let state_dir = root_path.join(".cadris");
+        if let Ok(meta) = fs::symlink_metadata(&state_dir) {
+            if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                return Err("拒絕使用符號連結或無效的 .cadris 目錄".into());
+            }
+        }
+        let directory = state_dir.join("snapshots");
+        if let Ok(meta) = fs::symlink_metadata(&directory) {
+            if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                return Err("拒絕使用符號連結或無效的快照目錄".into());
+            }
+        }
         fs::create_dir_all(&directory)
             .map_err(|error| format!("無法建立快照資料夾：{error}"))?;
-        let file_path = directory.join(format!("{id}.json"));
+        let canonical_dir =
+            fs::canonicalize(&directory).map_err(|_| "無法驗證快照目錄位置".to_string())?;
+        if !canonical_dir.starts_with(&canonical_root) {
+            return Err("拒絕存取圖庫外部的快照目錄".into());
+        }
+        let file_path = canonical_dir.join(format!("{id}.json"));
         fs::write(&file_path, &content).map_err(|error| format!("無法寫入快照：{error}"))?;
         if let Err(error) = db.with_manifest(&root_path, |connection, _| {
             connection

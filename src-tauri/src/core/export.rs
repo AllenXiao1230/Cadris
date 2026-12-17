@@ -1467,6 +1467,7 @@ pub fn import_external_decisions_impl(
                     .and_then(|v| v.as_str())
                     .unwrap_or(&existing.note)
                     .chars()
+                    .filter(|ch| !ch.is_control() || matches!(ch, '\n' | '\r' | '\t'))
                     .take(MAX_NOTE_CHARS)
                     .collect();
                 let keywords: Vec<String> = entry
@@ -1487,9 +1488,26 @@ pub fn import_external_decisions_impl(
                             .collect()
                     })
                     .unwrap_or_else(|| existing.keywords.clone());
+                let clean_iptc_field = |value: Option<String>| -> Option<String> {
+                    value.and_then(|raw| {
+                        let cleaned: String = raw
+                            .trim()
+                            .chars()
+                            .filter(|ch| !ch.is_control())
+                            .take(256)
+                            .collect();
+                        (!cleaned.is_empty()).then_some(cleaned)
+                    })
+                };
                 let iptc: PhotoIptc = entry
                     .get("iptc")
                     .and_then(|v| serde_json::from_value::<PhotoIptc>(v.clone()).ok())
+                    .map(|raw| PhotoIptc {
+                        creator: clean_iptc_field(raw.creator),
+                        copyright: clean_iptc_field(raw.copyright),
+                        city: clean_iptc_field(raw.city),
+                        country: clean_iptc_field(raw.country),
+                    })
                     .unwrap_or_else(|| existing.iptc.clone());
                 updates.push(ImportedDecisionRow {
                     relative_path: rel.to_string(),

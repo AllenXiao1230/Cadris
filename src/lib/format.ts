@@ -11,8 +11,8 @@ export const bytes = (value: number) =>
       ? `${(value / (1024 * 1024)).toFixed(1)} MB`
       : `${Math.max(1, Math.round(value / 1024))} KB`;
 
-export const formatStorageBytes = (value?: number) => {
-  if (value === undefined) return "無法讀取";
+export const formatStorageBytes = (value?: number | null) => {
+  if (value == null) return "無法讀取";
   if (value >= 1024 ** 3) return `${(value / 1024 ** 3).toFixed(1)} GB`;
   if (value >= 1024 ** 2) return `${Math.round(value / 1024 ** 2)} MB`;
   if (value >= 1024) return `${Math.round(value / 1024)} KB`;

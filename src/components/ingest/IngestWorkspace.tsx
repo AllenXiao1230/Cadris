@@ -211,10 +211,11 @@ export function IngestWorkspace({
           <aside className="ingest-sidebar" aria-label="來源記憶卡與預設集">
             <section className="ingest-panel">
               <div className="ingest-panel-head">
-                <h3>工作流預設集</h3>
+                <h2>工作流預設集</h2>
                 <button
                   type="button"
                   className="ingest-mini-btn"
+                  aria-expanded={showPresetForm}
                   disabled={running}
                   onClick={() => setShowPresetForm((v) => !v)}
                 >
@@ -275,7 +276,7 @@ export function IngestWorkspace({
 
             <section className="ingest-panel">
               <div className="ingest-panel-head">
-                <h3>來源記憶卡（{selectedSourceIds.length} / {sources.length}）</h3>
+                <h2>來源記憶卡（{selectedSourceIds.length} / {sources.length}）</h2>
                 <div className="ingest-panel-actions">
                   <button
                     type="button"
@@ -366,10 +367,11 @@ export function IngestWorkspace({
             {/* Multi-Camera / Per-Card Clock Sync */}
             <section className="ingest-panel">
               <div className="ingest-panel-head">
-                <h3>多機時差校正（Clock Sync）</h3>
+                <h2>多機時差校正（Clock Sync）</h2>
                 <button
                   type="button"
                   className="ingest-mini-btn"
+                  aria-expanded={clockSyncOpen}
                   disabled={running}
                   onClick={() => setClockSyncOpen((v) => !v)}
                 >
@@ -491,7 +493,7 @@ export function IngestWorkspace({
                 {running && progress && (
                   <section className="ingest-panel">
                     <div className="ingest-panel-head">
-                      <h3>正在並行讀取備份…</h3>
+                      <h2>正在並行讀取備份…</h2>
                       <span className="ingest-live-rate">
                         {formatSpeed(progress.speedBps)} · 預估剩餘 {formatEta(progress.etaSeconds)}
                       </span>
@@ -514,7 +516,11 @@ export function IngestWorkspace({
                             <strong>{card.label}</strong>
                             <span>{formatSpeed(card.speedBps)} · {card.phase === "verifying" ? "回讀校驗中" : card.phase === "done" ? "完成" : "讀取中"}</span>
                           </div>
-                          <progress value={card.copiedBytes} max={Math.max(1, card.totalBytes)} />
+                          <progress
+                            aria-label={`${card.label} 備份進度`}
+                            value={card.copiedBytes}
+                            max={Math.max(1, card.totalBytes)}
+                          />
                           <small>
                             完成 {card.completedFiles}/{card.totalFiles}
                             {card.skippedFiles > 0 ? ` · 略過 ${card.skippedFiles}` : ""}
@@ -558,7 +564,7 @@ export function IngestWorkspace({
 
                     <section className="ingest-panel">
                       <div className="ingest-panel-head">
-                        <h3>各目的地結果</h3>
+                        <h2>各目的地結果</h2>
                       </div>
                       <div className="ingest-dest-results">
                         {lastResult.destinations.map((dest) => (
@@ -579,7 +585,7 @@ export function IngestWorkspace({
                     {lastResult.failedEntries.length > 0 && (
                       <section className="ingest-panel ingest-error-panel">
                         <div className="ingest-panel-head">
-                          <h3>失敗清單（安全退卡已鎖定）</h3>
+                          <h2>失敗清單（安全退卡已鎖定）</h2>
                           <button type="button" className="ingest-mini-btn active" disabled={lastResult.cancelled} onClick={onRetryFailed}>
                             僅補傳失敗目的地（{lastResult.failedEntries.length}）
                           </button>
@@ -597,7 +603,7 @@ export function IngestWorkspace({
 
                     <section className="ingest-panel">
                       <div className="ingest-panel-head">
-                        <h3>安全退出記憶卡與報表匯出</h3>
+                        <h2>安全退出記憶卡與報表匯出</h2>
                       </div>
                       <div className="ingest-post-actions">
                         {sources
@@ -638,7 +644,7 @@ export function IngestWorkspace({
                 {/* Destinations */}
                 <section className="ingest-panel">
                   <div className="ingest-panel-head">
-                    <h3>備份目的地（主、副同步寫入）</h3>
+                    <h2>備份目的地（主、副同步寫入）</h2>
                   </div>
                   <div className="ingest-dest-grid">
                     <div className="ingest-dest-field">
@@ -692,7 +698,7 @@ export function IngestWorkspace({
                 {/* Rename & Folder Engine */}
                 <section className="ingest-panel">
                   <div className="ingest-panel-head">
-                    <h3>拍攝時間重命名與資料夾整理</h3>
+                    <h2>拍攝時間重命名與資料夾整理</h2>
                     <span className="ingest-tag">RAW + JPG + XMP 同號配對保護</span>
                   </div>
 
@@ -856,7 +862,7 @@ export function IngestWorkspace({
                 {/* Safety, Verification & Media Toggles */}
                 <section className="ingest-panel">
                   <div className="ingest-panel-head">
-                    <h3>完整性校驗、檔案類型與安全選項</h3>
+                    <h2>完整性校驗、檔案類型與安全選項</h2>
                   </div>
                   <label className="modal-select-field">
                     <span>校驗等級</span>
@@ -954,7 +960,7 @@ export function IngestWorkspace({
                 {/* Live Dry-Run Rename Preview */}
                 <section className="ingest-panel">
                   <div className="ingest-panel-head">
-                    <h3>即時改名預覽（Dry-Run）</h3>
+                    <h2>即時改名預覽（Dry-Run）</h2>
                     <div className="ingest-preview-badges">
                       {scanningSources && <span className="ingest-tag">掃描記憶卡中…</span>}
                       {planning && <span className="ingest-tag">計算預覽中…</span>}
@@ -993,10 +999,10 @@ export function IngestWorkspace({
                       <table className="ingest-preview-table">
                         <thead>
                           <tr>
-                            <th>來源卡</th>
-                            <th>原檔 → 新路徑</th>
-                            <th>校正時間</th>
-                            <th>狀態</th>
+                            <th scope="col">來源卡</th>
+                            <th scope="col">原檔 → 新路徑</th>
+                            <th scope="col">校正時間</th>
+                            <th scope="col">狀態</th>
                           </tr>
                         </thead>
                         <tbody>

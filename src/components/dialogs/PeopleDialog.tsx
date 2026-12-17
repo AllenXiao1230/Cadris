@@ -84,6 +84,7 @@ export function PeopleDialog({
     <div className="modal-backdrop" role="presentation" onMouseDown={onClose}>
       <div
         ref={dialogRef}
+        data-glass-host=""
         className="modal-dialog people-dialog"
         role="dialog"
         aria-modal="true"

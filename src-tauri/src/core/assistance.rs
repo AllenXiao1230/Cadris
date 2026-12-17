@@ -1273,7 +1273,7 @@ pub fn analyze_library_assistance_with_semantic(
         let (tx, rx) = mpsc::sync_channel::<PreparedWorkItem>(AI_BATCH_SIZE * 2);
         let root_owned = root_path.to_path_buf();
         let producer_models = loaded_models.clone();
-        let producer_face_session = face_id_session.clone();
+        let producer_face_session = face_id_session;
 
         let producer = std::thread::spawn(move || {
             AI_POOL.install(|| {
