@@ -197,11 +197,19 @@ pub fn unique_library_paths(root: &Path, paths: Vec<String>) -> Result<Vec<Strin
 }
 
 pub(crate) fn file_blake3_hex(path: &Path) -> Result<String, String> {
+    file_blake3_hex_checked(path, || Ok(()))
+}
+
+pub(crate) fn file_blake3_hex_checked(
+    path: &Path,
+    check: impl Fn() -> Result<(), String>,
+) -> Result<String, String> {
     use std::io::Read;
     let mut file = fs::File::open(path).map_err(|error| format!("無法讀取檔案：{error}"))?;
     let mut hasher = blake3::Hasher::new();
     let mut buffer = [0u8; 64 * 1024];
     loop {
+        check()?;
         let read = file
             .read(&mut buffer)
             .map_err(|error| format!("無法驗證檔案：{error}"))?;

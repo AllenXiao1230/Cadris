@@ -969,7 +969,7 @@ export function SettingsPage({
         <section id="settings-version" tabIndex={-1}>
           <div className="settings-section-heading">
             <SettingsHelp title="版本與更新">
-              <p>只有按下「檢查更新」時，Cadris 才會連線至 GitHub Releases 查詢版本。</p>
+              <p>每次啟動時，Cadris 會在背景向 GitHub Releases 檢查正式版。有新版本時才會提醒。檢查不會上傳照片、圖庫或備份紀錄，也不會自動安裝。</p>
             </SettingsHelp>
             <div>
               <button type="button" disabled={checkingUpdate || installingUpdate} onClick={onCheckUpdate}>

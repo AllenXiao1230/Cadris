@@ -100,7 +100,7 @@ Cadris/
 │       │   ├── midi.rs                # 跨平台原生 MIDI 輸入（macOS CoreMIDI / Windows WinMM via midir，Linux CI 零額外相依）
 │       │   ├── secondary.rs           # 雙螢幕獨立審片預覽視窗管理與即時狀態同步
 │       │   ├── semantic.rs            # 選配離線 SigLIP 2 Base INT8 ONNX（Apache 2.0）、tokenizers 1.0 多語分詞、SQLite f16 向量快取、Rayon 記憶體檢索／以圖找相似／快取稀疏鄰居視覺聚類
-│       │   └── updater.rs             # 手動 opt-in GitHub Releases 語意版本比對與安全開啟發行頁面
+│       │   └── updater.rs             # 啟動及手動檢查 GitHub Releases 語意版本與安全開啟發行頁面
 │       └── tests.rs                   # Rust 單元與整合測試
 ├── docs/
 │   ├── product.md                     # 產品定位、工作流與互動原則
@@ -190,7 +190,7 @@ Cadris 採「前端管理檢視與互動狀態、Rust 負責檔案系統與持�
 | `commands::tools` | `set_cache_limit` | 調整快取上限（256 MB–16 GB）並立即修剪超額檔案 |
 | `commands::tools` | `clear_thumbnail_cache` | 清除記憶體預覽 token 與 `.cadris/thumbnails/` 衍生快取 |
 | `commands::tools` | `export_report_file` | 將審片統計與交片報告匯出為 `.md` 或 `.json` 檔案 |
-| `commands::tools` | `check_app_update` | 使用者手動點擊時查詢 GitHub Releases 並比對語意版本 |
+| `commands::tools` | `check_app_update` | 主視窗啟動或使用者手動檢查時查詢 GitHub Releases 並比對語意版本 |
 | `commands::tools` | `open_release_url` | 驗證官方白名單後於系統瀏覽器開啟指定發行頁 |
 | `commands::tools` | `open_secondary_display` | 開啟獨立雙螢幕預覽視窗並自動定位至副螢幕 |
 | `commands::tools` | `close_secondary_display` | 關閉雙螢幕預覽視窗 |
@@ -209,6 +209,10 @@ Cadris 採「前端管理檢視與互動狀態、Rust 負責檔案系統與持�
 | `commands::ingest` | `preview_ingest_plan` | 依 scanId、偏移及目的地建立預覽與 planId |
 | `commands::ingest` | `compare_clock_sync_shots` | 比較兩張參考照的拍攝時間 |
 | `commands::ingest` | `start_ingest_job` | 以有效的 planId 啟動備份 |
+| `commands::ingest` | `list_pending_ingests` | 讀取本機未結案批次摘要，損壞的批次顯示錯誤 |
+| `commands::ingest` | `preview_ingest_recovery` | 按 jobId 核對原裝置、來源、容量與主副碟內容，回傳各檔狀態和 token |
+| `commands::ingest` | `resume_ingest_job` | 重建計畫並核對 jobId 與 token，僅補缺檔，強制回讀且停用自動退卡 |
+| `commands::ingest` | `forget_pending_ingest` | 移除指定 jobId 在本機的快照與進度紀錄 |
 | `commands::ingest` | `retry_failed_ingest` | 補傳未取消批次中失敗的目的地 |
 | `commands::ingest` | `cancel_ingest_job` | 通知執行中的批次取消，已提交的檔案保留 |
 | `commands::ingest` | `eject_ingest_volume` | 核對 jobId、sourceId、退卡資格與目前裝置後退出 |
@@ -227,6 +231,12 @@ Cadris 採「前端管理檢視與互動狀態、Rust 負責檔案系統與持�
 未選項包含媒體開關略過的檔案。部分卡不允許自動退卡或列入 safeToEjectSources。回讀驗證完整且無中斷、失敗與警告時，partialVerifiedSources 才提供該卡剩餘檔數。部分退卡需明確傳入 confirmPartial 並重新核對裝置。授予退卡資格與執行手動退卡時，系統會將支援的媒體相對路徑、大小及修改時間與原掃描清單比較。這項檢查補充傳輸時的完整雜湊與回讀校驗，不會再次逐位元組讀取整張卡。任何一張卡有排除項時，整批停用自動退卡。
 
 備份、補傳、建立子資料夾與退卡共用互斥操作狀態。補傳後會用該批所有成功紀錄更新各目的地帳本。無法解析或版本過新的帳本保留原檔，禁止以空帳本取代。Markdown 報告記錄各卡未納入的檔數，與傳輸失敗筆數分開。
+
+### 未完成批次與更新
+
+主視窗啟動時讀取本機未完成批次數量，並在背景呼叫一次 `check_app_update`。僅有較新正式版才顯示提醒。掃描、儲存、備份或其他對話框結束後才顯示。安裝更新與執行備份共用互斥狀態，安裝須由使用者發起。
+
+新批次在第一筆寫入前將版本化計畫同步至應用程式本機資料目錄的 `ingest-recovery`。每批 `.pending` 保存路徑、來源清單、選取、雜湊與目標規劃，`.progress` 記錄逐檔結果。這些檔案只供本機使用，含有使用者的路徑資訊。快照的 BLAKE3 用於偵測損壞。跨程序使用檔案鎖避免同時恢復、開始或刪除。恢復時重新驗證裝置、目錄、檔案和略過證據。預覽與確認都以實際磁碟內容為準。詳見[恢復規劃與驗收](ingest-recovery-plan.md)。
 
 ### 後端事件
 

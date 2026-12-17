@@ -9,6 +9,7 @@ import {
   type MouseEvent as ReactMouseEvent,
   type UIEvent as ReactUIEvent,
 } from "react";
+import { UpdateAvailableDialog } from "./components/dialogs/UpdateAvailableDialog";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open, save } from "@tauri-apps/plugin-dialog";
@@ -279,6 +280,7 @@ export default function App() {
   const [recordingHardwareAction, setRecordingHardwareAction] = useState<HardwareAction | null>(null);
   const [secondaryOpen, setSecondaryOpen] = useState(false);
   const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(null);
+  const [updateReminder, setUpdateReminder] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [installingUpdate, setInstallingUpdate] = useState(false);
   const [updateError, setUpdateError] = useState<string | null>(null);
@@ -1739,8 +1741,25 @@ export default function App() {
     };
   }, [secondaryOpen, current, buildSecondaryPayload]);
 
+  // StrictMode replays effects. Reuse one request for this main-window lifetime.
+  const startupRequest = useRef<Promise<AppUpdateInfo> | null>(null);
+  useEffect(() => {
+    let current = true;
+    setCheckingUpdate(true);
+    startupRequest.current ??= tauriApi.checkAppUpdate();
+    void startupRequest.current.then(info => {
+      if (!current || !info) return;
+      setUpdateInfo(info);
+      if (info.hasUpdate && info.latestVersion) setUpdateReminder(true);
+    }).catch(() => {
+      // Offline startup is normal. Only report errors from explicit checks.
+    }).finally(() => { if (current) setCheckingUpdate(false); });
+    return () => { current = false; };
+  }, []);
+
   const checkForUpdates = useCallback(async () => {
     if (checkingUpdate) return;
+    setUpdateReminder(false);
     setCheckingUpdate(true);
     setUpdateError(null);
     try {
@@ -1762,6 +1781,7 @@ export default function App() {
     setUpdateError(null);
     try {
       const msg = await tauriApi.installAppUpdate();
+      setUpdateReminder(false);
       notify(msg);
     } catch (error) {
       const message = String(error);
@@ -1842,6 +1862,11 @@ export default function App() {
     },
   });
 
+  const dialogOpen = ingest.panel !== null || aiBatchDialogOpen || copyPicksOpen || analyticsOpen ||
+    peopleDialogOpen || iptcDialogOpen || proofingPackOpen;
+  const backupBusy = ingest.running || ingest.checkingRecovery || ingest.creatingFolder;
+  const showUpdate = updateReminder && updateInfo?.hasUpdate && !settings && !commandPaletteOpen &&
+    !dialogOpen && !backupBusy && !scanning && !saving;
   const ingestProgressPercent = useMemo(() => {
     if (!ingest.running || !ingest.progress || ingest.progress.totalBytes <= 0) return null;
     return Math.min(100, Math.round((ingest.progress.copiedBytes / ingest.progress.totalBytes) * 100));
@@ -2058,7 +2083,7 @@ export default function App() {
   } = useHardwareController({
     enabled: hardwareEnabled,
     bindings: hardwareBindings,
-    suppressed: workspace !== "cull" || settings || commandPaletteOpen || aiBatchDialogOpen || copyPicksOpen || analyticsOpen || peopleDialogOpen || iptcDialogOpen || proofingPackOpen,
+    suppressed: workspace !== "cull" || settings || commandPaletteOpen || dialogOpen || Boolean(showUpdate),
     onAction: handleHardwareAction,
     onAnalogPan: (dx, dy) => {
       if (view === "loupe" && loupeScale > 1) nudgeLoupePan({ x: dx, y: dy });
@@ -2102,7 +2127,7 @@ export default function App() {
     settings,
     onCloseSettings: closeSettings,
     commandPaletteOpen,
-    modalOpen: ingest.panel !== null || aiBatchDialogOpen || copyPicksOpen || analyticsOpen || peopleDialogOpen || iptcDialogOpen || proofingPackOpen,
+    modalOpen: dialogOpen || Boolean(showUpdate),
     onToggleCommandPalette: () => setCommandPaletteOpen((openState) => !openState),
     onToggleFilmstrip: toggleFilmstrip,
     onToggleClipping: () => setShowClipping((on) => {
@@ -2151,6 +2176,7 @@ export default function App() {
         workspace={workspace}
         onSelectWorkspace={(next) => switchWorkspace(next)}
         ingestStatus={{
+          pendingCount: ingest.pending.length,
           running: ingest.running,
           percent: ingestProgressPercent,
           detectedCards: ingest.volumes.length,
@@ -2418,7 +2444,7 @@ export default function App() {
             installingUpdate={installingUpdate}
             updateError={updateError}
             onCheckUpdate={() => void checkForUpdates()}
-            onInstallUpdate={() => void installSignedUpdate()}
+            onInstallUpdate={backupBusy ? undefined : () => void installSignedUpdate()}
             onOpenReleasePage={(url) => void openReleasePage(url)}
           />
         </Suspense>
@@ -2741,6 +2767,12 @@ export default function App() {
             onClose={() => setIptcDialogOpen(false)}
           />
         </Suspense>
+      )}
+
+      {showUpdate && updateInfo && (
+        <UpdateAvailableDialog info={updateInfo} error={updateError} installing={installingUpdate}
+          onDismiss={() => setUpdateReminder(false)} onInstall={() => void installSignedUpdate()}
+          onDownload={url => void openReleasePage(url)} />
       )}
 
       {dragOverLibrary && (

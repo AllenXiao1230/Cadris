@@ -648,5 +648,8 @@ pub async fn export_proofing_pack(
 
 #[tauri::command]
 pub async fn install_app_update(app: AppHandle) -> Result<String, String> {
-    install_signed_update(app).await
+    use tauri::Manager;
+    let state = app.state::<crate::core::ingest::IngestState>();
+    let _guard = state.begin_active_job()?;
+    install_signed_update(app.clone()).await
 }

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import type { IngestModel } from "../../hooks/useIngest";
-import { bytes } from "../../lib/format";
+import { formatStorageBytes } from "../../lib/format";
 import { destinationLevel, joinDir } from "../../lib/ingestTree";
 import { tauriApi } from "../../lib/tauriApi";
 import type { IngestDirectoryListing, IngestPlannedFile } from "../../types/ingest";
@@ -9,7 +9,8 @@ import { Icon } from "../common/Icon";
 
 export function IngestDestinationPane({ model: m }: { model: IngestModel }) {
   const { destRoot: root, destCwd: dir, setDestCwd, activeDestRole: role, planSummary: plan, lastResult,
-    showingActivity: locked, date, showAllDestFolders } = m;
+    showingActivity: locked, showAllDestFolders } = m;
+  const date = m.resumed ? "" : m.date;
   const [revision, refresh] = useState(0);
   const { creatingFolder: creating, setCreatingFolder: setCreating } = m;
   const [editing, setEditing] = useState(false);
@@ -83,7 +84,7 @@ export function IngestDestinationPane({ model: m }: { model: IngestModel }) {
       {root ? <>
         <progress aria-label="所需空間占可用空間比例" max={Math.max(free ?? 0, 1)} value={need} />
         <span className={space?.sufficient === false ? "backup-warning" : ""}>
-          需 {bytes(need)} / 可用 {free == null ? "未知" : bytes(free)}
+          需 {formatStorageBytes(need)} / 可用 {free == null ? "未知" : formatStorageBytes(free)}
         </span>
         {dir && listing?.exists && !locked && <button title={path} disabled={creating} onClick={() => m.setConfig({ ...m.config, [key]: path })}>
           設為目的地
@@ -118,7 +119,7 @@ export function IngestDestinationPane({ model: m }: { model: IngestModel }) {
                 {row.virtual && <small title={row.virtual.sourceRelative}>{row.virtual.sourceRelative}</small>}
               </span>
             </>}
-          {(!row.isDir || !!row.pending) && <span>{bytes(row.size)}</span>}
+          {(!row.isDir || !!row.pending) && <span>{formatStorageBytes(row.size)}</span>}
           {row.disk && <span className="ingest-tag">磁碟已有</span>}
           {!!row.pending && <span className="ingest-tag ok">
             {row.virtual?.conflictRenamed && "防碰撞改名 · "}待寫入{row.isDir && " " + row.pending + " 檔"}

@@ -55,8 +55,12 @@ pub struct IngestLedger {
     pub entries: HashMap<String, IngestLedgerEntry>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PlannedCopyItem {
+    #[serde(skip)]
+    pub restored_primary: bool,
+    #[serde(skip)]
+    pub restored_secondary: bool,
     pub source_id: String,
     pub source_label: String,
     pub source_path: PathBuf,
@@ -70,8 +74,10 @@ pub struct PlannedCopyItem {
     pub need_secondary: bool,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct BuiltIngestPlan {
+    #[serde(skip)]
+    pub journal: Option<std::sync::Arc<super::recovery::Journal>>,
     pub plan_id: String,
     pub request: IngestPlanRequest,
     pub primary_root: PathBuf,
@@ -890,7 +896,12 @@ fn sanitize_folder_relative(raw: &str) -> Vec<String> {
         .collect()
 }
 
-fn check_destination_space(
+pub(super) fn space_sufficient(free: u64, required: u64) -> bool {
+    let margin = (64 * 1024 * 1024).min(free / 10);
+    required <= free - margin
+}
+
+pub(super) fn check_destination_space(
     role: &str,
     dest_path: &Path,
     required_bytes: u64,
@@ -934,11 +945,9 @@ fn check_destination_space(
     let available = probe
         .as_deref()
         .and_then(|anc| fs2::available_space(anc).ok());
-    // Reserve a tiny 64 MB safety headroom so we never completely fill a filesystem.
-    const SAFETY_MARGIN: u64 = 64 * 1024 * 1024;
     match available {
         Some(free) => {
-            let sufficient = free >= required_bytes.saturating_add(SAFETY_MARGIN.min(free / 10));
+            let sufficient = space_sufficient(free, required_bytes);
             IngestDestinationSpace {
                 role: role.to_string(),
                 path: display,
@@ -1185,6 +1194,7 @@ pub fn build_ingest_plan(
 
     let mut seen_cross_card: HashMap<(u64, String), String> = HashMap::new();
     let mut reserved_targets: HashSet<String> = HashSet::new();
+    let mut next_suffix = HashMap::new();
     let mut planned_items: Vec<PlannedCopyItem> = Vec::new();
     let mut preview_items: Vec<IngestPlanPreviewItem> = Vec::new();
     let mut skipped_ledger_count = 0usize;
@@ -1314,80 +1324,10 @@ pub fn build_ingest_plan(
         );
         let base_stem = sanitize_segment(&raw_stem, "IMG");
 
-        // Resolve collision suffix atomically across the entire pair group so RAW + JPG always share the same stem!
-        let mut chosen_suffix: Option<u32> = None;
-        let mut conflict_renamed = false;
-
-        if group_has_copy {
-            let mut candidate_suffix: Option<u32> = None;
-            for attempt in 0..=9999_u32 {
-                let stem_try = match candidate_suffix {
-                    None => base_stem.clone(),
-                    Some(n) => format!("{base_stem}_{n:02}"),
-                };
-                let mut collision = false;
-                let mut member_targets = HashSet::new();
-                for mp in &member_plans {
-                    if mp.skip_reason.is_some() {
-                        continue;
-                    }
-                    let rel = build_member_target_relative(
-                        mp.file,
-                        group.has_raw,
-                        &request,
-                        group.adjusted_dt,
-                        &group.subsec_str,
-                        group_seq,
-                        seq_digits,
-                        &group.orig_stem,
-                        &group.camera_token,
-                        &card_token,
-                        &job_token,
-                        &prefix_token,
-                        &stem_try,
-                    );
-                    let key_lower = rel.to_ascii_lowercase();
-                    if !member_targets.insert(key_lower.clone()) {
-                        return Err(format!(
-                            "同組檔案會產生相同的目的地檔名：{rel}，請檢查來源與副檔名設定"
-                        ));
-                    }
-                    if reserved_targets.contains(&key_lower) {
-                        collision = true;
-                        break;
-                    }
-                    if mp.need_primary && primary_root.join(&rel).exists() {
-                        collision = true;
-                        break;
-                    }
-                    if mp.need_secondary {
-                        if let Some(ref sec_root) = secondary_root {
-                            if sec_root.join(&rel).exists() {
-                                collision = true;
-                                break;
-                            }
-                        }
-                    }
-                }
-                if !collision {
-                    chosen_suffix = candidate_suffix;
-                    conflict_renamed = chosen_suffix.is_some();
-                    break;
-                }
-                if attempt == 9999 {
-                    return Err(format!("無法為 {base_stem} 找到可用檔名，請更改命名規則"));
-                }
-                candidate_suffix = Some(attempt + 1);
-            }
-        }
-
-        let final_stem = match chosen_suffix {
-            None => base_stem,
-            Some(n) => format!("{base_stem}_{n:02}"),
-        };
-
-        for mp in member_plans {
-            let target_rel = build_member_target_relative(
+        // All members still share a stem. Remember the next suffix for this
+        // exact set of base paths and roles so a burst does not restart at 01.
+        let target_for = |mp: &MemberPlan<'_>, stem: &str| {
+            build_member_target_relative(
                 mp.file,
                 group.has_raw,
                 &request,
@@ -1400,8 +1340,62 @@ pub fn build_ingest_plan(
                 &card_token,
                 &job_token,
                 &prefix_token,
-                &final_stem,
-            );
+                stem,
+            )
+        };
+        let mut suffix = 0usize;
+        if group_has_copy {
+            let mut member_targets = HashSet::new();
+            let mut signature = Vec::new();
+            for mp in member_plans.iter().filter(|m| m.skip_reason.is_none()) {
+                let rel = target_for(mp, &base_stem);
+                let key = rel.to_ascii_lowercase();
+                if !member_targets.insert(key.clone()) {
+                    return Err(format!(
+                        "同組檔案會產生相同的目的地檔名：{rel}，請檢查來源與副檔名設定"
+                    ));
+                }
+                signature.push((key, mp.need_primary, mp.need_secondary));
+            }
+            let next = next_suffix.entry(signature).or_insert(0usize);
+            suffix = *next;
+            loop {
+                let stem = if suffix == 0 {
+                    base_stem.clone()
+                } else {
+                    format!("{base_stem}_{suffix:02}")
+                };
+                let collision = member_plans
+                    .iter()
+                    .filter(|m| m.skip_reason.is_none())
+                    .any(|mp| {
+                        let rel = target_for(mp, &stem);
+                        reserved_targets.contains(&rel.to_ascii_lowercase())
+                            || (mp.need_primary
+                                && primary_root.join(&rel).symlink_metadata().is_ok())
+                            || (mp.need_secondary
+                                && secondary_root
+                                    .as_ref()
+                                    .is_some_and(|root| root.join(&rel).symlink_metadata().is_ok()))
+                    });
+                if !collision {
+                    break;
+                }
+                if suffix - *next >= 9999 {
+                    return Err(format!("無法為 {base_stem} 找到可用檔名，請更改命名規則"));
+                }
+                suffix += 1;
+            }
+            *next = suffix + 1;
+        }
+        let conflict_renamed = suffix != 0;
+        let final_stem = if conflict_renamed {
+            format!("{base_stem}_{suffix:02}")
+        } else {
+            base_stem
+        };
+        for mp in member_plans {
+            let target_rel = target_for(&mp, &final_stem);
 
             let mut item_warning = mp.file.health_warning.clone();
             if item_warning.is_none()
@@ -1432,6 +1426,8 @@ pub fn build_ingest_plan(
                         secondary_required_bytes.saturating_add(mp.file.size);
                 }
                 planned_items.push(PlannedCopyItem {
+                    restored_primary: false,
+                    restored_secondary: false,
                     source_id: mp.file.source_id.clone(),
                     source_label: group.source_label.clone(),
                     source_path: PathBuf::from(&mp.file.absolute_path),
@@ -1490,6 +1486,9 @@ pub fn build_ingest_plan(
         ));
     }
 
+    if let [primary, secondary] = &mut spaces[..] {
+        super::recovery::check_combined_space(primary, secondary);
+    }
     remaining.retain(|_, n| *n > 0);
     let total_considered = eligible_count - excluded_date_count - excluded_manual_count;
     let mut folders = BTreeMap::new();
@@ -1541,6 +1540,7 @@ pub fn build_ingest_plan(
     let final_max_seq = current_seq.saturating_sub(1).max(primary_ledger.max_seq);
 
     Ok(BuiltIngestPlan {
+        journal: None,
         plan_id,
         request,
         primary_root,

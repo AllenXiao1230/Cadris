@@ -296,3 +296,35 @@ export type IngestPreset = {
   name: string;
   config: IngestConfig;
 };
+
+export type PendingIngest = {
+  jobId: string;
+  createdAt: number;
+  sources: string[];
+  primaryDestination: string;
+  totalFiles: number;
+  excluded: number;
+  error: string | null;
+};
+
+export type RecoveryRow = {
+  target: string;
+  source: string;
+  status: "pending" | "failed" | "missing" | "conflict" | "verified";
+  size: number;
+};
+
+export type RecoveryTarget = {
+  space: IngestDestinationSpace;
+  verified: number;
+  pending: number;
+  conflicts: number;
+  rows: RecoveryRow[];
+};
+
+export type RecoveryPreview = {
+  jobId: string;
+  token: string;
+  targets: RecoveryTarget[];
+  canResume: boolean;
+};

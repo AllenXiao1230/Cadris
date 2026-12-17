@@ -2587,3 +2587,30 @@ dd { margin: 0; color: var(--ink); overflow-wrap: anywhere; }
   .backup-drawer { animation: backup-slide 180ms var(--ease-drawer); }
 }
 @keyframes backup-slide { from { transform: translateX(100%); } }
+
+/* Recovery keeps the two destination summaries visible while long lists scroll. */
+.backup-drawer.recovery { width: min(1080px, 100%); }
+.recovery-body { display: flex; flex: 1; min-height: 0; flex-direction: column; gap: 14px; padding: 0 16px 16px; }
+.recovery-body > .backup-bar > :first-child, .recovery-job strong { margin-right: auto; }
+.recovery-body > .backup-bar { padding: 0; }
+.recovery-body > [role="alert"] { overflow-wrap: anywhere; max-height: 24vh; overflow: auto; }
+.recovery-body .backup-pane .backup-bar { padding: 12px; }
+.recovery-body h3 { margin: 0; font-size: 15px; }
+.backup-panes[data-count="1"] { grid-template-columns: minmax(0, 1fr); }
+.recovery-job { border-top: 1px solid var(--border); padding: 14px 0; }
+.recovery-job .backup-bar { padding: 0; flex-wrap: wrap; }
+.recovery-job strong { overflow-wrap: anywhere; }
+.recovery-job time, .recovery-job p, .recovery-space { color: var(--muted); font-size: 12px; }
+.recovery-job .backup-bar:last-child { justify-content: flex-end; }
+.recovery-path { padding: 6px 12px; text-overflow: ellipsis; overflow: hidden; white-space: nowrap; color: var(--accent); }
+.recovery-job .recovery-path { padding-inline: 0; }
+.recovery-space { padding: 8px 12px; border-bottom: 1px solid var(--border); }
+.backup-workspace .backup-bar button.recovery-trigger { color: var(--warning); border-color: var(--warning); }
+.recovery-body .backup-empty button { margin-left: 12px; }
+
+.update-dialog { width: min(460px, 92vw); max-height: 85vh; overflow: auto; }
+.update-dialog p { line-height: 1.6; }
+.update-dialog .update-version { margin-bottom: 4px; font-size: 22px; color: var(--accent); }
+.update-notes { max-height: 28vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; padding: 12px; font-size: 13px; line-height: 1.55; color: var(--muted); background: var(--field); border-radius: 8px; }
+.update-dialog .dialog-actions { margin-top: 18px; }
+.update-dialog .icon-button { border: 0; background: var(--control); color: var(--ink); }

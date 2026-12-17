@@ -12,6 +12,7 @@ type AppHeaderProps = {
   workspace: Workspace;
   onSelectWorkspace: (workspace: Workspace) => void;
   ingestStatus?: {
+    pendingCount: number;
     running: boolean;
     percent: number | null;
     detectedCards: number;
@@ -90,6 +91,11 @@ export function AppHeader({
         >
           {ingestStatus?.running && <span className="workspace-live-dot" aria-hidden="true" />}
           <span>備份</span>
+          {ingestStatus && !ingestStatus.running && ingestStatus.pendingCount > 0 && (
+            <span className="workspace-tab-badge" aria-label={`未完成批次 ${ingestStatus.pendingCount}`}>
+              {ingestStatus.pendingCount}
+            </span>
+          )}
           {ingestStatus?.running && ingestStatus.percent !== null && (
             <span className="workspace-tab-badge" aria-label={`備份進度 ${ingestStatus.percent}%`}>
               {ingestStatus.percent}%

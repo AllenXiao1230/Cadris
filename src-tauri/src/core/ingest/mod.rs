@@ -2,6 +2,7 @@ pub mod browse;
 pub mod datetime;
 pub mod engine;
 pub mod planner;
+pub mod recovery;
 #[cfg(test)]
 mod tests;
 pub mod types;

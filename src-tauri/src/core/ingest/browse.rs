@@ -31,7 +31,7 @@ fn segment(name: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn resolve(root: &Path, relative: &str) -> Result<Option<PathBuf>, String> {
+pub(super) fn resolve(root: &Path, relative: &str) -> Result<Option<PathBuf>, String> {
     if !root.is_absolute()
         || !root
             .symlink_metadata()

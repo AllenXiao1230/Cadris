@@ -1,6 +1,7 @@
 use crate::core::{
     ingest::{
         browse::{self, ListingAccess},
+        recovery::{PendingJob, RecoveryPreview, Store},
         types::{IngestDirectoryListing, IngestPlannedFile},
     },
     protocol::{evict_preview_paths, register_preview_source, PreviewState},
@@ -84,6 +85,66 @@ pub async fn compare_clock_sync_shots(
     run_blocking(move || compare_reference_shots(&file_a, &file_b)).await
 }
 
+fn recovery_store(app: &AppHandle) -> Result<Store, String> {
+    let dir = app
+        .path()
+        .app_local_data_dir()
+        .map_err(|e| e.to_string())?
+        .join("ingest-recovery");
+    Store::open(dir)
+}
+
+#[tauri::command]
+pub async fn list_pending_ingests(app: AppHandle) -> Result<Vec<PendingJob>, String> {
+    run_blocking(move || recovery_store(&app)?.list()).await
+}
+
+#[tauri::command]
+pub async fn preview_ingest_recovery(
+    job_id: String,
+    app: AppHandle,
+) -> Result<RecoveryPreview, String> {
+    run_blocking(move || {
+        let state = app.state::<IngestState>();
+        let active = state.begin_active_job()?;
+        let store = recovery_store(&app)?;
+        let _lock = store.lock()?;
+        store.preview(&job_id, &active.cancel)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn resume_ingest_job(
+    job_id: String,
+    token: String,
+    app: AppHandle,
+) -> Result<IngestJobResult, String> {
+    run_blocking(move || {
+        let state = app.state::<IngestState>();
+        let active = state.begin_active_job()?;
+        let store = recovery_store(&app)?;
+        let _lock = store.lock()?;
+        let completed = store.resume(&job_id, &token, active.cancel.clone(), Some(&app))?;
+        let result = completed.result.clone();
+        state.store_completed(completed);
+        Ok(result)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn forget_pending_ingest(job_id: String, app: AppHandle) -> Result<(), String> {
+    run_blocking(move || {
+        let state = app.state::<IngestState>();
+        let _active = state.begin_active_job()?;
+        let store = recovery_store(&app)?;
+        let _lock = store.lock()?;
+        store.forget(&job_id)
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn start_ingest_job(plan_id: String, app: AppHandle) -> Result<IngestJobResult, String> {
     run_blocking(move || {
@@ -93,7 +154,13 @@ pub async fn start_ingest_job(plan_id: String, app: AppHandle) -> Result<IngestJ
             .get_plan(&plan_id)
             .ok_or_else(|| "找不到備份規劃方案，請重新預覽後再開始".to_string())?;
         let job_id = state.next_token("ingest");
-        let completed = execute_ingest_plan(job_id, &plan, active.cancel.clone(), Some(&app))?;
+        let store = recovery_store(&app)?;
+        let _lock = store.lock()?;
+        let tracked = store.begin(&job_id, &plan)?;
+        let mut completed =
+            execute_ingest_plan(job_id, &tracked, active.cancel.clone(), Some(&app))?;
+        drop(tracked);
+        store.finish(&mut completed);
         let result = completed.result.clone();
         state.store_completed(completed);
         Ok(result)
@@ -112,7 +179,11 @@ pub async fn retry_failed_ingest(
         let previous = state
             .get_completed(job_id.as_deref())
             .ok_or_else(|| "找不到前一次備份紀錄，無法補傳失敗項目".to_string())?;
-        let completed = retry_failed_entries(&previous, active.cancel.clone(), Some(&app))?;
+        let store = recovery_store(&app)?;
+        let _lock = store.lock()?;
+        store.validate_roots(&previous.result.job_id)?;
+        let mut completed = retry_failed_entries(&previous, active.cancel.clone(), Some(&app))?;
+        store.finish(&mut completed);
         let result = completed.result.clone();
         state.store_completed(completed);
         Ok(result)

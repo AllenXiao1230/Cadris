@@ -209,9 +209,19 @@ fn prepare_target_paths(
             return Err(format!("拒絕覆寫符號連結目標：{target_relative}"));
         }
     }
-    let part_name = format!(".cadris-part-{job_id}-{seq_tag}-{role}");
+    // A crash may leave a partial file. Never reuse or remove an unknown file.
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let part_name = format!(".cadris-part-{job_id}-{seq_tag}-{role}-{nonce}");
     let part_path = canonical_parent.join(part_name);
     Ok((part_path, final_path))
+}
+
+fn transfer_buffer(size: u64) -> Vec<u8> {
+    // Most sidecars are small. Keep a nonempty buffer even when size is stale.
+    vec![0; size.clamp(4096, CHUNK_SIZE as u64) as usize]
 }
 
 fn readback_verify_blake3(
@@ -231,7 +241,7 @@ fn readback_verify_blake3(
         ));
     }
     let mut hasher = blake3::Hasher::new();
-    let mut buf = vec![0u8; CHUNK_SIZE];
+    let mut buf = transfer_buffer(expected_size);
     loop {
         let n = file
             .read(&mut buf)
@@ -428,7 +438,7 @@ fn copy_item_single_read(
     };
 
     let mut hasher = blake3::Hasher::new();
-    let mut buf = vec![0u8; CHUNK_SIZE];
+    let mut buf = transfer_buffer(item.size);
     let mut total_read = 0u64;
     let mut read_error: Option<String> = None;
 
@@ -695,6 +705,19 @@ fn log_directory(root: &Path) -> Result<PathBuf, String> {
     Ok(dir)
 }
 
+// serde_json emits many tiny writes per record. Buffer the complete stream
+// before syncing so the cost scales with bytes rather than JSON tokens.
+fn write_json(file: &mut tempfile::NamedTempFile, value: &impl Serialize) -> Result<(), String> {
+    let mut writer = std::io::BufWriter::with_capacity(128 * 1024, file);
+    serde_json::to_writer_pretty(&mut writer, value).map_err(|e| e.to_string())?;
+    writer.flush().map_err(|e| e.to_string())?;
+    writer
+        .get_ref()
+        .as_file()
+        .sync_all()
+        .map_err(|e| e.to_string())
+}
+
 fn save_destination_ledger(
     dest_root: &Path,
     records: &[IngestCopiedRecord],
@@ -733,8 +756,7 @@ fn save_destination_ledger(
 
     let ledger_path = logs_dir.join("ledger.json");
     let mut tmp = tempfile::NamedTempFile::new_in(&logs_dir).map_err(|e| e.to_string())?;
-    serde_json::to_writer_pretty(&mut tmp, &ledger).map_err(|e| e.to_string())?;
-    tmp.as_file().sync_all().map_err(|e| e.to_string())?;
+    write_json(&mut tmp, &ledger)?;
     tmp.persist(&ledger_path)
         .map_err(|e| format!("更新備份帳本失敗：{e}"))?;
     Ok(())
@@ -744,15 +766,21 @@ fn save_job_log_json(dest_root: &Path, record: &CompletedJobRecord) -> Option<St
     let logs_dir = log_directory(dest_root).ok()?;
     let log_path = logs_dir.join(format!("ingest-{}.json", record.result.job_id));
     let mut tmp = tempfile::NamedTempFile::new_in(&logs_dir).ok()?;
-    serde_json::to_writer_pretty(&mut tmp, record).ok()?;
-    tmp.as_file().sync_all().ok()?;
+    write_json(&mut tmp, record).ok()?;
     tmp.persist(&log_path).ok()?;
     Some(log_path.to_string_lossy().into_owned())
 }
 
-fn check_proofs(proofs: &[(PathBuf, String)]) -> Result<(), String> {
+fn check_proofs(proofs: &[(PathBuf, String)], cancel: &AtomicBool) -> Result<(), String> {
     for (path, hash) in proofs {
-        if !crate::core::paths::file_blake3_hex(path).is_ok_and(|actual| actual == *hash) {
+        let actual = crate::core::paths::file_blake3_hex_checked(path, || {
+            if cancel.load(Ordering::Relaxed) {
+                Err("已取消副本檢查".into())
+            } else {
+                Ok(())
+            }
+        })?;
+        if actual != *hash {
             return Err("略過的檔案已變更，請重新掃描並重新規劃".into());
         }
     }
@@ -787,7 +815,7 @@ fn finish_job(job: &mut CompletedJobRecord, auto_eject: bool, cancel: &AtomicBoo
         && result.failed_entries.is_empty()
         && result.warnings.is_empty()
     {
-        if let Err(e) = check_proofs(&job.proofs) {
+        if let Err(e) = check_proofs(&job.proofs, cancel) {
             result.verified_files = 0;
             result.warnings.push(e);
         } else {
@@ -882,11 +910,15 @@ pub fn execute_ingest_plan(
         }
     }
 
-    let primary_canon = prepare_destination_root(&plan.primary_root).ok();
-    let secondary_canon = plan
-        .secondary_root
-        .as_deref()
-        .and_then(|root| prepare_destination_root(root).ok());
+    let prepare = |path: &Path| {
+        if plan.journal.is_some() {
+            super::browse::resolve(path, "").ok().flatten()
+        } else {
+            prepare_destination_root(path).ok()
+        }
+    };
+    let primary_canon = prepare(&plan.primary_root);
+    let secondary_canon = plan.secondary_root.as_deref().and_then(prepare);
 
     if primary_canon.is_none() {
         return Err(format!(
@@ -931,7 +963,11 @@ pub fn execute_ingest_plan(
                     .map(|s| s.label.clone())
             })
             .unwrap_or_else(|| sid.clone());
-        let total_bytes: u64 = list.iter().map(|(_, item)| item.size).sum();
+        let total_bytes: u64 = list
+            .iter()
+            .filter(|(_, item)| item.need_primary || item.need_secondary)
+            .map(|(_, item)| item.size)
+            .sum();
         let skipped_files = plan.skipped_per_card.get(sid).copied().unwrap_or(0);
         card_index.insert(sid.clone(), i);
         card_counters.push(CardCounters {
@@ -974,7 +1010,12 @@ pub fn execute_ingest_plan(
     }
 
     let total_files = plan.items.len();
-    let total_bytes: u64 = plan.items.iter().map(|i| i.size).sum();
+    let total_bytes: u64 = plan
+        .items
+        .iter()
+        .filter(|i| i.need_primary || i.need_secondary)
+        .map(|i| i.size)
+        .sum();
     let started_at = Instant::now();
 
     let progress = Arc::new(ProgressState {
@@ -1052,18 +1093,60 @@ pub fn execute_ingest_plan(
                     if cancel_ref.load(Ordering::Relaxed) {
                         break;
                     }
-                    let (rec, fails) = copy_item_single_read(
-                        item,
-                        *seq_tag,
-                        job_id_ref,
-                        primary_ref,
-                        secondary_ref,
-                        verify_mode,
-                        cancel_ref,
-                        progress_ref,
-                        c_idx,
-                        app,
-                    );
+                    let (mut rec, fails) = if item.need_primary || item.need_secondary {
+                        copy_item_single_read(
+                            item,
+                            *seq_tag,
+                            job_id_ref,
+                            primary_ref,
+                            secondary_ref,
+                            verify_mode,
+                            cancel_ref,
+                            progress_ref,
+                            c_idx,
+                            app,
+                        )
+                    } else {
+                        progress_ref.cards[c_idx]
+                            .completed_files
+                            .fetch_add(1, Ordering::Relaxed);
+                        progress_ref.processed_files.fetch_add(1, Ordering::Relaxed);
+                        (None, Vec::new())
+                    };
+                    if item.restored_primary || item.restored_secondary {
+                        let record = rec.get_or_insert_with(|| IngestCopiedRecord {
+                            source_id: item.source_id.clone(),
+                            source_label: item.source_label.clone(),
+                            source_relative: item.source_relative.clone(),
+                            target_relative: item.target_relative.clone(),
+                            size: item.size,
+                            blake3: item.fingerprint.clone(),
+                            fingerprint: item.fingerprint.clone(),
+                            verified_primary: false,
+                            verified_secondary: false,
+                        });
+                        record.verified_primary |= item.restored_primary;
+                        record.verified_secondary |= item.restored_secondary;
+                        for (idx, restored) in [item.restored_primary, item.restored_secondary]
+                            .into_iter()
+                            .enumerate()
+                        {
+                            if restored {
+                                let dest = &progress_ref.destinations[idx];
+                                dest.completed_files.fetch_add(1, Ordering::Relaxed);
+                                dest.verified_files.fetch_add(1, Ordering::Relaxed);
+                            }
+                        }
+                    }
+                    if let Some(journal) = &plan.journal {
+                        journal.record(
+                            *seq_tag,
+                            rec.as_ref().is_some_and(|r| r.verified_primary),
+                            rec.as_ref().is_some_and(|r| r.verified_secondary),
+                            fails.iter().any(|f| f.destination_role == "primary"),
+                            fails.iter().any(|f| f.destination_role == "secondary"),
+                        );
+                    }
                     if let Some(r) = rec {
                         local_records.push(r);
                     }
@@ -1095,6 +1178,9 @@ pub fn execute_ingest_plan(
     let failed_entries = all_failures.into_inner().unwrap_or_default();
 
     let mut warnings = Vec::new();
+    if plan.journal.as_ref().is_some_and(|j| j.flush_failed()) {
+        warnings.push("無法完整記錄批次進度，請重新檢查".into());
+    }
     // Persist incremental ledgers for every destination that received verified files.
     for (root, primary) in [
         (primary_canon.as_ref(), true),
@@ -1173,7 +1259,7 @@ pub fn retry_failed_entries(
     app: Option<&tauri::AppHandle>,
 ) -> Result<CompletedJobRecord, String> {
     if previous.result.cancelled {
-        return Err("批次已取消，請重新掃描以包含未開始的檔案".into());
+        return Err("批次已取消，請從「未完成批次」檢查副本後續傳".into());
     }
     if previous.result.failed_entries.is_empty() {
         return Ok(previous.clone());
@@ -1212,6 +1298,15 @@ pub fn retry_failed_entries(
     let total_bytes: u64 = old_failures.iter().map(|e| e.size).sum();
     let mut copied_bytes = 0u64;
 
+    // One target can fail on both drives. Merge both results without rescanning
+    // the whole batch for every file.
+    let mut recorded: HashMap<String, usize> = updated
+        .copied_records
+        .iter()
+        .enumerate()
+        .map(|(i, r)| (r.target_relative.clone(), i))
+        .collect();
+    let mut last_emit = Instant::now();
     let mut retry_cancelled = false;
     for (idx, entry) in old_failures.into_iter().enumerate() {
         if cancel.load(Ordering::Relaxed) {
@@ -1239,7 +1334,7 @@ pub fn retry_failed_entries(
             let _cleanup =
                 tempfile::TempPath::try_from_path(&part_path).map_err(|e| e.to_string())?;
             let mut hasher = blake3::Hasher::new();
-            let mut buf = vec![0u8; CHUNK_SIZE];
+            let mut buf = transfer_buffer(entry.size);
             let mut written = 0u64;
             loop {
                 if cancel.load(Ordering::Relaxed) {
@@ -1309,15 +1404,15 @@ pub fn retry_failed_entries(
                     verified_primary: is_primary,
                     verified_secondary: !is_primary,
                 };
-                if let Some(existing) = updated.copied_records.iter_mut().find(|r| {
-                    r.fingerprint == entry.fingerprint && r.target_relative == entry.target_relative
-                }) {
+                if let Some(&index) = recorded.get(&entry.target_relative) {
+                    let existing = &mut updated.copied_records[index];
                     if is_primary {
                         existing.verified_primary = true;
                     } else {
                         existing.verified_secondary = true;
                     }
                 } else {
+                    recorded.insert(rec.target_relative.clone(), updated.copied_records.len());
                     updated.copied_records.push(rec);
                 }
                 if let Some(dest) = updated
@@ -1345,7 +1440,10 @@ pub fn retry_failed_entries(
             }
         }
 
-        if let Some(handle) = app {
+        if let Some(handle) = app
+            .filter(|_| idx + 1 == total_files || last_emit.elapsed() >= Duration::from_millis(100))
+        {
+            last_emit = Instant::now();
             let elapsed_secs = started.elapsed().as_secs_f64().max(0.001);
             let _ = handle.emit(
                 "cadris://ingest-progress",
@@ -1540,7 +1638,7 @@ pub fn export_ingest_report(
             ));
 
             if record.result.cancelled {
-                md.push_str("已取消，請重新規劃未完成項目。\n\n");
+                md.push_str("已取消，請從「未完成批次」檢查副本後續傳，或重新規劃未完成項目。\n\n");
             }
             for warning in &record.result.warnings {
                 md.push_str(&format!("- {}\n", sanitize_markdown_cell(warning)));

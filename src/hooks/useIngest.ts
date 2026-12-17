@@ -17,6 +17,8 @@ import type {
   IngestConfig,
   IngestJobResult,
   IngestPlanRequest,
+  PendingIngest,
+  RecoveryPreview,
   IngestPlanSummary,
   IngestPreset,
   IngestProgressEvent,
@@ -85,15 +87,41 @@ export function useIngest({
   const [activeDestRole, setActiveDestRole] = useState<DestinationRole>("primary");
   const [destCwd, setDestCwd] = useState("");
   const [viewStyle, setViewStyle] = useState<"list" | "grid">("list");
-  const [panel, setPanel] = useState<"rules" | "results" | null>(null);
+  const [panel, setPanel] = useState<"rules" | "results" | "recovery" | null>(null);
+  const [pending, setPending] = useState<PendingIngest[]>([]);
+  const [pendingError, setPendingError] = useState("");
+  const [recovering, setRecovering] = useState<PendingIngest | null>(null);
+  const [checkingRecovery, setCheckingRecovery] = useState(false);
+  const [recoveryError, setRecoveryError] = useState("");
+  const [recovery, setRecovery] = useState<RecoveryPreview | null>(null);
+  const [resumedJob, setResumedJob] = useState<PendingIngest | null>(null);
+  const pendingGen = useRef(0);
+  const refreshPending = useCallback(async () => {
+    const gen = ++pendingGen.current;
+    try {
+      const list = await tauriApi.listPendingIngests();
+      if (gen !== pendingGen.current) return;
+      setPending(Array.isArray(list) ? list : []);
+      setPendingError("");
+    } catch (e) {
+      if (gen === pendingGen.current) setPendingError(String(e));
+    }
+  }, []);
+  useEffect(() => {
+    if (!running) void refreshPending();
+  }, [active, running, refreshPending]);
   const [showAllDestFolders, setShowAllDestFolders] = useState(false);
-  const destRoot = (activeDestRole === "primary" ? config.primaryDestination : config.secondaryDestination).trim();
+  const resumed = showingActivity ? resumedJob : null;
+  const destination = resumed && lastResult ? lastResult : config;
+  const destRoot = ((activeDestRole === "primary" ? destination.primaryDestination : destination.secondaryDestination) ?? "").trim();
   useEffect(() => {
     setDestCwd("");
     setShowAllDestFolders(false);
   }, [activeDestRole, destRoot, date]);
   const volumeGen = useRef(0);
   const jobActive = useRef(false);
+  const activeSession = useRef(active);
+  useEffect(() => { activeSession.current = active; }, [active]);
   const [creatingFolder, setCreatingFolder] = useState(false);
 
   // Persist last used config automatically.
@@ -369,6 +397,7 @@ export function useIngest({
     setRunning(true);
     setViewMode("activity");
     setPanel(null);
+    setResumedJob(null);
     setLastResult(null);
     setEjectedIds([]);
     setProgress(null);
@@ -378,7 +407,7 @@ export function useIngest({
       setEjectedIds(result.autoEjectedSources);
       if (result.autoEjectedSources.length) void refreshVolumes();
       if (result.cancelled) {
-        notify("已取消多卡備份並清理未完成暫存檔");
+        notify("已取消備份，可從「未完成批次」檢查並續傳");
       } else if (result.warnings.length) {
         notify(result.warnings.join("、"));
       } else if (result.failedEntries.length > 0) {
@@ -424,6 +453,81 @@ export function useIngest({
       setRunning(false);
     }
   }, [creatingFolder, lastResult, notify, running]);
+
+  const inspectJob = useCallback(async (job: PendingIngest) => {
+    if (jobActive.current) return;
+    jobActive.current = true;
+    setRecovering(job);
+    setCheckingRecovery(true);
+    setRecovery(null);
+    setRecoveryError("");
+    try {
+      const result = await tauriApi.previewIngestRecovery(job.jobId);
+      if (result.jobId !== job.jobId) throw Error("批次已變動，請重新檢查");
+      setRecovery(result);
+    } catch (e) {
+      setRecoveryError(String(e));
+    } finally {
+      jobActive.current = false;
+      setCheckingRecovery(false);
+    }
+  }, []);
+
+  const forgetJob = useCallback(async (jobId: string) => {
+    if (jobActive.current) return;
+    jobActive.current = true;
+    setCheckingRecovery(true);
+    setRecoveryError("");
+    try {
+      await tauriApi.forgetPendingIngest(jobId);
+      setRecovering(null);
+      setRecovery(null);
+      if (lastResult?.jobId === jobId) {
+        setLastResult(null);
+        setResumedJob(null);
+        setViewMode("setup");
+      }
+      await refreshPending();
+    } catch (e) {
+      setRecoveryError(String(e));
+    } finally {
+      jobActive.current = false;
+      setCheckingRecovery(false);
+    }
+  }, [lastResult, refreshPending]);
+
+  const resumeJob = useCallback(async () => {
+    if (jobActive.current || !recovering || !recovery?.canResume || recovering.jobId !== recovery.jobId) return;
+    jobActive.current = true;
+    setResumedJob(recovering);
+    setLastResult(null);
+    setProgress(null);
+    setEjectedIds([]);
+    setRunning(true);
+    setPanel(null);
+    setViewMode("activity");
+    try {
+      const result = await tauriApi.resumeIngestJob(recovery.jobId, recovery.token);
+      setLastResult(result);
+      setActiveDestRole("primary");
+      setDestCwd("");
+      setRecovery(null);
+      setRecovering(null);
+      if (activeSession.current) setPanel("results");
+      notify(result.cancelled ? "續傳已取消，未完成批次已保留" :
+        result.failedEntries.length || result.warnings.length ? "續傳仍有未解決項目，請檢查結果" : "已核實備份並完成續傳");
+    } catch (e) {
+      setViewMode("setup");
+      setResumedJob(null);
+      setRecoveryError(String(e));
+      setRecovery(null);
+      if (activeSession.current) setPanel("recovery");
+      else notify(String(e));
+    } finally {
+      jobActive.current = false;
+      setRunning(false);
+    }
+  }, [recovery, recovering, notify]);
 
   const cancelIngest = useCallback(async () => {
     try {
@@ -547,7 +651,10 @@ export function useIngest({
     scanningSources,
     scanResult,
     planning,
-    planSummary: running && !lastResult ? preview?.summary ?? null : planSummary,
+    planSummary: running && !lastResult && !resumed ? preview?.summary ?? null : planSummary,
+    pending, pendingError, refreshPending, recovering, checkingRecovery, recovery, recoveryError,
+    inspectJob, resumeJob, forgetJob, resumed,
+    backToPending: () => { setRecovery(null); setRecovering(null); setRecoveryError(""); },
     creatingFolder, setCreatingFolder, refreshPlan: () => setPlanRevision(n => n + 1),
     date, dateMode, setDateMode, specificDate, setSpecificDate, scope, selected, partial, excludedKeys, toggleSelection,
     activeSourceView, setActiveSourceView, sourceCwd, setSourceCwd,

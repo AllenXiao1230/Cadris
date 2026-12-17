@@ -41,6 +41,8 @@ import type {
   IngestJobResult,
   IngestDirectoryListing,
   IngestPlannedFile,
+  PendingIngest,
+  RecoveryPreview,
   DestinationRole,
   IngestPlanRequest,
   IngestPlanSummary,
@@ -259,6 +261,10 @@ export const tauriApi = {
     invoke<IngestPlanSummary>("preview_ingest_plan", { request }),
   compareClockSyncShots: (fileA: string, fileB: string) =>
     invoke<ClockSyncCompareResult>("compare_clock_sync_shots", { fileA, fileB }),
+  listPendingIngests: () => invoke<PendingIngest[]>("list_pending_ingests"),
+  previewIngestRecovery: (jobId: string) => invoke<RecoveryPreview>("preview_ingest_recovery", { jobId }),
+  resumeIngestJob: (jobId: string, token: string) => invoke<IngestJobResult>("resume_ingest_job", { jobId, token }),
+  forgetPendingIngest: (jobId: string) => invoke<void>("forget_pending_ingest", { jobId }),
   startIngestJob: (planId: string) =>
     invoke<IngestJobResult>("start_ingest_job", { planId }),
   retryFailedIngest: (jobId?: string | null) =>

@@ -8,7 +8,7 @@ export function IngestActivityPanel({ model }: { model: IngestModel }) {
   if (!lastResult) return null;
   return <>
     {lastResult.warnings.map((message, index) => <p role="alert" key={index}>{message}</p>)}
-    {lastResult.cancelled && <p role="status">已取消，請重新掃描以包含尚未開始的檔案。</p>}
+    {lastResult.cancelled && <p role="status">已取消，原批次已保留。請從「未完成批次」重新檢查後續傳。</p>}
     <p>本次校驗方式：{VERIFY_MODE_OPTIONS.find(o => o.value === lastResult.verifyMode)?.label}</p>
     <div className="analytics-kpi-grid">
       <div className="analytics-kpi">

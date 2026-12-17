@@ -55,7 +55,20 @@ export async function installCadrisTauriMock(page: Page) {
           const threshold = Number(args?.threshold ?? 0.86);
           return threshold <= 0.9 ? [{ id: "visual:one.JPG", paths: ["one.JPG", "three.JPG"] }] : [];
         }
-        if (command === "check_app_update") return { currentVersion: "0.4.0", latestVersion: "1.0.0", hasUpdate: true, releaseUrl: "https://github.com/AllenXiao1230/Cadris/releases/tag/v1.0.0", releaseNotes: "Windows WIC + Dual Monitor + CLIP", publishedAt: "2026-12-09T00:00:00Z", message: "發現新版本 v1.0.0（目前為 v0.4.0）" };
+        if (command === "list_pending_ingests") return [];
+        if (command === "check_app_update") {
+          const count = Number(document.body.dataset.updateChecks ?? "0") + 1;
+          document.body.dataset.updateChecks = String(count);
+          const mode = localStorage.getItem("mock-update");
+          if (mode === "deferred") {
+            await new Promise<void>(resolve => window.addEventListener("release-response", () => resolve(), { once: true }));
+            document.body.dataset.updateResponded = "true";
+          }
+          if (mode === "offline") throw Error("離線測試");
+          if (count === 1 && !mode) return { hasUpdate: false, currentVersion: "1.5.0", message: "目前已是最新版本" };
+          return { canInstallInApp: mode === "signed", currentVersion: "0.4.0", latestVersion: "1.0.0", hasUpdate: true, releaseUrl: "https://github.com/AllenXiao1230/Cadris/releases/tag/v1.0.0", releaseNotes: "Windows WIC + Dual Monitor + CLIP", publishedAt: "2026-12-09T00:00:00Z", message: "發現新版本 v1.0.0（目前為 v0.4.0）" };
+        }
+        if (command === "install_app_update") { document.body.dataset.installed = "true"; return "更新完成"; }
         if (command === "open_release_url" || command === "export_report_file") return undefined;
         if (command === "open_secondary_display" || command === "sync_secondary_display") return true;
         if (command === "close_secondary_display") return undefined;

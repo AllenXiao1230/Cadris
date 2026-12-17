@@ -901,3 +901,634 @@ fn existing_ledger_is_preserved_even_if_it_changes_after_the_preview() {
     fs::write(&ledger, br#"{"version":99,"maxSeq":30,"entries":{}}"#).unwrap();
     assert!(build_ingest_plan("future".into(), &scan, req).is_err());
 }
+
+#[test]
+#[ignore = "10,000 synthetic files, two cards and two read-back destinations"]
+fn dual_card_stress() {
+    run_dual_card_stress(false);
+}
+
+#[test]
+#[ignore = "10,000 synthetic files with persisted recovery"]
+fn dual_card_recovery_stress() {
+    run_dual_card_stress(true);
+}
+
+fn run_dual_card_stress(restart: bool) {
+    use super::recovery::Store;
+    use std::time::Instant;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let sources: Vec<_> = ["A", "B"]
+        .into_iter()
+        .map(|id| IngestSourceInput {
+            id: id.into(),
+            label: id.into(),
+            path: root.join(id).to_string_lossy().into_owned(),
+            removable: true,
+            offset_seconds: 2,
+        })
+        .collect();
+    let mut hashes = HashMap::new();
+    for card in &sources {
+        for index in 0..1250 {
+            let when = if index % 2 == 0 {
+                "2026:12:16 23:59:59"
+            } else {
+                "2026:12:15 10:00:00"
+            };
+            for ext in ["ARW", "JPG", "XMP", "MP4"] {
+                let name = format!("DCIM/{}/IMG_{index:04}.{ext}", index / 500);
+                let path = Path::new(&card.path).join(&name);
+                let mut data = if ext == "JPG" {
+                    minimal_jpeg_with_exif(when, "42")
+                } else {
+                    vec![42; 4096]
+                };
+                data.extend_from_slice(format!("{}:{name}", card.id).as_bytes());
+                write_test_file(&path, &data, 1_797_429_600);
+                hashes.insert(path, blake3::hash(&data).to_hex().to_string());
+            }
+        }
+    }
+    let started = Instant::now();
+    let (scan, summary) = scan_sources("stress".into(), &sources).unwrap();
+    assert_eq!(summary.total_files, 10000);
+    eprintln!("scan {:?}", started.elapsed());
+    let mut req: IngestPlanRequest = serde_json::from_value(serde_json::json!({
+      "scanId":"stress","sources":sources,"primaryDestination":root.join("main"),
+      "secondaryDestination":root.join("mirror"),"renameMode":"timestampSeq",
+      "folderMode":"date","extCase":"keep","verifyMode":"readBack","autoEject":false
+    }))
+    .unwrap();
+    let start = Instant::now();
+    let plan = build_ingest_plan("full".into(), &scan, req.clone()).unwrap();
+    assert_eq!(plan.items.len(), 10000);
+    assert_eq!(plan.summary.preview_items.len(), 300);
+    assert_eq!(plan.files_in("primary", "2026-12-17").len(), 5000);
+    eprintln!("plan {:?}", start.elapsed());
+    let start = Instant::now();
+    let state = root.join("state");
+    let store = Store::open(state.clone()).unwrap();
+    let _lock = store.lock().unwrap();
+    for name in ["main", "mirror", "partial", "backup"] {
+        fs::create_dir(root.join(name)).unwrap();
+    }
+    let mut job = if restart {
+        let tracked = store.begin("ingest-full", &plan).unwrap();
+        execute_ingest_plan(
+            "ingest-full".into(),
+            &tracked,
+            Arc::new(AtomicBool::new(false)),
+            None,
+        )
+        .unwrap()
+    } else {
+        execute_ingest_plan("full".into(), &plan, Arc::new(AtomicBool::new(false)), None).unwrap()
+    };
+    if restart {
+        store.finish(&mut job);
+        assert!(
+            store.list().unwrap().is_empty(),
+            "{:?}",
+            job.result.warnings
+        );
+    }
+    eprintln!(
+        "full write and ReadBack {:?}, failed {}",
+        start.elapsed(),
+        job.result.failed_entries.len()
+    );
+    assert_eq!(job.result.verified_files, 10000);
+    assert_eq!(job.result.safe_to_eject_sources.len(), 2);
+    for item in &plan.items {
+        for dest in ["main", "mirror"] {
+            assert_eq!(
+                crate::core::paths::file_blake3_hex(&root.join(dest).join(&item.target_relative))
+                    .unwrap(),
+                hashes[&item.source_path]
+            );
+        }
+    }
+    let start = Instant::now();
+    let again = build_ingest_plan("again".into(), &scan, req.clone()).unwrap();
+    assert_eq!(again.summary.skipped_ledger_count, 10000);
+    assert!(again.items.is_empty());
+    eprintln!("ledger replay {:?}", start.elapsed());
+    req.primary_destination = root.join("partial").to_string_lossy().into_owned();
+    req.secondary_destination = Some(root.join("backup").to_string_lossy().into_owned());
+    req.date_filter = Some(super::types::IngestDateFilter::SpecificDate {
+        date: "2026-12-17".into(),
+    });
+    req.excluded_keys = vec!["A::DCIM/0/IMG_0000.JPG".into()];
+    let partial = build_ingest_plan("partial".into(), &scan, req).unwrap();
+    assert_eq!(partial.items.len(), 4996);
+    assert_eq!(partial.summary.excluded_manual_count, 4);
+    let cancelled = execute_ingest_plan(
+        "cancel".into(),
+        &partial,
+        Arc::new(AtomicBool::new(true)),
+        None,
+    )
+    .unwrap();
+    assert!(cancelled.result.cancelled);
+    assert!(cancelled.result.safe_to_eject_sources.is_empty());
+    assert!(cancelled.result.partial_verified_sources.is_empty());
+    fs::write(root.join("backup/2026-12-17"), b"blocked").unwrap();
+    let id = "ingest-failed";
+    let tracked = restart.then(|| store.begin(id, &partial).unwrap());
+    let failed = execute_ingest_plan(
+        id.into(),
+        tracked.as_ref().unwrap_or(&partial),
+        Arc::new(AtomicBool::new(false)),
+        None,
+    )
+    .unwrap();
+    assert_eq!(failed.result.failed_entries.len(), 4996);
+    assert!(failed.result.partial_verified_sources.is_empty());
+    let mtimes: Vec<_> = partial
+        .items
+        .iter()
+        .map(|i| {
+            root.join("partial")
+                .join(&i.target_relative)
+                .metadata()
+                .unwrap()
+                .modified()
+                .unwrap()
+        })
+        .collect();
+    fs::remove_file(root.join("backup/2026-12-17")).unwrap();
+    let start = Instant::now();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let recovered = if restart {
+        drop(tracked);
+        drop(failed);
+        drop(_lock);
+        drop(store);
+        let store = Store::open(state).unwrap();
+        let _lock = store.lock().unwrap();
+        let p = store.preview(id, &cancel).unwrap();
+        assert_eq!(p.targets[0].verified, 4996);
+        assert_eq!(p.targets[1].pending, 4996);
+        assert!(p.targets[1].rows.iter().all(|row| row.status == "failed"));
+        let done = store.resume(id, &p.token, cancel, None).unwrap();
+        assert!(
+            store.list().unwrap().is_empty(),
+            "{:?}",
+            done.result.warnings
+        );
+        assert_eq!(done.result.destinations[0].copied_bytes, 0);
+        done
+    } else {
+        retry_failed_entries(&failed, cancel, None).unwrap()
+    };
+    eprintln!("retry {:?}", start.elapsed());
+    assert_eq!(recovered.result.verified_files, 4996);
+    assert_eq!(recovered.result.partial_verified_sources["A"], 2504);
+    assert_eq!(recovered.result.partial_verified_sources["B"], 2500);
+    assert!(recovered.result.safe_to_eject_sources.is_empty());
+    for (i, item) in partial.items.iter().enumerate() {
+        assert_eq!(
+            root.join("partial")
+                .join(&item.target_relative)
+                .metadata()
+                .unwrap()
+                .modified()
+                .unwrap(),
+            mtimes[i]
+        );
+        assert!(!item.source_relative.ends_with("0000.JPG") || item.source_id != "A");
+        for dest in ["partial", "backup"] {
+            assert_eq!(
+                crate::core::paths::file_blake3_hex(&root.join(dest).join(&item.target_relative))
+                    .unwrap(),
+                hashes[&item.source_path]
+            );
+        }
+    }
+    for (path, hash) in hashes {
+        assert_eq!(crate::core::paths::file_blake3_hex(&path).unwrap(), hash);
+    }
+    eprintln!(
+        "total including independent verification {:?}",
+        started.elapsed()
+    );
+}
+
+#[test]
+fn burst_collision_preserves_each_pair_name() {
+    let base = tempfile::tempdir().unwrap();
+    let (mut scan, mut req) = browse_fixture(base.path());
+    req.rename_mode = IngestRenameMode::TimestampSubsec;
+    req.auto_eject = false;
+    let pair: Vec<_> = scan
+        .files
+        .iter()
+        .filter(|i| i.relative_path == "DCIM/1.JPG" || i.relative_path == "DCIM/1.ARW")
+        .cloned()
+        .collect();
+    scan.files.clear();
+    for index in 0..512 {
+        for mut f in pair.clone() {
+            f.relative_path = format!("DCIM/{index}.{}", f.extension);
+            f.pair_key = index.to_string();
+            f.stem = index.to_string();
+            scan.files.push(f);
+        }
+    }
+    let start = std::time::Instant::now();
+    let plan = build_ingest_plan("burst".into(), &scan, req).unwrap();
+    eprintln!(
+        "512 identical timestamps, 1024 files: {:?}",
+        start.elapsed()
+    );
+    let targets: std::collections::HashSet<_> =
+        plan.items.iter().map(|i| &i.target_relative).collect();
+    assert_eq!(targets.len(), 1024);
+    assert_eq!(plan.items.iter().filter(|i| !i.conflict_renamed).count(), 2);
+    for pair in plan.items.as_chunks::<2>().0 {
+        assert_eq!(
+            Path::new(&pair[0].target_relative).file_stem(),
+            Path::new(&pair[1].target_relative).file_stem()
+        );
+    }
+}
+
+fn recovery_fixture(root: &Path) -> super::planner::BuiltIngestPlan {
+    let (scan, mut req) = browse_fixture(root);
+    fs::create_dir_all(root.join("dest")).unwrap();
+    fs::create_dir_all(root.join("mirror")).unwrap();
+    req.secondary_destination = Some(root.join("mirror").to_string_lossy().into_owned());
+    req.excluded_keys = vec!["a::DCIM/2.JPG".into()];
+    req.rename_mode = IngestRenameMode::TimestampSeq;
+    req.start_seq = 41;
+    build_ingest_plan("p".into(), &scan, req).unwrap()
+}
+
+#[test]
+fn recovery_across_processes_preserves_selection_and_names() {
+    use super::recovery::Store;
+    const ID: &str = "ingest-restart";
+    const CHILD: &str = "CADRIS_RECOVERY_CHILD_ROOT";
+    if let Some(path) = std::env::var_os(CHILD) {
+        let root = PathBuf::from(path);
+        assert!(root.starts_with(std::env::temp_dir()) && root.join("fixture").is_file());
+        let plan = recovery_fixture(&root);
+        let store = Store::open(root.join("state")).unwrap();
+        let _lock = store.lock().unwrap();
+        let recorded = store.begin(ID, &plan).unwrap();
+        // Materialize only the first side. Exit before any receipt or ledger update.
+        for item in recorded.items {
+            let target = root.join("dest").join(&item.target_relative);
+            fs::create_dir_all(target.parent().unwrap()).unwrap();
+            fs::copy(&item.source_path, &target).unwrap();
+        }
+        return;
+    }
+    let base = tempfile::tempdir().unwrap();
+    let root = base.path();
+    fs::write(root.join("fixture"), []).unwrap();
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "core::ingest::tests::recovery_across_processes_preserves_selection_and_names",
+        ])
+        .env(CHILD, root)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let store = Store::open(root.join("state")).unwrap();
+    let _lock = store.lock().unwrap();
+    assert!(store.lock().is_err());
+    let jobs = store.list().unwrap();
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs[0].excluded, 1);
+    let cancel = Arc::new(AtomicBool::new(false));
+    let preview = store.preview(ID, &cancel).unwrap();
+    assert!(preview.can_resume);
+    assert_eq!(preview.targets[0].verified, 3);
+    assert_eq!(preview.targets[1].pending, 3);
+    let mut times = vec![];
+    for row in &preview.targets[0].rows {
+        assert!(row.target.contains("0041"));
+        let target = root.join("dest").join(&row.target);
+        times.push(target.metadata().unwrap().modified().unwrap());
+    }
+    let job = store
+        .resume(ID, &preview.token, cancel.clone(), None)
+        .unwrap();
+    assert!(job.result.failed_entries.is_empty());
+    assert_eq!(job.result.verified_files, 3);
+    assert_eq!(job.result.partial_verified_sources["a"], 1);
+    assert!(
+        job.result.safe_to_eject_sources.is_empty() && job.result.auto_ejected_sources.is_empty()
+    );
+    for (idx, row) in preview.targets[0].rows.iter().enumerate() {
+        let primary = root.join("dest").join(&row.target);
+        assert_eq!(primary.metadata().unwrap().modified().unwrap(), times[idx]);
+        assert_eq!(
+            fs::read(primary).unwrap(),
+            fs::read(root.join("mirror").join(&row.target)).unwrap()
+        );
+    }
+    for role in ["dest", "mirror"] {
+        assert!(!root.join(role).join("2026-12-15").exists());
+        assert_eq!(
+            super::planner::load_destination_ledger(&root.join(role))
+                .unwrap()
+                .entries
+                .len(),
+            3
+        );
+    }
+    assert!(store.list().unwrap().is_empty());
+    assert!(store.resume(ID, &preview.token, cancel, None).is_err());
+    let report = root.join("recovered.md");
+    let mhl = root.join("recovered.mhl");
+    export_ingest_report(&job, "markdown", report.to_str().unwrap()).unwrap();
+    let md = fs::read_to_string(report).unwrap();
+    assert!(md.contains("1 檔未納入") && md.contains("切勿格式化"));
+    let exported = export_ingest_report(&job, "mhl", mhl.to_str().unwrap()).unwrap();
+    assert_eq!(exported.entry_count, 3);
+    let hashes = fs::read_to_string(mhl).unwrap();
+    for row in &preview.targets[0].rows {
+        let hash =
+            crate::core::paths::file_blake3_hex(&root.join("dest").join(&row.target)).unwrap();
+        assert!(hashes.contains(&hash));
+    }
+}
+
+#[test]
+fn recovery_catches_missing_swapped_or_modified_media_and_conflicts() {
+    use super::recovery::Store;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let plan = recovery_fixture(root);
+    let store = Store::open(root.join("state")).unwrap();
+    let id = "ingest-1";
+    drop(store.begin(id, &plan).unwrap());
+    let cancel = Arc::new(AtomicBool::new(false));
+    assert!(store.preview("../ingest-1", &cancel).is_err());
+    assert!(store.preview(id, &AtomicBool::new(true)).is_err());
+    let p = store.preview(id, &cancel).unwrap();
+    assert_eq!(p.targets[0].pending, 3);
+    let mirror = root.join("mirror");
+    let detached = root.join("elsewhere");
+    fs::rename(&mirror, &detached).unwrap();
+    assert!(store.resume(id, &p.token, cancel.clone(), None).is_err());
+    assert!(!mirror.exists());
+    fs::create_dir(&mirror).unwrap();
+    assert!(store.preview(id, &cancel).is_err());
+    fs::remove_dir(&mirror).unwrap();
+    fs::rename(detached, &mirror).unwrap();
+    let item = &plan.items[0];
+    let target = mirror.join(&item.target_relative);
+    fs::create_dir_all(target.parent().unwrap()).unwrap();
+    let changed = vec![1; item.size as usize];
+    fs::write(&target, &changed).unwrap();
+    let conflict = store.preview(id, &cancel).unwrap();
+    assert!(!conflict.can_resume);
+    assert_eq!(conflict.targets[1].conflicts, 1);
+    assert!(store.resume(id, &p.token, cancel.clone(), None).is_err());
+    assert_eq!(fs::read(&target).unwrap(), changed);
+    fs::copy(&item.source_path, &target).unwrap();
+    assert!(store.resume(id, &p.token, cancel.clone(), None).is_err());
+    write_test_file(&item.source_path, &changed, item.modified_at);
+    assert!(store.preview(id, &cancel).is_err());
+    store.forget(id).unwrap();
+    assert!(target.is_file() && store.list().unwrap().is_empty());
+}
+
+#[test]
+fn recovery_finishes_unlogged_writes_and_retains_broken_records() {
+    use super::recovery::Store;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let plan = recovery_fixture(root);
+    let dir = root.join("state");
+    let store = Store::open(dir.clone()).unwrap();
+    let id = "ingest-2";
+    let cancel = Arc::new(AtomicBool::new(false));
+    let recorded = store.begin(id, &plan).unwrap();
+    recorded
+        .journal
+        .as_ref()
+        .unwrap()
+        .record(0, false, false, false, true);
+    drop(recorded);
+    assert_eq!(
+        store.preview(id, &cancel).unwrap().targets[1].rows[0].status,
+        "failed"
+    );
+    for item in &plan.items {
+        for dest in ["dest", "mirror"] {
+            let target = root.join(dest).join(&item.target_relative);
+            fs::create_dir_all(target.parent().unwrap()).unwrap();
+            fs::copy(&item.source_path, target).unwrap();
+        }
+    }
+    let preview = store.preview(id, &cancel).unwrap();
+    assert!(preview
+        .targets
+        .iter()
+        .all(|t| t.pending == 0 && t.verified == 3));
+    let done = store
+        .resume(id, &preview.token, cancel.clone(), None)
+        .unwrap();
+    assert_eq!(done.result.verified_files, 3);
+    assert_eq!(done.result.destinations[0].copied_bytes, 0);
+    assert!(store.list().unwrap().is_empty());
+    drop(store.begin(id, &plan).unwrap());
+    let file = dir.join("ingest-2.pending");
+    let mut snapshot: serde_json::Value =
+        serde_json::from_slice(&fs::read(&file).unwrap()[32..]).unwrap();
+    snapshot["version"] = serde_json::json!(999);
+    let payload = serde_json::to_vec(&snapshot).unwrap();
+    let bytes = [blake3::hash(&payload).as_bytes().as_slice(), &payload].concat();
+    for damaged in [bytes, b"truncated".to_vec()] {
+        fs::write(&file, &damaged).unwrap();
+        assert!(store.list().unwrap()[0].error.is_some());
+        assert!(store.preview(id, &cancel).is_err());
+        assert_eq!(fs::read(&file).unwrap(), damaged);
+    }
+}
+
+#[test]
+fn recovery_handles_cancel_and_failed_mirror_from_real_engine() {
+    use super::recovery::Store;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let plan = recovery_fixture(root);
+    let dir = root.join("state");
+    let id = "ingest-engine";
+    let store = Store::open(dir.clone()).unwrap();
+    let cancelled = Arc::new(AtomicBool::new(true));
+    let tracked = store.begin(id, &plan).unwrap();
+    let mut job = execute_ingest_plan(id.into(), &tracked, cancelled, None).unwrap();
+    store.finish(&mut job);
+    assert!(job.result.cancelled && job.result.safe_to_eject_sources.is_empty());
+    drop(tracked);
+    let cancel = Arc::new(AtomicBool::new(false));
+    let p = store.preview(id, &cancel).unwrap();
+    assert!(p.targets.iter().all(|t| t.pending == 3));
+    store.forget(id).unwrap();
+
+    let tracked = store.begin(id, &plan).unwrap();
+    let mirror = root.join("mirror");
+    let blocked = mirror
+        .join(&plan.items[0].target_relative)
+        .parent()
+        .unwrap()
+        .to_owned();
+    assert_eq!(blocked.parent().unwrap(), mirror);
+    fs::write(&blocked, b"blocked").unwrap();
+    let mut job = execute_ingest_plan(id.into(), &tracked, cancel.clone(), None).unwrap();
+    drop(tracked);
+    store.finish(&mut job);
+    assert_eq!(job.result.failed_entries.len(), 3);
+    assert!(job.result.safe_to_eject_sources.is_empty());
+    fs::remove_file(blocked).unwrap();
+    let store = Store::open(dir).unwrap();
+    let p = store.preview(id, &cancel).unwrap();
+    assert_eq!(p.targets[0].verified, 3);
+    assert_eq!(p.targets[0].space.required_bytes, 0);
+    assert!(p.targets[1].rows.iter().all(|r| r.status == "failed"));
+    let done = store.resume(id, &p.token, cancel, None).unwrap();
+    assert_eq!(done.result.verified_files, 3);
+    assert_eq!(done.result.destinations[0].copied_bytes, 0);
+    assert!(
+        done.result.warnings.is_empty(),
+        "{:?}",
+        done.result.warnings
+    );
+    assert!(store.list().unwrap().is_empty());
+    for item in &plan.items {
+        for role in ["dest", "mirror"] {
+            assert_eq!(
+                fs::read(root.join(role).join(&item.target_relative)).unwrap(),
+                fs::read(&item.source_path).unwrap()
+            );
+        }
+    }
+}
+
+#[test]
+fn recovery_rebuilds_two_cards_beyond_preview_and_survives_another_interruption() {
+    use super::recovery::Store;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let sources: Vec<_> = ["A", "B"]
+        .into_iter()
+        .map(|id| {
+            let path = root.join(id);
+            for i in 0..200 {
+                write_test_file(
+                    &path.join(format!("DCIM/{i}.ARW")),
+                    format!("{id}:{i}").as_bytes(),
+                    1_797_429_600,
+                );
+            }
+            IngestSourceInput {
+                id: id.into(),
+                label: id.into(),
+                path: path.to_string_lossy().into_owned(),
+                removable: true,
+                offset_seconds: 0,
+            }
+        })
+        .collect();
+    let (scan, _) = scan_sources("scan".into(), &sources).unwrap();
+    let req = serde_json::from_value(serde_json::json!({
+        "scanId":"scan","sources":sources,"primaryDestination":root.join("dest"),
+        "secondaryDestination":root.join("mirror"),"renameMode":"timestampSeq",
+        "folderMode":"date","extCase":"keep","verifyMode":"readBack","autoEject":true
+    }))
+    .unwrap();
+    for folder in ["dest", "mirror"] {
+        fs::create_dir(root.join(folder)).unwrap();
+    }
+    let plan = build_ingest_plan("p".into(), &scan, req).unwrap();
+    assert_eq!(plan.summary.preview_items.len(), 300);
+    let dir = root.join("state");
+    let id = "ingest-multi";
+    let cancel = Arc::new(AtomicBool::new(false));
+    {
+        let store = Store::open(dir.clone()).unwrap();
+        let tracked = store.begin(id, &plan).unwrap();
+        assert!(store.begin(id, &plan).is_err());
+        for (i, item) in tracked.items.iter().enumerate() {
+            let role = if i % 2 == 0 { "dest" } else { "mirror" };
+            let target = root.join(role).join(&item.target_relative);
+            fs::create_dir_all(target.parent().unwrap()).unwrap();
+            fs::copy(&item.source_path, target).unwrap();
+            tracked
+                .journal
+                .as_ref()
+                .unwrap()
+                .record(i, i % 2 == 0, i % 2 == 1, false, false);
+        }
+    }
+    let store = Store::open(dir).unwrap();
+    let p = store.preview(id, &cancel).unwrap();
+    assert!(p
+        .targets
+        .iter()
+        .all(|t| t.verified == 200 && t.pending == 200 && t.rows.len() == 400));
+    let lost = root.join("dest").join(&plan.items[0].target_relative);
+    fs::remove_file(&lost).unwrap();
+    assert!(store.resume(id, &p.token, cancel.clone(), None).is_err());
+    assert!(!lost.exists());
+    let preview = store.preview(id, &cancel).unwrap();
+    assert_eq!(preview.targets[0].rows[0].status, "missing");
+    let done = store.resume(id, &preview.token, cancel, None).unwrap();
+    assert_eq!(done.result.verified_files, 400);
+    assert!(done.result.auto_ejected_sources.is_empty());
+    assert!(store.list().unwrap().is_empty());
+    for (role, result) in ["dest", "mirror"]
+        .into_iter()
+        .zip(&done.result.destinations)
+    {
+        assert_eq!(result.verified_files, 400);
+        for item in &plan.items {
+            assert_eq!(
+                fs::read(root.join(role).join(&item.target_relative)).unwrap(),
+                fs::read(&item.source_path).unwrap()
+            );
+        }
+    }
+}
+
+#[test]
+fn recovery_counts_both_writes_against_shared_free_space() {
+    let temp = tempfile::tempdir().unwrap();
+    let plan = recovery_fixture(temp.path());
+    let [mut a, mut b]: [_; 2] = plan.summary.spaces.try_into().unwrap();
+    for space in [&mut a, &mut b] {
+        space.available_bytes = Some(1000);
+        space.required_bytes = 500;
+        assert!(super::planner::space_sufficient(1000, 500));
+    }
+    super::recovery::check_combined_space(&mut a, &mut b);
+    assert!(!a.sufficient && !b.sufficient);
+    assert!(!super::planner::space_sufficient(u64::MAX, u64::MAX));
+}
+
+#[test]
+fn recovery_cancels_during_a_single_file_hash() {
+    use std::cell::Cell;
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("video.mp4");
+    fs::write(&path, vec![3; 256 * 1024]).unwrap();
+    let calls = Cell::new(0);
+    let result = crate::core::paths::file_blake3_hex_checked(&path, || {
+        calls.set(calls.get() + 1);
+        if calls.get() == 2 {
+            Err("cancelled".into())
+        } else {
+            Ok(())
+        }
+    });
+    assert_eq!(result.unwrap_err(), "cancelled");
+    assert_eq!(calls.get(), 2);
+}

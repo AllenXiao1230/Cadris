@@ -69,3 +69,39 @@ it("rejects stale previews, pauses scans on results and prevents ejection after 
   expect(scan).toHaveBeenCalledTimes(before + 1);
   expect(scan.mock.lastCall?.[0][0].id).toBe("b");
 });
+
+it("lists pending jobs before entering Backup, never writes without confirmation and discards stale previews", async () => {
+  const job = { jobId: "ingest-test", createdAt: 1, sources: ["CARD A"], primaryDestination: "/main",
+    totalFiles: 3, excluded: 1, error: null };
+  const pending = vi.spyOn(tauriApi, "listPendingIngests").mockResolvedValue([job]);
+  const scan = vi.spyOn(tauriApi, "scanIngestSources");
+  const check = vi.spyOn(tauriApi, "previewIngestRecovery")
+    .mockResolvedValueOnce({ jobId: "other", targets: [], token: "wrong", canResume: true })
+    .mockResolvedValueOnce({ jobId: job.jobId, targets: [], token: "blocked", canResume: false })
+    .mockResolvedValueOnce({ jobId: job.jobId, targets: [], token: "latest", canResume: true });
+  const resume = vi.spyOn(tauriApi, "resumeIngestJob").mockRejectedValue("裝置已更換");
+  const forget = vi.spyOn(tauriApi, "forgetPendingIngest").mockResolvedValue(undefined);
+  const { result } = renderHook(() => useIngest({
+    active: false, notify: vi.fn(), onEnterCullWorkspace: vi.fn(), onOpenLibraryFolder: async () => {},
+  }));
+  await act(async () => {});
+  expect(result.current.pending).toEqual([job]);
+  expect(check).not.toHaveBeenCalled();
+  expect(scan).not.toHaveBeenCalled();
+  await act(() => result.current.inspectJob(job));
+  expect(result.current.recovery).toBeNull();
+  await act(() => result.current.inspectJob(job));
+  await act(() => result.current.resumeJob());
+  await act(() => result.current.inspectJob(job));
+  expect(resume).not.toHaveBeenCalled();
+  await act(() => result.current.resumeJob());
+  expect(resume).toHaveBeenCalledWith(job.jobId, "latest");
+  expect(result.current.recoveryError).toBe("裝置已更換");
+  expect(result.current.recovery).toBeNull();
+  await act(() => result.current.resumeJob());
+  expect(resume).toHaveBeenCalledTimes(1);
+  pending.mockResolvedValue([]);
+  await act(() => result.current.forgetJob(job.jobId));
+  expect(forget).toHaveBeenCalledWith(job.jobId);
+  expect(result.current.pending).toEqual([]);
+});

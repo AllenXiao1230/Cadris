@@ -1,6 +1,6 @@
 import { useEffect, useMemo } from "react";
 import type { IngestModel } from "../../hooks/useIngest";
-import { bytes } from "../../lib/format";
+import { formatStorageBytes } from "../../lib/format";
 import { fileKey, joinDir, pairId, selection, sourceLevel } from "../../lib/ingestTree";
 import { Icon } from "../common/Icon";
 import { Crumbs, statusBadgeText, Thumb } from "./IngestRows";
@@ -41,7 +41,7 @@ export function IngestSourcePane({ model: m }: { model: IngestModel }) {
       <input type="checkbox" aria-label="全選符合條件的檔案" checked={m.selected.checked}
         ref={el => { if (el) el.indeterminate = m.selected.mixed; }}
         disabled={locked || !scope.visible.length} onChange={() => m.toggleSelection(scope.visible)} />
-      已選 {m.selected.count} / {scope.visible.length} 檔 · {bytes(m.selected.size)}
+      已選 {m.selected.count} / {scope.visible.length} 檔 · {formatStorageBytes(m.selected.size)}
       {m.partial && <span className="backup-warning">部分備份</span>}
     </div>
     <Crumbs root={card?.label ?? "全部已選卡"} dir={level.dir} navigate={setSourceCwd} />
@@ -58,7 +58,7 @@ export function IngestSourcePane({ model: m }: { model: IngestModel }) {
           <button className="backup-name" title={name} onClick={() => setSourceCwd(joinDir(level.dir, name))}>
             <Icon name="folder" /><strong>{name}</strong>
           </button>
-          <span>{state.count} / {files.length} 檔</span><span>{bytes(state.size)}</span>
+          <span>{state.count} / {files.length} 檔</span><span>{formatStorageBytes(state.size)}</span>
         </div>;
       })}
       {level.leaves.map(file => {
@@ -79,7 +79,7 @@ export function IngestSourcePane({ model: m }: { model: IngestModel }) {
           {pair.length > 1 && <small title={"同步勾選 " + pair.map(f => f.fileName).join("、")}>
             {pair.some(f => f.isRaw) && pair.some(f => /^jpe?g$/i.test(f.extension)) ? "RAW+JPG" : "配對"}
           </small>}
-          <span>{bytes(file.size)}</span>
+          <span>{formatStorageBytes(file.size)}</span>
           {(item?.warning || file.healthWarning) && <span className="backup-warning" title={item?.warning || file.healthWarning}>警告</span>}
           {status && <span className="ingest-tag">{status}</span>}
         </div>;
