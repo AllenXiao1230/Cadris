@@ -109,6 +109,39 @@ pub fn collect_photo_candidates(
     Ok(candidates)
 }
 
+pub(crate) fn ensure_destination_parent(
+    dest_canonical: &Path,
+    relative_parent: &Path,
+) -> Result<PathBuf, String> {
+    let mut canonical_parent = dest_canonical.to_path_buf();
+    // Validate each level before creating the next, including on a retry.
+    for component in relative_parent.components() {
+        let Component::Normal(name) = component else {
+            return Err("無效的目的地子目錄".into());
+        };
+        let dir = canonical_parent.join(name);
+        if let Err(e) = fs::create_dir(&dir) {
+            if e.kind() != std::io::ErrorKind::AlreadyExists {
+                return Err(format!("無法建立目標子目錄：{e}"));
+            }
+        }
+        if !dir.symlink_metadata().is_ok_and(|m| m.file_type().is_dir()) {
+            return Err(format!(
+                "目標子目錄無效或為連結：{}",
+                relative_parent.display()
+            ));
+        }
+        canonical_parent = dir.canonicalize().map_err(|e| e.to_string())?;
+        if !canonical_parent.starts_with(dest_canonical) {
+            return Err(format!(
+                "目標子目錄超出目的地：{}",
+                relative_parent.display()
+            ));
+        }
+    }
+    Ok(canonical_parent)
+}
+
 pub fn validate_relative_path(relative_path: &str) -> Result<&Path, String> {
     if relative_path.is_empty() || relative_path.contains('\0') {
         return Err("影像路徑必須位於目前圖庫內".into());

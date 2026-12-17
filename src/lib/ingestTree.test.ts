@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { destinationLevel, fileKey, localDate, pairId, selection, sourceLevel, sourceScope, toggleFiles } from "./ingestTree";
+import { excludedFileKeys, destinationLevel, fileKey, localDate, pairId, selection, sourceLevel, sourceScope, togglePairs } from "./ingestTree";
 import type { IngestBrowseFile } from "../types/ingest";
 
 const cards = ["a", "b"].map(id => ({ id, path: "/" + id, label: id, removable: true, offsetSeconds: 2 }));
@@ -28,11 +28,12 @@ it("uses corrected wall time and falls back to the nearest visible parent", () =
 it("links only siblings on the same card and checks a mixed folder in one click", () => {
   const scope = sourceScope(files, cards, {}, config, "");
   const pair = scope.pairs.get(pairId(raw))!;
-  const excluded = toggleFiles(pair, new Set());
+  const decisions = togglePairs(pair, new Set());
+  const excluded = excludedFileKeys(files, decisions);
   expect(excluded).toEqual(new Set([fileKey(jpg), fileKey(raw), fileKey(sidecar)]));
   expect(selection(pair, excluded).count).toBe(0);
   expect(selection(files, excluded).mixed).toBe(true);
-  expect(selection(files, toggleFiles(files, excluded)).checked).toBe(true);
+  expect(selection(files, excludedFileKeys(files, togglePairs(files, decisions))).checked).toBe(true);
 });
 
 it("merges existing and pending folders, filters by name or local mtime, and keeps roles separate", () => {
@@ -49,4 +50,13 @@ it("merges existing and pending folders, filters by name or local mtime, and kee
   expect(result.hidden).toBe(1);
   expect(destinationLevel(disk, folders, [], "secondary", "", date, false).hidden).toBe(2);
   expect(destinationLevel(disk, folders, [], "primary", "", date, true).items).toHaveLength(6);
+});
+
+it("keeps hidden siblings in sync when changing media rules", () => {
+  const noXmp = sourceScope(files, cards, {}, { ...config, includeSidecars: false }, "");
+  const filtered = noXmp.pairs.get(pairId(jpg))!;
+  const excluded = togglePairs(filtered, new Set());
+  expect(excludedFileKeys(files, excluded)).toEqual(new Set([fileKey(jpg), fileKey(raw), fileKey(sidecar)]));
+  expect(excludedFileKeys(noXmp.visible, excluded).size).toBe(2);
+  expect(excludedFileKeys(files, togglePairs(filtered, excluded)).size).toBe(0);
 });

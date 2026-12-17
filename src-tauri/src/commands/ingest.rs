@@ -3,7 +3,7 @@ use crate::core::{
         browse::{self, ListingAccess},
         types::{IngestDirectoryListing, IngestPlannedFile},
     },
-    protocol::{register_preview_source, PreviewState},
+    protocol::{evict_preview_paths, register_preview_source, PreviewState},
     thumbnails::{acquire_thumbnail_slot, ingest_grid_preview},
 };
 use crate::{
@@ -34,9 +34,22 @@ pub async fn scan_ingest_sources(
     sources: Vec<IngestSourceInput>,
     app: AppHandle,
 ) -> Result<IngestScanResult, String> {
-    let scan_id = app.state::<IngestState>().reserve_scan();
+    let state = app.state::<IngestState>();
+    if state.busy() {
+        return Err("請等備份完成後再掃描".into());
+    }
+    let scan_id = state.reserve_scan();
+    let previous_cache = state.grid_cache.lock().map_err(|e| e.to_string())?.take();
     run_blocking(move || {
         let state = app.state::<IngestState>();
+        if let Some(cache) = previous_cache {
+            let paths: Vec<_> = cache
+                .entries
+                .into_iter()
+                .map(|(_, _, source)| source.path)
+                .collect();
+            evict_preview_paths(&app.state::<PreviewState>(), &paths);
+        }
         let (cached, summary) = scan_sources(scan_id, &sources)?;
         state.store_scan(cached);
         Ok(summary)
@@ -75,14 +88,12 @@ pub async fn compare_clock_sync_shots(
 pub async fn start_ingest_job(plan_id: String, app: AppHandle) -> Result<IngestJobResult, String> {
     run_blocking(move || {
         let state = app.state::<IngestState>();
+        let active = state.begin_active_job()?;
         let plan = state
             .get_plan(&plan_id)
             .ok_or_else(|| "找不到備份規劃方案，請重新預覽後再開始".to_string())?;
-        let cancel = state.begin_active_job()?;
         let job_id = state.next_token("ingest");
-        let outcome = execute_ingest_plan(job_id, &plan, cancel, Some(&app));
-        state.end_active_job();
-        let completed = outcome?;
+        let completed = execute_ingest_plan(job_id, &plan, active.cancel.clone(), Some(&app))?;
         let result = completed.result.clone();
         state.store_completed(completed);
         Ok(result)
@@ -97,13 +108,11 @@ pub async fn retry_failed_ingest(
 ) -> Result<IngestJobResult, String> {
     run_blocking(move || {
         let state = app.state::<IngestState>();
+        let active = state.begin_active_job()?;
         let previous = state
             .get_completed(job_id.as_deref())
             .ok_or_else(|| "找不到前一次備份紀錄，無法補傳失敗項目".to_string())?;
-        let cancel = state.begin_active_job()?;
-        let outcome = retry_failed_entries(&previous, cancel, Some(&app));
-        state.end_active_job();
-        let completed = outcome?;
+        let completed = retry_failed_entries(&previous, active.cancel.clone(), Some(&app))?;
         let result = completed.result.clone();
         state.store_completed(completed);
         Ok(result)
@@ -125,12 +134,13 @@ pub async fn eject_ingest_volume(
 ) -> Result<String, String> {
     run_blocking(move || {
         let state = app.state::<IngestState>();
+        let _active = state.begin_active_job()?;
         let job = state
             .get_completed(Some(&job_id))
             .ok_or("批次已變更，請重新確認")?;
         let partial = confirm_partial == Some(true)
             && job.result.partial_verified_sources.contains_key(&source_id);
-        if state.busy()
+        if job.result.auto_ejected_sources.contains(&source_id)
             || !(partial || job.result.safe_to_eject_sources.contains(&source_id))
             || !source_id.starts_with("vol:")
         {
@@ -138,6 +148,7 @@ pub async fn eject_ingest_volume(
         }
         let (_, path, _) = job.source_paths.get(&source_id).ok_or("無法確認來源卡")?;
         crate::core::ingest::volumes::check_volume(&source_id, path)?;
+        crate::core::ingest::planner::check_inventory(&job.inventory, &source_id, path)?;
         eject_volume(&path.to_string_lossy())
     })
     .await
@@ -204,9 +215,7 @@ pub async fn create_ingest_subfolder(
     run_blocking(move || {
         let state = app.state::<IngestState>();
         let root = PathBuf::from(root_path);
-        if state.busy() {
-            return Err("備份中無法建立資料夾".into());
-        }
+        let _active = state.begin_active_job()?;
         state.check_destination(&root, &relative_dir)?;
         browse::create_ingest_subfolder(&root, &relative_dir, &folder_name)
     })
@@ -260,6 +269,7 @@ pub async fn ingest_preview_url(
         };
         if cache.entries.len() >= 512 {
             if let Some((_, _, expired)) = cache.entries.pop_front() {
+                evict_preview_paths(&previews, std::slice::from_ref(&expired.path));
                 let _ = std::fs::remove_file(expired.path);
             }
         }

@@ -18,10 +18,12 @@ it("rejects stale previews, pauses scans on results and prevents ejection after 
   const card = { id: "a", path: "/a", name: "a", removable: true, hasDcim: true, totalBytes: 10, freeBytes: 0 };
   vi.spyOn(tauriApi, "listIngestVolumes").mockResolvedValue([card]);
   const scan = vi.spyOn(tauriApi, "scanIngestSources").mockResolvedValue({
-    scanId: "scan", files: [], availableDates: [], sources: [], cameras: [], totalFiles: 1, totalBytes: 10, warnings: [],
+    scanId: "scan", files: [{ sourceId: "a", relativePath: "one.jpg", fileName: "one.jpg", extension: "jpg",
+      mediaKind: "photo", isRaw: false, capturedDisplay: "2026-12-17 12:00:00", capturedDate: "2026-12-17",
+      size: 10, modifiedAt: 0, cameraKey: "cam", pairKey: "one" }], availableDates: [], sources: [], cameras: [], totalFiles: 1, totalBytes: 10, warnings: [],
   });
   type Summary = Awaited<ReturnType<typeof tauriApi.previewIngestPlan>>;
-  const summary = (planId: string) => ({ planId, spaces: [], toCopyCount: 1 } as Summary);
+  const summary = (planId: string) => ({ planId, spaces: [], toCopyCount: 1, totalConsidered: 1 } as Summary);
   let finish!: (value: Summary) => void;
   vi.spyOn(tauriApi, "previewIngestPlan").mockResolvedValueOnce(summary("first"))
     .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))

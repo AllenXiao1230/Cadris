@@ -118,6 +118,28 @@ export const RENAME_TOKENS: Array<{ token: string; label: string }> = [
   { token: "{job}", label: "案名" },
 ];
 
+export function sequenceNumber(value: number) {
+  return Number.isFinite(value) ? Math.min(0xffff_ffff, Math.max(1, Math.trunc(value))) : 1;
+}
+
+// Persisted values may come from an older version or a partially written preset.
+export function normalizeIngestConfig(value: unknown): IngestConfig {
+  const config = { ...defaultIngestConfig };
+  if (!value || typeof value !== "object") return config;
+  const raw = value as Record<string, unknown>;
+  for (const [key, fallback] of Object.entries(config)) {
+    if (typeof raw[key] === typeof fallback) Object.assign(config, { [key]: raw[key] });
+  }
+  config.seqDigits = Math.min(5, Math.max(3, Math.trunc(config.seqDigits) || 4));
+  config.startSeq = sequenceNumber(config.startSeq);
+  if (!RENAME_MODE_OPTIONS.some(o => o.value === config.renameMode)) config.renameMode = defaultIngestConfig.renameMode;
+  if (!FOLDER_MODE_OPTIONS.some(o => o.value === config.folderMode)) config.folderMode = defaultIngestConfig.folderMode;
+  if (!VERIFY_MODE_OPTIONS.some(o => o.value === config.verifyMode)) config.verifyMode = defaultIngestConfig.verifyMode;
+  if (!["keep", "upper", "lower"].includes(config.extCase)) config.extCase = "keep";
+  config.autoEject = raw.verifyMode === "readBack" && raw.autoEject === true;
+  return config;
+}
+
 export function loadIngestPresets(): IngestPreset[] {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
@@ -126,8 +148,8 @@ export function loadIngestPresets(): IngestPreset[] {
     if (!Array.isArray(parsed)) return [];
     return parsed.filter(
       (item): item is IngestPreset =>
-        Boolean(item) && typeof item.id === "string" && typeof item.name === "string" && Boolean(item.config),
-    );
+        Boolean(item) && typeof item.id === "string" && typeof item.name === "string" && typeof item.config === "object" && item.config !== null,
+    ).map(item => ({ ...item, config: normalizeIngestConfig(item.config) }));
   } catch {
     return [];
   }
@@ -145,14 +167,7 @@ export function loadLastIngestConfig(): IngestConfig {
   try {
     const raw = localStorage.getItem(LAST_CONFIG_KEY);
     if (!raw) return { ...defaultIngestConfig };
-    const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== "object") return { ...defaultIngestConfig };
-    return {
-      ...defaultIngestConfig,
-      ...parsed,
-      seqDigits: Math.min(5, Math.max(3, Number(parsed.seqDigits) || 4)),
-      startSeq: Math.max(1, Number(parsed.startSeq) || 1),
-    };
+    return normalizeIngestConfig(JSON.parse(raw));
   } catch {
     return { ...defaultIngestConfig };
   }

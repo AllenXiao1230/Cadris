@@ -4,6 +4,7 @@ import type { ClockSyncCompareResult, IngestExtCase, IngestFolderMode, IngestRen
 import {
   FOLDER_MODE_OPTIONS,
   formatOffsetSeconds,
+  sequenceNumber,
   RENAME_MODE_OPTIONS,
   RENAME_TOKENS,
   VERIFY_MODE_OPTIONS,
@@ -318,12 +319,12 @@ export function IngestRulesDrawer({ model }: { model: IngestModel }) {
               <span>起始編號{planSummary ? `（實際由 ${planSummary.effectiveStartSeq} 起）` : ""}</span>
               <input
                 type="number"
-                min={1}
+                min={1} max={0xffff_ffff}
                 value={config.startSeq}
                 onChange={(e) =>
                   onChangeConfig((prev) => ({
                     ...prev,
-                    startSeq: Math.max(1, Number(e.target.value) || 1),
+                    startSeq: sequenceNumber(Number(e.target.value)),
                   }))
                 }
               />

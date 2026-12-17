@@ -46,14 +46,24 @@ export function selection(files: IngestBrowseFile[], excluded: Set<string>) {
   return { count, size, checked: count > 0 && count === files.length, mixed: count > 0 && count < files.length };
 }
 
-export function toggleFiles(files: IngestBrowseFile[], excluded: Set<string>) {
-  const next = new Set(excluded);
-  const clear = selection(files, excluded).checked;
+// A rule may hide members of an excluded pair. Keep the decision on the pair
+// and expand to file keys only for the current preview and IPC request.
+export function togglePairs(files: IngestBrowseFile[], excludedPairs: Set<string>) {
+  const next = new Set(excludedPairs);
+  const exclude = !files.some(file => excludedPairs.has(pairId(file)));
   for (const f of files) {
-    if (clear) next.add(fileKey(f));
-    else next.delete(fileKey(f));
+    if (exclude) next.add(pairId(f));
+    else next.delete(pairId(f));
   }
   return next;
+}
+
+export function excludedFileKeys(files: IngestBrowseFile[], excludedPairs: Set<string>) {
+  const keys = new Set<string>();
+  if (excludedPairs.size) {
+    for (const f of files) if (excludedPairs.has(pairId(f))) keys.add(fileKey(f));
+  }
+  return keys;
 }
 
 export function sourceLevel(files: IngestBrowseFile[], cardId: string, current: string) {

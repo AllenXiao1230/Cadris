@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { acquireThumbnail } from "../../lib/thumbnailCache";
 import { tauriApi } from "../../lib/tauriApi";
 
 export function statusBadgeText(status: string): string {
@@ -16,12 +17,12 @@ export function statusBadgeText(status: string): string {
   }
 }
 
-export function Crumbs({ root, dir, navigate }: {
-  root: string; dir: string; navigate: (path: string) => void;
+export function Crumbs({ root, dir, navigate, disabled }: {
+  root: string; dir: string; disabled?: boolean; navigate: (path: string) => void;
 }) {
   const parts = dir ? dir.split("/") : [];
   return <div className="backup-crumbs">
-    {[root, ...parts].map((name, index) => <button key={index} title={name}
+    {[root, ...parts].map((name, index) => <button key={index} disabled={disabled} title={name}
       aria-current={index === parts.length ? "location" : undefined}
       onClick={() => navigate(parts.slice(0, index).join("/"))}>{name}</button>)}
   </div>;
@@ -32,20 +33,24 @@ export function Thumb({ path }: { path: string }) {
   const [url, setUrl] = useState<string | null>(null);
   useEffect(() => {
     let generation = 0;
+    let release: (() => void) | undefined;
     const observer = new IntersectionObserver(([entry]) => {
+      release?.();
       const ticket = ++generation;
       if (!entry.isIntersecting) {
         setUrl(null);
         return;
       }
-      void tauriApi.ingestPreviewUrl(path).then(value => {
+      const request = acquireThumbnail("ingest:" + path, "grid", async () => (await tauriApi.ingestPreviewUrl(path)) ?? "");
+      release = request.release;
+      void request.promise.then(value => {
         if (ticket === generation) setUrl(value);
-      }).catch(() => {});
+      });
     });
     observer.observe(ref.current!);
-    return () => { generation++; observer.disconnect(); };
+    return () => { generation++; release?.(); observer.disconnect(); };
   }, [path]);
   return <span className="backup-thumb" ref={ref}>
-    {url ? <img alt="" src={url} onError={() => setUrl(null)} /> : "◇"}
+    {url ? <img alt="" crossOrigin="anonymous" src={url} onError={() => setUrl(null)} /> : "◇"}
   </span>;
 }

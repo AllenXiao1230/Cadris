@@ -491,6 +491,7 @@ fn merge_existing_xmp_xml(raw: &str, payload: &XmpPayload) -> Result<Option<Stri
     reader.config_mut().trim_text(false);
     let mut writer = Writer::new(Cursor::new(Vec::with_capacity(raw.len() + 512)));
 
+    let mut depth = 0usize;
     let mut found_description = false;
     let mut primary_open = false;
     let mut primary_depth: usize = 0;
@@ -517,8 +518,10 @@ fn merge_existing_xmp_xml(raw: &str, payload: &XmpPayload) -> Result<Option<Stri
 
     loop {
         match reader.read_event() {
+            Ok(Event::Eof) if depth != 0 => return Err("XMP 結構不完整，已保留原檔".into()),
             Ok(Event::Eof) => break,
             Ok(Event::Start(e)) => {
+                depth += 1;
                 let name = e.name().as_ref().to_owned();
                 if skip_depth > 0 {
                     skip_depth += 1;
@@ -649,6 +652,7 @@ fn merge_existing_xmp_xml(raw: &str, payload: &XmpPayload) -> Result<Option<Stri
                     .map_err(|err| err.to_string())?;
             }
             Ok(Event::End(e)) => {
+                depth = depth.checked_sub(1).ok_or("XMP 標籤不完整")?;
                 if skip_depth > 0 {
                     skip_depth -= 1;
                     continue;
@@ -1166,15 +1170,24 @@ pub fn write_export_rows(rows: Vec<ExportRow>, request: ExportRequest) -> Result
                     );
                 }
             }
-            fs::create_dir_all(&destination)
+            if let Some(parent) = destination.parent() {
+                fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            fs::create_dir(&destination)
                 .map_err(|error| format!("無法建立 XMP 輸出資料夾：{error}"))?;
+            let root = destination.canonicalize().map_err(|e| e.to_string())?;
             for (sidecar, payload) in sidecars {
-                if let Some(parent) = sidecar.parent() {
-                    fs::create_dir_all(parent)
-                        .map_err(|error| format!("無法建立 XMP 子資料夾：{error}"))?;
-                }
-                let xmp = merge_xmp_content_full(None, &payload);
-                fs::write(sidecar, xmp).map_err(|error| format!("無法寫入 XMP：{error}"))?;
+                let parent = sidecar
+                    .parent()
+                    .and_then(|p| p.strip_prefix(&destination).ok())
+                    .ok_or("無效的 XMP 目的地")?;
+                let dir = crate::core::paths::ensure_destination_parent(&root, parent)?;
+                let target = dir.join(sidecar.file_name().ok_or("無效的 XMP 檔名")?);
+                let mut temp = tempfile::NamedTempFile::new_in(&dir).map_err(|e| e.to_string())?;
+                temp.write_all(merge_xmp_content_full(None, &payload).as_bytes())
+                    .and_then(|_| temp.as_file().sync_all())
+                    .and_then(|_| crate::core::paths::persist_named_temp_noclobber(temp, &target))
+                    .map_err(|e| format!("無法寫入 XMP：{e}"))?;
             }
         }
         _ => return Err("不支援的匯出格式".into()),
@@ -1254,32 +1267,34 @@ pub fn sync_inplace_xmp_sidecars(
                     if meta.file_type().is_symlink() || !meta.file_type().is_file() {
                         return Err("拒絕覆寫符號連結或非一般檔案".into());
                     }
-                    read_bounded_regular_file(&safe_sidecar, MAX_XMP_READ_BYTES).ok()
+                    Some(read_bounded_regular_file(
+                        &safe_sidecar,
+                        MAX_XMP_READ_BYTES,
+                    )?)
                 }
-                Err(_) => None,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                Err(e) => return Err(format!("無法檢查 XMP：{e}")),
             };
-            let merged = merge_xmp_content_full(existing.as_deref(), &payload);
-            let temp = canonical_parent.join(format!(
-                ".{}.{}.tmp",
-                file_name.to_string_lossy(),
-                std::process::id()
-            ));
-            let _ = fs::remove_file(&temp);
-            let mut file = fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&temp)
-                .map_err(|error| format!("建立暫存 XMP 失敗：{error}"))?;
-            if let Err(error) = file.write_all(merged.as_bytes()).and_then(|_| file.flush()) {
-                drop(file);
-                let _ = fs::remove_file(&temp);
-                return Err(format!("寫入暫存 XMP 失敗：{error}"));
+            let merged = match &existing {
+                Some(raw) => merge_existing_xmp_xml(raw, &payload)?
+                    .ok_or("既有 XMP 缺少可合併的描述，已保留原檔")?,
+                None => build_fresh_xmp_payload(&payload),
+            };
+            let mut temp = tempfile::NamedTempFile::new_in(&canonical_parent)
+                .map_err(|e| format!("建立暫存 XMP 失敗：{e}"))?;
+            temp.write_all(merged.as_bytes())
+                .and_then(|_| temp.as_file().sync_all())
+                .map_err(|e| format!("寫入暫存 XMP 失敗：{e}"))?;
+            if let Some(raw) = existing {
+                if read_bounded_regular_file(&safe_sidecar, MAX_XMP_READ_BYTES)? != raw {
+                    return Err("XMP 在寫入前已變更，請重新同步".into());
+                }
+                temp.persist(&safe_sidecar)
+                    .map_err(|e| format!("更新 XMP 失敗：{e}"))?;
+            } else {
+                crate::core::paths::persist_named_temp_noclobber(temp, &safe_sidecar)
+                    .map_err(|e| format!("建立 XMP 失敗：{e}"))?;
             }
-            drop(file);
-            fs::rename(&temp, &safe_sidecar).map_err(|error| {
-                let _ = fs::remove_file(&temp);
-                format!("更新 XMP 失敗：{error}")
-            })?;
             Ok(())
         })();
         match write_attempt {

@@ -14,6 +14,20 @@ use std::sync::{
     Arc, Mutex,
 };
 
+// Keep the operation exclusive through result publication, including error exits.
+pub struct ActiveJob<'a> {
+    state: &'a IngestState,
+    pub cancel: Arc<AtomicBool>,
+}
+
+impl Drop for ActiveJob<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut slot) = self.state.active_cancel.lock() {
+            *slot = None;
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct IngestState {
     next_id: AtomicU64,
@@ -37,9 +51,6 @@ impl IngestState {
 
     pub fn reserve_scan(&self) -> String {
         let token = self.next_token("scan");
-        if let Ok(mut cache) = self.grid_cache.lock() {
-            *cache = None;
-        }
         if let Ok(mut slot) = self.latest_scan.lock() {
             *slot = (token.clone(), None);
         }
@@ -85,7 +96,7 @@ impl IngestState {
             .filter(|p| p.plan_id == plan_id)
     }
 
-    pub fn begin_active_job(&self) -> Result<Arc<AtomicBool>, String> {
+    pub fn begin_active_job(&self) -> Result<ActiveJob<'_>, String> {
         let mut guard = self
             .active_cancel
             .lock()
@@ -95,13 +106,10 @@ impl IngestState {
         }
         let flag = Arc::new(AtomicBool::new(false));
         *guard = Some(flag.clone());
-        Ok(flag)
-    }
-
-    pub fn end_active_job(&self) {
-        if let Ok(mut guard) = self.active_cancel.lock() {
-            *guard = None;
-        }
+        Ok(ActiveJob {
+            state: self,
+            cancel: flag,
+        })
     }
 
     pub fn cancel_active_job(&self) -> bool {

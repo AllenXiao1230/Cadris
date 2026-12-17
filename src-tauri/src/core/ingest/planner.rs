@@ -81,6 +81,7 @@ pub struct BuiltIngestPlan {
     pub skipped_ledger_count: usize,
     pub skipped_dual_slot_count: usize,
     pub skipped_per_card: HashMap<String, usize>,
+    pub inventory: std::sync::Arc<SourceInventory>,
     pub source_paths: HashMap<String, (String, PathBuf, bool)>,
     pub final_max_seq: u32,
     pub summary: IngestPlanSummary,
@@ -225,15 +226,29 @@ struct RawWalkEntry {
     mtime: u64,
 }
 
-fn scan_single_source(source: &IngestSourceInput) -> Result<Vec<IngestScanFile>, String> {
-    let root = PathBuf::from(&source.path);
+pub type SourceInventory = HashMap<String, BTreeMap<String, (u64, u64)>>;
+
+pub fn check_inventory(inventory: &SourceInventory, id: &str, path: &Path) -> Result<(), String> {
+    let expected = inventory.get(id).ok_or("來源掃描紀錄已失效")?;
+    let current = list_source_media(path)?;
+    if current.len() != expected.len()
+        || current
+            .iter()
+            .any(|f| expected.get(&f.relative_path) != Some(&(f.size, f.mtime)))
+    {
+        return Err("來源媒體清單或檔案已變更，請重新掃描後再退卡".into());
+    }
+    Ok(())
+}
+
+fn list_source_media(root: &Path) -> Result<Vec<RawWalkEntry>, String> {
     if !root.is_dir() {
-        return Err(format!("無法開啟來源資料夾或記憶卡：{}", source.path));
+        return Err(format!("無法開啟來源資料夾或記憶卡：{}", root.display()));
     }
 
     let mut raw_entries: Vec<RawWalkEntry> = Vec::new();
 
-    for entry in WalkDir::new(&root)
+    for entry in WalkDir::new(root)
         .follow_links(false)
         .sort_by_file_name()
         .into_iter()
@@ -256,10 +271,17 @@ fn scan_single_source(source: &IngestSourceInput) -> Result<Vec<IngestScanFile>,
             continue;
         };
         let meta = fs::metadata(&path).map_err(|e| format!("無法確認來源檔案：{e}"))?;
-        let Ok(rel) = path.strip_prefix(&root) else {
+        let Ok(rel) = path.strip_prefix(root) else {
             continue;
         };
-        let relative_path = rel.to_string_lossy().replace('\\', "/");
+        let relative_path = rel
+            .to_str()
+            .ok_or("來源檔名不是有效的 UTF-8，無法安全規劃")?;
+        #[cfg(not(windows))]
+        if relative_path.contains('\\') {
+            return Err("來源檔名含反斜線，無法安全規劃".into());
+        }
+        let relative_path = relative_path.replace('\\', "/");
         let file_name = path
             .file_name()
             .and_then(|v| v.to_str())
@@ -283,6 +305,11 @@ fn scan_single_source(source: &IngestSourceInput) -> Result<Vec<IngestScanFile>,
         });
     }
 
+    Ok(raw_entries)
+}
+
+fn scan_single_source(source: &IngestSourceInput) -> Result<Vec<IngestScanFile>, String> {
+    let raw_entries = list_source_media(Path::new(&source.path))?;
     let source_id = source.id.clone();
     let source_label = source.label.clone();
 
@@ -436,7 +463,11 @@ fn capture_time(file: &IngestScanFile) -> (CivilDateTime, bool) {
     if let Some(dt) = file.captured_at.as_deref().and_then(CivilDateTime::parse) {
         return (dt, false);
     }
-    let timestamp = file.modified_at as i64;
+    (local_modified_time(file.modified_at), true)
+}
+
+fn local_modified_time(seconds: u64) -> CivilDateTime {
+    let timestamp = seconds as i64;
     let local = chrono::DateTime::from_timestamp(timestamp, 0)
         .map(|dt| {
             dt.with_timezone(&chrono::Local)
@@ -445,7 +476,7 @@ fn capture_time(file: &IngestScanFile) -> (CivilDateTime, bool) {
                 .timestamp()
         })
         .unwrap_or(timestamp);
-    (CivilDateTime::from_epoch_seconds(local), true)
+    CivilDateTime::from_epoch_seconds(local)
 }
 
 fn browse_files(
@@ -656,26 +687,37 @@ fn read_single_file_capture_time(path: &Path) -> Option<CivilDateTime> {
             }
         }
     }
-    Some(CivilDateTime::from_epoch_seconds(modified_at(&meta) as i64))
+    Some(local_modified_time(modified_at(&meta)))
 }
 
-pub fn load_destination_ledger(dest_root: &Path) -> IngestLedger {
-    let ledger_path = dest_root
-        .join(".cadris")
-        .join("ingest-logs")
-        .join("ledger.json");
-    let Ok(bytes) = fs::read(&ledger_path) else {
-        return IngestLedger {
-            version: 1,
-            max_seq: 0,
-            entries: HashMap::new(),
-        };
-    };
-    let mut ledger = serde_json::from_slice(&bytes).unwrap_or(IngestLedger {
+pub fn load_destination_ledger(dest_root: &Path) -> Result<IngestLedger, String> {
+    let mut path = dest_root.to_path_buf();
+    let empty = || IngestLedger {
         version: 1,
         max_seq: 0,
         entries: HashMap::new(),
-    });
+    };
+    // Only a missing ledger is new. A damaged or newer ledger must never be reset.
+    for name in [".cadris", "ingest-logs", "ledger.json"] {
+        path.push(name);
+        match path.symlink_metadata() {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(empty()),
+            // An unavailable secondary is handled by the per-destination copy path.
+            Err(e) if e.kind() == std::io::ErrorKind::NotADirectory => return Ok(empty()),
+            Err(e) => return Err(format!("無法檢查備份帳本：{e}")),
+            Ok(m) if m.is_symlink() => return Err("備份帳本路徑不可為符號連結".into()),
+            Ok(m) if name == "ledger.json" && !m.is_file() => {
+                return Err("備份帳本不是一般檔案".into())
+            }
+            Ok(_) => {}
+        }
+    }
+    let file = fs::File::open(&path).map_err(|e| format!("無法讀取備份帳本：{e}"))?;
+    let mut ledger: IngestLedger = serde_json::from_reader(std::io::BufReader::new(file))
+        .map_err(|e| format!("無法解析既有備份帳本，已保留原檔：{e}"))?;
+    if ledger.version > 1 {
+        return Err("備份帳本版本過新，請升級 Cadris".into());
+    }
     // Older ledgers used a sampled key. Only migrate entries with a full digest.
     ledger.entries = ledger
         .entries
@@ -683,7 +725,7 @@ pub fn load_destination_ledger(dest_root: &Path) -> IngestLedger {
         .filter(|e| !e.blake3.is_empty())
         .map(|e| (e.blake3.clone(), e))
         .collect();
-    ledger
+    Ok(ledger)
 }
 
 fn ledger_has_live_file(
@@ -989,8 +1031,11 @@ pub fn build_ingest_plan(
         .collect();
     let enabled_sources: HashSet<&str> = request.sources.iter().map(|s| s.id.as_str()).collect();
 
-    let primary_ledger = load_destination_ledger(&primary_root);
-    let secondary_ledger = secondary_root.as_deref().map(load_destination_ledger);
+    let primary_ledger = load_destination_ledger(&primary_root)?;
+    let secondary_ledger = secondary_root
+        .as_deref()
+        .map(load_destination_ledger)
+        .transpose()?;
 
     let effective_start_seq = if request.continue_seq_from_ledger {
         request
@@ -1001,30 +1046,22 @@ pub fn build_ingest_plan(
         request.start_seq.max(1)
     };
 
-    // 1. Filter by enabled sources & media toggles.
-    let eligible: Vec<&IngestScanFile> = scan
-        .files
-        .iter()
-        .filter(|file| {
-            if !enabled_sources.is_empty() && !enabled_sources.contains(file.source_id.as_str()) {
-                return false;
-            }
-            match file.media_kind {
-                IngestMediaKind::Photo => true,
-                IngestMediaKind::Video => request.include_videos,
-                IngestMediaKind::Sidecar => request.include_sidecars,
-            }
-        })
-        .collect();
-
-    // 2. Group RAW + JPEG + Sidecar pairs by pair_key.
+    // Use the same time anchor as the browser even when a media type is disabled.
     let mut groups_map: HashMap<String, Vec<&IngestScanFile>> = HashMap::new();
-    for file in &eligible {
-        groups_map
-            .entry(file.pair_key.clone())
-            .or_default()
-            .push(*file);
+    let mut inventory = SourceInventory::new();
+    for file in &scan.files {
+        if enabled_sources.contains(file.source_id.as_str()) {
+            groups_map
+                .entry(file.pair_key.clone())
+                .or_default()
+                .push(file);
+            inventory
+                .entry(file.source_id.clone())
+                .or_default()
+                .insert(file.relative_path.clone(), (file.size, file.modified_at));
+        }
     }
+    let mut eligible_count = 0;
 
     struct GroupInfo<'a> {
         pair_key: String,
@@ -1062,6 +1099,15 @@ pub fn build_ingest_plan(
     let mut groups: Vec<GroupInfo<'_>> = Vec::with_capacity(groups_map.len());
     for (pair_key, mut members) in groups_map {
         let primary_member = pair_anchor(&mut members);
+        members.retain(|file| match file.media_kind {
+            IngestMediaKind::Photo => true,
+            IngestMediaKind::Video => request.include_videos,
+            IngestMediaKind::Sidecar => request.include_sidecars,
+        });
+        if members.is_empty() {
+            continue;
+        }
+        eligible_count += members.len();
         let has_raw = members.iter().any(|f| f.is_raw);
         let source_id = primary_member.source_id.clone();
         let source_label = source_labels
@@ -1078,6 +1124,9 @@ pub fn build_ingest_plan(
         let effective_offset = camera_offset.unwrap_or(card_offset);
 
         let (base_dt, missing_exif) = capture_time(primary_member);
+        if effective_offset.unsigned_abs() > 3_155_760_000 {
+            return Err("相機時差超出支援範圍".into());
+        }
         let adjusted_dt = base_dt.add_seconds(effective_offset);
         if selected_date.is_some_and(|date| !adjusted_dt.format_display().starts_with(date)) {
             excluded_date_count += members.len();
@@ -1277,6 +1326,7 @@ pub fn build_ingest_plan(
                     Some(n) => format!("{base_stem}_{n:02}"),
                 };
                 let mut collision = false;
+                let mut member_targets = HashSet::new();
                 for mp in &member_plans {
                     if mp.skip_reason.is_some() {
                         continue;
@@ -1297,6 +1347,11 @@ pub fn build_ingest_plan(
                         &stem_try,
                     );
                     let key_lower = rel.to_ascii_lowercase();
+                    if !member_targets.insert(key_lower.clone()) {
+                        return Err(format!(
+                            "同組檔案會產生相同的目的地檔名：{rel}，請檢查來源與副檔名設定"
+                        ));
+                    }
                     if reserved_targets.contains(&key_lower) {
                         collision = true;
                         break;
@@ -1318,6 +1373,9 @@ pub fn build_ingest_plan(
                     chosen_suffix = candidate_suffix;
                     conflict_renamed = chosen_suffix.is_some();
                     break;
+                }
+                if attempt == 9999 {
+                    return Err(format!("無法為 {base_stem} 找到可用檔名，請更改命名規則"));
                 }
                 candidate_suffix = Some(attempt + 1);
             }
@@ -1433,7 +1491,7 @@ pub fn build_ingest_plan(
     }
 
     remaining.retain(|_, n| *n > 0);
-    let total_considered = eligible.len() - excluded_date_count - excluded_manual_count;
+    let total_considered = eligible_count - excluded_date_count - excluded_manual_count;
     let mut folders = BTreeMap::new();
     for item in &planned_items {
         let dir = item.target_relative.rsplit_once('/').map_or("", |(d, _)| d);
@@ -1492,6 +1550,7 @@ pub fn build_ingest_plan(
         skipped_ledger_count,
         skipped_dual_slot_count,
         skipped_per_card,
+        inventory: std::sync::Arc::new(inventory),
         source_paths: scan.source_meta.clone(),
         final_max_seq,
         summary,

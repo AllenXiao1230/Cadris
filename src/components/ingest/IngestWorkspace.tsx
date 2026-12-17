@@ -32,21 +32,23 @@ export function IngestWorkspace({ model: m, onSwitchToCull }: { model: IngestMod
     showingActivity: locked, progress: p } = m;
   const blocked = plan?.spaces.find(space => !space.sufficient);
   const warnings = [...new Set([...(m.scanResult?.warnings ?? []), ...(plan?.warnings ?? [])])];
-  const reason = blocked ? blocked.error || "目的地空間不足" : m.planError;
-  const ready = !locked && !m.planning && !reason && !!plan?.toCopyCount;
+  const mismatch = plan && !locked && plan.totalConsidered !== selected.count;
+  const reason = mismatch ? "預覽與勾選數量不一致，請重新掃描。" :
+    blocked ? blocked.error || "目的地空間不足" : m.planError;
+  const ready = !locked && !m.creatingFolder && !m.planning && !reason && !!plan?.toCopyCount;
   const percent = p?.totalBytes ? Math.min(100, Math.round(100 * p.copiedBytes / p.totalBytes)) : 0;
   const finished = locked && !running && lastResult;
   return <section className="backup-workspace" aria-labelledby="ingest-workspace-title">
     <div className="backup-bar">
       <h1 id="ingest-workspace-title">記憶卡備份工作區</h1>
       <label>命名
-        <select disabled={locked} value={config.renameMode} onChange={e =>
+        <select disabled={locked || m.creatingFolder} value={config.renameMode} onChange={e =>
           setConfig({ ...config, renameMode: e.target.value as IngestRenameMode })}>
           {RENAME_MODE_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
         </select>
       </label>
       <label>分類
-        <select disabled={locked} value={config.folderMode} onChange={e =>
+        <select disabled={locked || m.creatingFolder} value={config.folderMode} onChange={e =>
           setConfig({ ...config, folderMode: e.target.value as IngestFolderMode })}>
           {FOLDER_MODE_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
         </select>
@@ -55,20 +57,20 @@ export function IngestWorkspace({ model: m, onSwitchToCull }: { model: IngestMod
         <button aria-pressed={m.viewStyle === "list"} onClick={() => m.setViewStyle("list")}><Icon name="flow" />清單</button>
         <button aria-pressed={m.viewStyle === "grid"} onClick={() => m.setViewStyle("grid")}><Icon name="grid" />縮圖</button>
       </div>
-      <button disabled={locked} aria-haspopup="dialog" onClick={() => m.setPanel("rules")}><Icon name="settings" />備份規則</button>
+      <button disabled={locked || m.creatingFolder} aria-haspopup="dialog" onClick={() => m.setPanel("rules")}><Icon name="settings" />備份規則</button>
     </div>
     <div className="backup-bar">
       <span>拍攝日期</span>
       <div className="backup-group">
         {(["all", "today", "date"] as const).map((mode, i) =>
-          <button key={mode} disabled={locked} aria-pressed={mode === dateMode} onClick={() => m.setDateMode(mode)}>
+          <button key={mode} disabled={locked || m.creatingFolder} aria-pressed={mode === dateMode} onClick={() => m.setDateMode(mode)}>
             {["全部", "今日", "指定日期"][i]}
           </button>)}
       </div>
-      {dateMode === "date" && <input type="date" aria-label="指定拍攝日期" disabled={locked}
+      {dateMode === "date" && <input type="date" aria-label="指定拍攝日期" disabled={locked || m.creatingFolder}
         value={m.specificDate} onChange={e => { if (e.target.value) m.setSpecificDate(e.target.value); }} />}
       <div className="backup-scroll">
-        {scope.dates.map(day => <button key={day.date} disabled={locked} aria-pressed={date === day.date}
+        {scope.dates.map(day => <button key={day.date} disabled={locked || m.creatingFolder} aria-pressed={date === day.date}
           title={bytes(day.totalBytes)} onClick={() => { m.setSpecificDate(day.date); m.setDateMode("date"); }}>
           {day.date} ({day.fileCount})
         </button>)}
@@ -99,13 +101,15 @@ export function IngestWorkspace({ model: m, onSwitchToCull }: { model: IngestMod
           {date && "（略過他日 " + scope.otherDates + " 檔）"} · 已選 {selected.count} 檔（{bytes(selected.size)}）</strong>
         <span>
           {m.partial && <b className="backup-warning">部分備份 · 停用自動退卡　</b>}
+          {scope.visible.length > selected.count && "手動排除 " + (scope.visible.length - selected.count) + " 檔 · "}
+          {scope.mediaExcluded > 0 && "類型排除 " + scope.mediaExcluded + " 檔 · "}
           {finished ? lastResult.cancelled ? "已取消" : "已複製 " + lastResult.copiedFiles + " 檔 · 失敗 " + lastResult.failedEntries.length :
-            plan ? "預計寫入 " + bytes(plan.toCopyBytes) + (config.secondaryDestination ? " × 2" : "") +
+            plan ? plan.spaces.map(s => (s.role === "primary" ? "主碟 " : "副碟 ") + bytes(s.requiredBytes)).join(" · ") +
             " · 帳本略過 " + plan.skippedLedgerCount + " · 雙卡槽去重 " + plan.skippedDualSlotCount :
             m.planning ? "正在計算備份範圍…" : "選擇來源與主目的地以開始備份"}
         </span>
       </div>
-      {lastResult && !running && <button aria-haspopup="dialog" onClick={() => m.setPanel("results")}>本次結果與報表</button>}
+      {lastResult && !running && <button disabled={m.creatingFolder} aria-haspopup="dialog" onClick={() => m.setPanel("results")}>本次結果與報表</button>}
       {finished ? <button className="backup-start" onClick={() => m.setViewMode("setup")}>規劃下一批</button> :
         !running && <button className="backup-start" disabled={!ready} onClick={m.startIngest}>
           開始備份{plan && "（" + plan.toCopyCount + " 檔）"}

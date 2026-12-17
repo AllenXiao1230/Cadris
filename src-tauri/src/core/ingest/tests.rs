@@ -768,3 +768,136 @@ fn browse_permissions_follow_scan_and_current_listing() {
     assert!(state.preview_path(&file).is_err());
     assert!(state.check_destination(root, "").is_err());
 }
+
+#[test]
+fn new_media_and_changed_inventory_block_both_eject_paths() {
+    let base = tempfile::tempdir().unwrap();
+    let (scan, mut req) = browse_fixture(base.path());
+    req.auto_eject = false;
+    let plan = build_ingest_plan("p".into(), &scan, req.clone()).unwrap();
+    let root = base.path().join("source");
+    assert!(super::planner::check_inventory(&plan.inventory, "a", &root).is_ok());
+    fs::write(root.join("DCIM/3.JPG"), b"new").unwrap();
+    let job =
+        execute_ingest_plan("new".into(), &plan, Arc::new(AtomicBool::new(false)), None).unwrap();
+    assert!(!job.result.warnings.is_empty());
+    assert!(job.result.safe_to_eject_sources.is_empty());
+    req.excluded_keys = vec!["a::DCIM/2.JPG".into()];
+    req.primary_destination = base.path().join("other").to_string_lossy().into_owned();
+    let partial = build_ingest_plan("partial".into(), &scan, req).unwrap();
+    let job = execute_ingest_plan(
+        "changed".into(),
+        &partial,
+        Arc::new(AtomicBool::new(false)),
+        None,
+    )
+    .unwrap();
+    assert!(job.result.partial_verified_sources.is_empty());
+    fs::remove_file(root.join("DCIM/3.JPG")).unwrap();
+    fs::write(root.join("DCIM/1.JPG"), b"changed").unwrap();
+    assert!(super::planner::check_inventory(&plan.inventory, "a", &root).is_err());
+    let report = base.path().join("report.md");
+    export_ingest_report(&job, "markdown", report.to_str().unwrap()).unwrap();
+    let md = fs::read_to_string(report).unwrap();
+    assert!(md.contains("切勿格式化") && md.contains("1 檔未納入"));
+}
+
+#[test]
+fn unresolved_primary_ledger_failure_survives_secondary_retry() {
+    let base = tempfile::tempdir().unwrap();
+    let (scan, mut req) = browse_fixture(base.path());
+    req.auto_eject = false;
+    let primary = base.path().join("dest");
+    let other = base.path().join("other");
+    fs::create_dir(&primary).unwrap();
+    fs::write(primary.join(".cadris"), b"block").unwrap();
+    fs::write(&other, b"block").unwrap();
+    req.secondary_destination = Some(other.to_string_lossy().into_owned());
+    let plan = build_ingest_plan("p".into(), &scan, req).unwrap();
+    let job = execute_ingest_plan(
+        "unlogged".into(),
+        &plan,
+        Arc::new(AtomicBool::new(false)),
+        None,
+    )
+    .unwrap();
+    assert!(!job.result.failed_entries.is_empty());
+    fs::remove_file(other).unwrap();
+    let retried = retry_failed_entries(&job, Arc::new(AtomicBool::new(false)), None).unwrap();
+    assert!(retried.result.failed_entries.is_empty());
+    assert!(retried.result.warnings.iter().any(|s| s.contains("帳本")));
+    assert!(retried.result.safe_to_eject_sources.is_empty());
+}
+
+#[test]
+fn converging_pair_targets_are_rejected_before_copy() {
+    let base = tempfile::tempdir().unwrap();
+    let (mut scan, req) = browse_fixture(base.path());
+    let mut extra = scan
+        .files
+        .iter()
+        .find(|f| f.relative_path == "DCIM/1.JPG")
+        .unwrap()
+        .clone();
+    extra.relative_path = "DCIM/1.jpg".into();
+    extra.extension = "jpg".into();
+    scan.files.push(extra);
+    assert!(build_ingest_plan("dup".into(), &scan, req)
+        .unwrap_err()
+        .contains("同組檔案"));
+}
+
+#[cfg(unix)]
+#[test]
+fn destination_link_never_creates_a_directory_outside_the_target() {
+    let base = tempfile::tempdir().unwrap();
+    let (scan, mut req) = browse_fixture(base.path());
+    req.auto_eject = false;
+    req.folder_mode = IngestFolderMode::Custom;
+    req.custom_folder_template = "album/child".into();
+    let root = base.path().join("dest");
+    fs::create_dir(&root).unwrap();
+    let plan = build_ingest_plan("p".into(), &scan, req).unwrap();
+    std::os::unix::fs::symlink(base.path().join("source"), root.join("album")).unwrap();
+    let job =
+        execute_ingest_plan("link".into(), &plan, Arc::new(AtomicBool::new(false)), None).unwrap();
+    assert!(!job.result.failed_entries.is_empty());
+    assert!(!base.path().join("source/child").exists());
+    assert!(job.result.safe_to_eject_sources.is_empty());
+}
+
+#[test]
+fn active_job_is_exclusive_and_released_on_error() {
+    use std::sync::atomic::Ordering;
+    let state = super::IngestState::default();
+    let attempt = || -> Result<(), String> {
+        let job = state.begin_active_job()?;
+        assert!(state.begin_active_job().is_err());
+        assert!(state.cancel_active_job());
+        assert!(job.cancel.load(Ordering::Relaxed));
+        Err("stopped".into())
+    };
+    assert!(attempt().is_err());
+    assert!(!state.busy());
+    assert!(state.begin_active_job().is_ok());
+}
+
+#[test]
+fn existing_ledger_is_preserved_even_if_it_changes_after_the_preview() {
+    let base = tempfile::tempdir().unwrap();
+    let (scan, mut req) = browse_fixture(base.path());
+    req.auto_eject = false;
+    let plan = build_ingest_plan("plan".into(), &scan, req.clone()).unwrap();
+    let logs = base.path().join("dest/.cadris/ingest-logs");
+    fs::create_dir_all(&logs).unwrap();
+    let ledger = logs.join("ledger.json");
+    fs::write(&ledger, b"truncated").unwrap();
+    let job =
+        execute_ingest_plan("job".into(), &plan, Arc::new(AtomicBool::new(false)), None).unwrap();
+    assert!(job.result.safe_to_eject_sources.is_empty());
+    assert!(!job.result.warnings.is_empty());
+    assert_eq!(fs::read(&ledger).unwrap(), b"truncated");
+    assert!(build_ingest_plan("broken".into(), &scan, req.clone()).is_err());
+    fs::write(&ledger, br#"{"version":99,"maxSeq":30,"entries":{}}"#).unwrap();
+    assert!(build_ingest_plan("future".into(), &scan, req).is_err());
+}

@@ -1405,6 +1405,39 @@ fn copy_picks_skips_matching_files_and_suffixes_conflicts_without_touching_origi
 }
 
 #[test]
+fn unreadable_or_incomplete_existing_xmp_is_preserved() {
+    use crate::core::export::{sync_inplace_xmp_sidecars, ExportRow};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.xmp");
+    for data in [
+        vec![0xff, 0xfe],
+        vec![b' '; 2 * 1024 * 1024 + 1],
+        b"<unknown/>".to_vec(),
+        b"<rdf:RDF><rdf:Description/>".to_vec(),
+        b"<rdf:RDF><rdf:Description></bad>".to_vec(),
+    ] {
+        fs::write(&path, &data).unwrap();
+        let row = ExportRow {
+            relative_path: "a.jpg".into(),
+            name: "a.jpg".into(),
+            extension: "jpg".into(),
+            camera: None,
+            lens: None,
+            captured_at: None,
+            decision: "keep".into(),
+            rating: 4,
+            color_label: "none".into(),
+            note: String::new(),
+            keywords: vec![],
+            iptc: Default::default(),
+        };
+        let sync = sync_inplace_xmp_sidecars(dir.path(), vec![row], true).unwrap();
+        assert_eq!((sync.written, sync.failed.len()), (0, 1));
+        assert_eq!(fs::read(&path).unwrap(), data);
+    }
+}
+
+#[test]
 fn targeted_xmp_sync_reads_only_selected_paths_and_can_clear_metadata() {
     use crate::core::export::{read_export_rows, sync_inplace_xmp_sidecars};
     let root = test_directory("targeted-xmp");

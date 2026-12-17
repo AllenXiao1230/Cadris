@@ -151,3 +151,33 @@ test("filters and links a card selection, previews the actual copy and requires 
   await page.getByText("確認退出部分備份記憶卡").click();
   await expect(page.locator("body")).toHaveAttribute("data-ejected", "vol:a");
 });
+
+test("keeps disabled sidecars paired and stops a mismatched backup preview", async ({ page }) => {
+  await page.goto("/");
+  await mockBackupCard(page);
+  await page.getByRole("tab", { name: "備份" }).click();
+  await page.getByText("選擇資料夾", { exact: true }).click();
+  const rules = page.getByText("備份規則", { exact: true });
+  const sidecars = page.getByRole("checkbox", { name: /一併備份附屬檔/ });
+  await rules.click();
+  await sidecars.uncheck();
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "DCIM" }).click();
+  await page.getByLabel("選取 A.JPG").uncheck();
+  await rules.click();
+  await sidecars.check();
+  await page.keyboard.press("Escape");
+  await expect(page.getByLabel("選取 A.XMP")).not.toBeChecked();
+  await expect(page.getByRole("button", { name: /開始備份（2 檔）/ })).toBeEnabled();
+  await page.evaluate(() => {
+    const api = (window as unknown as { __TAURI_INTERNALS__: { invoke: (name: string, args?: unknown) => Promise<unknown> } }).__TAURI_INTERNALS__;
+    const invoke = api.invoke;
+    api.invoke = async (name, args) => {
+      const value = await invoke(name, args);
+      return name === "preview_ingest_plan" ? { ...(value as object), totalConsidered: 99 } : value;
+    };
+  });
+  await page.getByLabel("重新整理目的地").click();
+  await expect(page.getByText(/預覽與勾選數量不一致/)).toBeVisible();
+  await expect(page.getByRole("button", { name: /開始備份/ })).toBeDisabled();
+});

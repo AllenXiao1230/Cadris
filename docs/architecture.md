@@ -222,7 +222,11 @@ Cadris 採「前端管理檢視與互動狀態、Rust 負責檔案系統與持�
 
 掃描回傳 files 與 availableDates。相同來源的配對共用代表照片的 capturedDisplay，優先使用拍攝時間，缺失時使用本機修改時間。介面與規劃器均以機身校正優先於來源卡校正，依校正後的日期套用 dateFilter（all 或 specificDate）。excludedKeys 使用來源 ID、雙冒號和相對路徑，排除任一檔即排除整組。缺省代表全部納入。規劃回傳 excludedDateCount、excludedManualCount、unselectedBySource 與依目的地區分的 plannedFolders。
 
-未選項包含媒體開關略過的檔案。部分卡不允許自動退卡或列入 safeToEjectSources。回讀驗證完整且無中斷、失敗與警告時，partialVerifiedSources 才提供該卡剩餘檔數。部分退卡需明確傳入 confirmPartial 並重新核對裝置。
+前端按來源與配對 ID 保存手動排除，送出時依目前啟用的媒體展開成 excludedKeys。日期、命名及分類使用同一組代表時間。開始前，totalConsidered 必須等於使用者勾選檔數，主副目的地的空間需求分別以 spaces[].requiredBytes 顯示。
+
+未選項包含媒體開關略過的檔案。部分卡不允許自動退卡或列入 safeToEjectSources。回讀驗證完整且無中斷、失敗與警告時，partialVerifiedSources 才提供該卡剩餘檔數。部分退卡需明確傳入 confirmPartial 並重新核對裝置。授予退卡資格與執行手動退卡時，系統會將支援的媒體相對路徑、大小及修改時間與原掃描清單比較。這項檢查補充傳輸時的完整雜湊與回讀校驗，不會再次逐位元組讀取整張卡。任何一張卡有排除項時，整批停用自動退卡。
+
+備份、補傳、建立子資料夾與退卡共用互斥操作狀態。補傳後會用該批所有成功紀錄更新各目的地帳本。無法解析或版本過新的帳本保留原檔，禁止以空帳本取代。Markdown 報告記錄各卡未納入的檔數，與傳輸失敗筆數分開。
 
 ### 後端事件
 

@@ -40,6 +40,8 @@ pub struct CompletedJobRecord {
     pub final_max_seq: u32,
     #[serde(skip)]
     proofs: Vec<(PathBuf, String)>,
+    #[serde(skip)]
+    pub inventory: Arc<super::planner::SourceInventory>,
 }
 
 struct CardCounters {
@@ -193,17 +195,10 @@ fn prepare_target_paths(
 ) -> Result<(PathBuf, PathBuf), String> {
     let rel = validate_relative_path(target_relative)?;
     let raw_target = dest_canonical.join(rel);
-    let parent = raw_target
-        .parent()
-        .ok_or_else(|| format!("無效的目標路徑：{target_relative}"))?;
-    fs::create_dir_all(parent).map_err(|e| format!("無法建立目標子目錄：{e}"))?;
-    let canonical_parent =
-        fs::canonicalize(parent).map_err(|e| format!("無法驗證目標子目錄：{e}"))?;
-    if !canonical_parent.starts_with(dest_canonical) {
-        return Err(format!(
-            "拒絕寫入目標目錄之外（符號連結逃逸）：{target_relative}"
-        ));
-    }
+    let canonical_parent = crate::core::paths::ensure_destination_parent(
+        dest_canonical,
+        rel.parent().ok_or("無效的備份路徑")?,
+    )?;
     let file_name = raw_target
         .file_name()
         .and_then(|v| v.to_str())
@@ -708,7 +703,7 @@ fn save_destination_ledger(
 ) -> Result<(), String> {
     let logs_dir = log_directory(dest_root)?;
 
-    let mut ledger = load_destination_ledger(dest_root);
+    let mut ledger = load_destination_ledger(dest_root)?;
     ledger.version = 1;
     ledger.max_seq = ledger.max_seq.max(final_max_seq);
 
@@ -775,13 +770,16 @@ fn finish_job(job: &mut CompletedJobRecord, auto_eject: bool, cancel: &AtomicBoo
         .iter()
         .map(|f| (&f.source_id, &f.target_relative))
         .collect();
-    result.verified_files = if job.verify_mode == IngestVerifyMode::ReadBack {
+    result.verified_files = if job.verify_mode != IngestVerifyMode::ReadBack {
+        0
+    } else if result.cancelled {
+        // An interrupted dual write may have committed only one side.
+        result.cards.iter().map(|card| card.completed_files).sum()
+    } else {
         job.copied_records
             .iter()
             .filter(|r| !failed.contains(&(&r.source_id, &r.target_relative)))
             .count()
-    } else {
-        0
     };
     if !result.cancelled
         && result.total_files > 0
@@ -805,9 +803,11 @@ fn finish_job(job: &mut CompletedJobRecord, auto_eject: bool, cancel: &AtomicBoo
                 if card.total_files + card.skipped_files == 0 {
                     continue;
                 }
-                if let Err(e) = super::volumes::check_volume(&card.source_id, path) {
+                if let Err(e) = super::volumes::check_volume(&card.source_id, path).and_then(|()| {
+                    super::planner::check_inventory(&job.inventory, &card.source_id, path)
+                }) {
                     result.warnings.push(e);
-                    continue;
+                    break;
                 }
                 if let Some(&n) = job.unselected_by_source.get(&card.source_id) {
                     result
@@ -816,22 +816,50 @@ fn finish_job(job: &mut CompletedJobRecord, auto_eject: bool, cancel: &AtomicBoo
                     continue;
                 }
                 result.safe_to_eject_sources.push(card.source_id.clone());
-                if auto_eject && card.source_id.starts_with("vol:") {
-                    match eject_volume(&path.to_string_lossy()) {
-                        Ok(_) => result.auto_ejected_sources.push(card.source_id.clone()),
-                        Err(e) => result.warnings.push(e),
+            }
+        }
+    }
+    result.cancelled |= cancel.load(Ordering::Relaxed);
+    if result.cancelled || !result.warnings.is_empty() {
+        result.safe_to_eject_sources.clear();
+        result.partial_verified_sources.clear();
+    }
+    // Persist the job before attempting to detach any device.
+    let root = PathBuf::from(&result.primary_destination);
+    job.result.log_file_path = save_job_log_json(&root, job);
+    let result = &mut job.result;
+    if result.log_file_path.is_none() {
+        result.warnings.push("無法保存批次紀錄".into());
+        result.safe_to_eject_sources.clear();
+        result.partial_verified_sources.clear();
+        return;
+    }
+    if auto_eject && job.unselected_by_source.is_empty() && !result.safe_to_eject_sources.is_empty()
+    {
+        for id in &result.safe_to_eject_sources {
+            if cancel.load(Ordering::Relaxed) {
+                result.cancelled = true;
+                break;
+            }
+            if id.starts_with("vol:") {
+                let (_, path, _) = &job.source_paths[id];
+                match super::volumes::check_volume(id, path)
+                    .and_then(|()| eject_volume(&path.to_string_lossy()))
+                {
+                    Ok(_) => result.auto_ejected_sources.push(id.clone()),
+                    Err(e) => {
+                        result.warnings.push(e);
+                        break;
                     }
                 }
             }
         }
-    }
-    let root = PathBuf::from(&job.result.primary_destination);
-    job.result.log_file_path = save_job_log_json(&root, job);
-    if job.result.log_file_path.is_none() {
-        job.result.warnings.push("無法保存批次紀錄".into());
-    }
-    if job.result.cancelled || !job.result.warnings.is_empty() {
-        job.result.partial_verified_sources.clear();
+        if result.cancelled {
+            result.safe_to_eject_sources.clear();
+        }
+        if save_job_log_json(&root, job).is_none() {
+            job.result.warnings.push("無法更新退卡紀錄".into());
+        }
     }
 }
 
@@ -1133,6 +1161,7 @@ pub fn execute_ingest_plan(
         source_paths: plan.source_paths.clone(),
         final_max_seq: plan.final_max_seq,
         proofs: plan.proofs.clone(),
+        inventory: plan.inventory.clone(),
     };
     finish_job(&mut completed, plan.request.auto_eject, &cancel);
     Ok(completed)
@@ -1177,8 +1206,6 @@ pub fn retry_failed_entries(
     updated.proofs.dedup();
     let old_failures = std::mem::take(&mut updated.result.failed_entries);
     let mut remaining_failures = Vec::new();
-    let mut newly_verified_primary: Vec<IngestCopiedRecord> = Vec::new();
-    let mut newly_verified_secondary: Vec<IngestCopiedRecord> = Vec::new();
 
     let started = Instant::now();
     let total_files = old_failures.len();
@@ -1282,11 +1309,6 @@ pub fn retry_failed_entries(
                     verified_primary: is_primary,
                     verified_secondary: !is_primary,
                 };
-                if is_primary {
-                    newly_verified_primary.push(rec.clone());
-                } else {
-                    newly_verified_secondary.push(rec.clone());
-                }
                 if let Some(existing) = updated.copied_records.iter_mut().find(|r| {
                     r.fingerprint == entry.fingerprint && r.target_relative == entry.target_relative
                 }) {
@@ -1345,22 +1367,18 @@ pub fn retry_failed_entries(
         }
     }
 
-    for (root, records, primary) in [
-        (
-            Some(&updated.result.primary_destination),
-            newly_verified_primary,
-            true,
-        ),
-        (
-            updated.result.secondary_destination.as_ref(),
-            newly_verified_secondary,
-            false,
-        ),
+    // A prior ledger write may have failed even on the destination that did not need a retry.
+    for (root, primary) in [
+        (Some(&updated.result.primary_destination), true),
+        (updated.result.secondary_destination.as_ref(), false),
     ] {
-        if let Some(dir) = root.filter(|_| !records.is_empty()) {
-            if let Err(e) =
-                save_destination_ledger(Path::new(dir), &records, primary, updated.final_max_seq)
-            {
+        if let Some(dir) = root {
+            if let Err(e) = save_destination_ledger(
+                Path::new(dir),
+                &updated.copied_records,
+                primary,
+                updated.final_max_seq,
+            ) {
                 updated
                     .result
                     .warnings
@@ -1526,6 +1544,18 @@ pub fn export_ingest_report(
             }
             for warning in &record.result.warnings {
                 md.push_str(&format!("- {}\n", sanitize_markdown_cell(warning)));
+            }
+            if !record.unselected_by_source.is_empty() {
+                md.push_str("**部分備份，請保留卡內原檔，切勿格式化。**\n\n");
+                for card in &record.result.cards {
+                    if let Some(n) = record.unselected_by_source.get(&card.source_id) {
+                        md.push_str(&format!(
+                            "- {} 有 {n} 檔未納入本次備份。\n",
+                            sanitize_markdown_cell(&card.label)
+                        ));
+                    }
+                }
+                md.push('\n');
             }
             md.push_str("## 來源記憶卡摘要\n\n");
             md.push_str("| 卡片 | 成功 | 略過 | 失敗 | 狀態 |\n|---|---:|---:|---:|---|\n");

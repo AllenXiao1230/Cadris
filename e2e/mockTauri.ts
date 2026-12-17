@@ -153,15 +153,16 @@ export async function mockBackupCard(page: Page) {
           return { scanId: "a", files, sources: [], cameras: [], warnings: [], totalFiles: files.length };
         case "plugin:dialog|open": return "/Backup";
         case "preview_ingest_plan": {
-          const req = args.request as { dateFilter: { date?: string }; excludedKeys: string[]; autoEject: boolean };
+          const req = args.request as { dateFilter: { date?: string }; excludedKeys: string[]; includeSidecars: boolean; autoEject: boolean };
           selected = files.filter(f => (!req.dateFilter.date || f.capturedDate === req.dateFilter.date)
+            && (req.includeSidecars || f.mediaKind !== "sidecar")
             && !req.excludedKeys.includes(sourceId + "::" + f.relativePath));
           if (req.autoEject && selected.length < files.length) throw Error("unsafe partial plan");
           const plannedFolders = [...new Set(selected.map(f => f.capturedDate))].map(relativeDir => {
             const fileCount = selected.filter(f => f.capturedDate === relativeDir).length;
             return { role: "primary", relativeDir, fileCount, totalBytes: fileCount * 1000 };
           });
-          return { planId: String(++generation), plannedFolders, toCopyCount: selected.length, toCopyBytes: selected.length * 1000,
+          return { planId: String(++generation), plannedFolders, totalConsidered: selected.length, toCopyCount: selected.length, toCopyBytes: selected.length * 1000,
             skippedLedgerCount: 0, skippedDualSlotCount: 0, spaces: [{ role: "primary", sufficient: true,
               availableBytes: 200000000, requiredBytes: selected.length * 1000 }], previewItems: [], warnings: [] };
         }

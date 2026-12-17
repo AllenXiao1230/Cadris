@@ -104,13 +104,13 @@ pub fn copy_picks_impl(
             let mut target =
                 resolve_target_path(&dest_canonical, &relative_path, request.preserve_structure)?;
             if let Some(parent) = target.parent() {
-                fs::create_dir_all(parent)
-                    .map_err(|error| format!("{relative_path}：無法建立子目錄（{error}）"))?;
-                let canonical_parent = fs::canonicalize(parent)
-                    .map_err(|error| format!("{relative_path}：無法驗證目標子目錄（{error}）"))?;
-                if !canonical_parent.starts_with(&dest_canonical) {
-                    return Err(format!("{relative_path}：拒絕複製至符號連結外部目錄"));
-                }
+                let relative_parent = parent
+                    .strip_prefix(&dest_canonical)
+                    .map_err(|_| "無效的複製目的地")?;
+                let canonical_parent = crate::core::paths::ensure_destination_parent(
+                    &dest_canonical,
+                    relative_parent,
+                )?;
                 let file_name = target
                     .file_name()
                     .ok_or_else(|| format!("無效的檔案名稱：{relative_path}"))?;

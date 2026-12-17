@@ -11,7 +11,7 @@ export function IngestDestinationPane({ model: m }: { model: IngestModel }) {
   const { destRoot: root, destCwd: dir, setDestCwd, activeDestRole: role, planSummary: plan, lastResult,
     showingActivity: locked, date, showAllDestFolders } = m;
   const [revision, refresh] = useState(0);
-  const [creating, setCreating] = useState(false);
+  const { creatingFolder: creating, setCreatingFolder: setCreating } = m;
   const [editing, setEditing] = useState(false);
   const [error, setError] = useState("");
   const location = useMemo(() => ({ root, dir }), [root, dir, lastResult, revision]);
@@ -55,6 +55,7 @@ export function IngestDestinationPane({ model: m }: { model: IngestModel }) {
     setCreating(true);
     try {
       const created = await tauriApi.createIngestSubfolder(root, dir, name);
+      m.refreshPlan();
       setDestCwd(created);
       setEditing(false);
     } catch (e) { setError(String(e)); }
@@ -68,7 +69,7 @@ export function IngestDestinationPane({ model: m }: { model: IngestModel }) {
           <button key={r} aria-pressed={role === r} disabled={creating} onClick={() => m.setActiveDestRole(r)}>
             {r === "primary" ? "主目的地" : "副目的地"}
           </button>)}
-        {role === "secondary" && root && <button disabled={locked} aria-label="移除副目的地"
+        {role === "secondary" && root && <button disabled={locked || creating} aria-label="移除副目的地"
           onClick={() => m.setConfig({ ...m.config, secondaryDestination: "" })}><Icon name="close" /></button>}
       </div>
       <button disabled={locked || creating} onClick={() => m.chooseDestination(role)}>選擇資料夾</button>
@@ -76,7 +77,7 @@ export function IngestDestinationPane({ model: m }: { model: IngestModel }) {
         <Icon name="folder" />新建資料夾
       </button>
       <button disabled={!root || creating} aria-label="重新整理目的地" title="重新整理目的地"
-        onClick={() => refresh(n => n + 1)}><Icon name="refresh" /></button>
+        onClick={() => { refresh(n => n + 1); if (!locked) m.refreshPlan(); }}><Icon name="refresh" /></button>
     </div>
     <div className="backup-info">
       {root ? <>
@@ -84,12 +85,12 @@ export function IngestDestinationPane({ model: m }: { model: IngestModel }) {
         <span className={space?.sufficient === false ? "backup-warning" : ""}>
           需 {bytes(need)} / 可用 {free == null ? "未知" : bytes(free)}
         </span>
-        {dir && listing?.exists && !locked && <button title={path} onClick={() => m.setConfig({ ...m.config, [key]: path })}>
+        {dir && listing?.exists && !locked && <button title={path} disabled={creating} onClick={() => m.setConfig({ ...m.config, [key]: path })}>
           設為目的地
         </button>}
       </> : role === "primary" ? "尚未選擇主目的地" : "選填，可同步寫入第二份備份"}
     </div>
-    <Crumbs root={root || "目的地"} dir={dir} navigate={setDestCwd} />
+    <Crumbs root={root || "目的地"} dir={dir} navigate={setDestCwd} disabled={creating} />
     {editing && !locked && <form className="backup-bar" onSubmit={e => {
       e.preventDefault();
       if (!creating) void create(String(new FormData(e.currentTarget).get("name")));

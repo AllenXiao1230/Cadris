@@ -4,6 +4,7 @@ import {
   formatEta,
   formatOffsetSeconds,
   formatSpeed,
+  normalizeIngestConfig,
   RENAME_MODE_OPTIONS,
   RENAME_TOKENS,
   VERIFY_MODE_OPTIONS,
@@ -39,4 +40,12 @@ describe("ingestPresets helpers", () => {
     expect(formatEta(45)).toBe("45 秒");
     expect(formatEta(125)).toBe("2 分 5 秒");
   });
+});
+
+it("normalizes malformed persisted settings without enabling automatic ejection", () => {
+  const config = normalizeIngestConfig({ primaryDestination: null, secondaryDestination: 42,
+    autoEject: "false", verifyMode: "unknown", renameMode: null, seqDigits: 3.5, startSeq: 1e30 });
+  expect(config).toMatchObject({ primaryDestination: "", secondaryDestination: "", autoEject: false,
+    verifyMode: "readBack", renameMode: "timestampSubsec", seqDigits: 3, startSeq: 4294967295 });
+  expect(normalizeIngestConfig({ verifyMode: "streamHash", autoEject: true }).autoEject).toBe(false);
 });
