@@ -17,6 +17,7 @@ import type {
   ImportDecisionsResult,
   MidiPortInfo,
   NativeSyncStatus,
+  ReviewedSyncResult,
   PersonClusterSummary,
   Photo,
   PhotoIptc,
@@ -156,6 +157,9 @@ export const tauriApi = {
     invoke<void>("reveal_in_file_manager", { root, relativePath }),
   openInExternalEditor: (root: string, relativePath: string, editorPath?: string | null) =>
     invoke<void>("open_in_external_editor", { root, relativePath, editorPath: editorPath || null }),
+  syncReviewedItems: (root: string, keep: number, reject: number) =>
+    invoke<ReviewedSyncResult>("sync_reviewed_items", { root, keep, reject }),
+  openReviewedFolder: (root: string) => invoke<void>("open_reviewed_folder", { root }),
   nativeSyncStatus: (root: string) =>
     invoke<NativeSyncStatus>("native_sync_status", { root }),
   retryNativeSync: (root: string) =>

@@ -88,6 +88,8 @@ Cadris/
 │       │   ├── protocol.rs            # 自訂 cadris-photo URI 協定、token 映射與 RFC 7233 HTTP 206 Range 分段串流（4 MiB 上限）
 │       │   ├── geo.rs                 # EXIF GPS DMS 解析與內建 100% 離線全球城市反向地理編碼
 │       │   ├── proofing.rs            # 離線浮水印客戶挑片包產生器（純 Rust 像素浮水印、Base64、單檔 HTML／目錄包與 JSON 回匯）
+│       │   ├── review_delivery.rs     # 依現有索引與旗標同步已審照片
+│       │   ├── explorer_links.rs      # Windows Shell Link 建立、驗證與清理
 │       │   ├── sync.rs                # macOS Finder xattr 旗標／色標合併寫入與非同步重試佇列
 │       │   ├── watcher.rs             # 外部資料夾變更監看、寫入穩定性檢查（防半截破圖）與棚拍 Live Ingest 事件派發
 │       │   ├── ai.rs                  # ONNX Runtime（CoreML / DirectML / CPU）與離線模型管理（Standard / Pro 雙等級、Dynamic Batching 美學／閉眼批次推論、BLAKE3 校驗）
@@ -184,6 +186,8 @@ Cadris 採「前端管理檢視與互動狀態、Rust 負責檔案系統與持�
 | `commands::tools` | `import_external_decisions` | 從同目錄 `.xmp`、macOS Finder 標籤或 JSON 安全匯入既有決定（預設僅補齊未審） |
 | `commands::tools` | `reveal_in_file_manager` | 在 Finder／檔案總管顯示目前照片 |
 | `commands::tools` | `open_in_external_editor` | 以系統預設或指定之外部修圖軟體開啟目前照片 |
+| `commands::tools` | `sync_reviewed_items` | 核對保留與淘汰數量後，依平台建立捷徑或合併 Finder 標籤，回傳成功、移除、失敗數與前 100 筆問題 |
+| `commands::tools` | `open_reviewed_folder` | 在 Windows 檔案總管開啟目前圖庫下的「Cadris 已審」 |
 | `commands::tools` | `native_sync_status` | 查詢原生標籤同步可用性、待同步數與前 100 筆錯誤 |
 | `commands::tools` | `retry_native_sync` | 重試目前待同步佇列 |
 | `commands::tools` | `repair_native_sync` | 依資料庫現有決定重建同步佇列並重新寫入 Finder 標籤 |
@@ -283,6 +287,7 @@ Cadris 採「前端管理檢視與互動狀態、Rust 負責檔案系統與持�
 - 每個照片資料夾內的 `.cadris/manifest.sqlite` 使用 SQLite WAL 模式（目前 schema 版本為 16，含 `gps_lat`、`gps_lon`、`gps_place`），保存照片索引（含 `color_space`、`af_points_json`、`focus_mode`、`shutter_count`、`film_simulation`）、全文搜尋表、旗標、星等、色彩標籤、單張備註、關鍵字與 IPTC 編目（`keywords_json`、`iptc_json`）、決策歷程、工作階段（含上次篩選條件 `active_filter`）、快照、連拍最佳照片、AI 分析結果快取（`ai_assistance_cache`）、選配離線 `f16` SigLIP 2 語意向量（`ai_semantic_embeddings`）、人物聚類與 `f16` 人臉向量（`person_clusters`、`face_embeddings`）、路徑遷移衝突、預覽失敗紀錄與原生同步佇列（含 `color_label`）。
 - **廣色域 ICC 完整保留**：`thumbnails/decode.rs` 在透過 Rust 解碼或 RAW 內嵌預覽重編 JPEG／PNG 縮圖時，會讀取來源 `icc_profile` 並原樣寫入輸出編碼器（`set_icc_profile`），讓 macOS WKWebView（ColorSync）與 Windows WebView2 精準呈現 Display P3／Adobe RGB 照片。
 - **非破壞性與安全防護**：核心流程永不移動、重新命名或刪除原始照片檔案；清除快取只會移除 `.cadris/thumbnails/`，不會動到 `manifest.sqlite` 或原始照片。所有外部開啟與資料夾定位在 Windows 採原生 Win32 API（`ShellExecuteW`／`SHOpenFolderAndSelectItems`）避免命令注入；`.cadris/thumbnails`、XMP 合併、Copy Picks 與報表匯出皆檢查符號連結逃逸；語意向量載入設 100,000 筆上限、驗證有限浮點數，超大圖庫分群改採線性滑動視窗並限制查詢長度（512 字元）。
+- **交付已審項目**　以目前圖庫索引與決定表的交集為準，只處理保留及淘汰。Windows 手動同步時建立 `explorer_links` 表，記錄分類、檔名及 BLAKE3 摘要。捷徑不覆寫同名檔，所有新捷徑處理成功後才清除符合紀錄與摘要的舊捷徑。macOS 手動同步與背景佇列共用寫入鎖，手動同步另將星等寫成 `Cadris: ★` 至 `Cadris: ★★★★★`，零星則移除星等標籤。
 - **macOS Finder 標籤同步**：透過 `xattr` 讀寫 `com.apple.metadata:_kMDItemUserTags`（binary plist），透過 `native_sync_queue` 非同步單次合併寫入 `Cadris: Keep/Reject` 與 `Cadris: Red/Yellow/Blue/Purple` 標籤並完整保留其他既有標籤。失敗項目留在佇列供重試或修復。
 
 ## 測試與品質把關

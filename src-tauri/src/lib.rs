@@ -164,6 +164,8 @@ pub fn run() {
                 commands::tools::import_external_decisions,
                 commands::tools::reveal_in_file_manager,
                 commands::tools::open_in_external_editor,
+                commands::tools::sync_reviewed_items,
+                commands::tools::open_reviewed_folder,
                 commands::tools::native_sync_status,
                 commands::tools::retry_native_sync,
                 commands::tools::repair_native_sync,

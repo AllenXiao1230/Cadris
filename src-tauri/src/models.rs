@@ -228,6 +228,7 @@ pub struct SyncIssue {
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NativeSyncStatus {
+    pub has_shortcuts: bool,
     pub available: bool,
     pub pending: usize,
     pub issues: Vec<SyncIssue>,

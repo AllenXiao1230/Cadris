@@ -18,19 +18,34 @@ pub fn sync_native_metadata(
     decision: &str,
     color_label: &str,
 ) -> Result<bool, String> {
-    const ATTRIBUTE: &str = "com.apple.metadata:_kMDItemUserTags";
-    let existing = match xattr::get(path, ATTRIBUTE)
-        .map_err(|error| format!("無法讀取 Finder 標籤：{error}"))?
-    {
-        Some(bytes) => plist::from_bytes::<Vec<String>>(&bytes).map_err(|error| {
-            format!("既有的 Finder 標籤格式無法解析，為避免覆蓋已中止寫入：{error}")
-        })?,
-        None => Vec::new(),
-    };
+    write_finder_tags(path, decision, color_label, None)
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn lock_native_writer() -> Result<std::sync::MutexGuard<'static, ()>, String> {
+    static WRITER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    WRITER.lock().map_err(|_| "無法取得 Finder 同步鎖".into())
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn merged_tags(
+    existing: Vec<String>,
+    decision: &str,
+    color_label: &str,
+    rating: Option<u8>,
+) -> Vec<String> {
     let mut tags: Vec<String> = existing
         .into_iter()
         .filter(|tag| {
             let name = tag.split('\n').next().unwrap_or(tag);
+            if (rating.is_some() || decision == "unreviewed")
+                && matches!(
+                    name,
+                    "Cadris: ★" | "Cadris: ★★" | "Cadris: ★★★" | "Cadris: ★★★★" | "Cadris: ★★★★★"
+                )
+            {
+                return false;
+            }
             !matches!(
                 name,
                 "Cadris: Keep"
@@ -54,6 +69,29 @@ pub fn sync_native_metadata(
         "purple" => tags.push("Cadris: Purple\n3".into()),
         _ => {}
     }
+    if let Some(stars @ 1..=5) = rating {
+        tags.push(format!("Cadris: {}", "★".repeat(stars as usize)));
+    }
+    tags
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn write_finder_tags(
+    path: &Path,
+    decision: &str,
+    color_label: &str,
+    rating: Option<u8>,
+) -> Result<bool, String> {
+    const ATTRIBUTE: &str = "com.apple.metadata:_kMDItemUserTags";
+    let existing = match xattr::get(path, ATTRIBUTE)
+        .map_err(|error| format!("無法讀取 Finder 標籤：{error}"))?
+    {
+        Some(bytes) => plist::from_bytes::<Vec<String>>(&bytes).map_err(|error| {
+            format!("既有的 Finder 標籤格式無法解析，為避免覆蓋已中止寫入：{error}")
+        })?,
+        None => Vec::new(),
+    };
+    let tags = merged_tags(existing, decision, color_label, rating);
     if tags.is_empty() {
         match xattr::remove(path, ATTRIBUTE) {
             Ok(()) => {}
@@ -199,6 +237,8 @@ pub fn flush_native_sync_queue_detached(
     if !cfg!(target_os = "macos") {
         return Ok((0, 0));
     }
+    #[cfg(target_os = "macos")]
+    let _guard = lock_native_writer()?;
     let queued = db.with_manifest(root, |connection, _| {
         select_sync_batch(connection, limit, include_exhausted)
     })?;
@@ -291,9 +331,46 @@ pub fn read_native_sync_status(connection: &Connection) -> Result<NativeSyncStat
         .map_err(|error| format!("無法讀取原生同步狀態：{error}"))?
         .collect::<Result<Vec<_>, _>>()
         .map_err(|error| format!("無法讀取原生同步狀態：{error}"))?;
+    let has_shortcuts = cfg!(windows)
+        && connection
+            .table_exists(None, "explorer_links")
+            .map_err(|e| e.to_string())?
+        && connection
+            .query_row("SELECT EXISTS(SELECT 1 FROM explorer_links)", [], |row| {
+                row.get::<_, bool>(0)
+            })
+            .map_err(|e| e.to_string())?;
     Ok(NativeSyncStatus {
+        has_shortcuts,
         available: cfg!(target_os = "macos"),
         pending,
         issues,
     })
+}
+
+#[test]
+fn finder_delivery_preserves_user_tags_and_replaces_only_managed_stars() {
+    let existing = vec![
+        "Family\n3".into(),
+        "Cadris: Custom".into(),
+        "Cadris: ★\n0".into(),
+        "Cadris: Reject\n6".into(),
+    ];
+    let tags = merged_tags(existing, "keep", "blue", Some(4));
+    assert_eq!(
+        tags,
+        [
+            "Family\n3",
+            "Cadris: Custom",
+            "Cadris: Keep\n2",
+            "Cadris: Blue\n4",
+            "Cadris: ★★★★"
+        ]
+    );
+    let tags = merged_tags(tags, "reject", "none", None);
+    assert!(tags.contains(&"Cadris: ★★★★".to_owned()));
+    assert_eq!(
+        merged_tags(tags, "reject", "none", Some(0)),
+        ["Family\n3", "Cadris: Custom", "Cadris: Reject\n6"]
+    );
 }

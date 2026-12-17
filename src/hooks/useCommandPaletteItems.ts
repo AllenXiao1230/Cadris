@@ -63,6 +63,7 @@ type UseCommandPaletteItemsOptions = {
   runAssistance: () => Promise<void>;
   addAiBestToComparison?: () => void;
   saveSnapshot: () => Promise<void>;
+  reviewSync?: CommandItem;
   openCopyPicks: () => void;
   syncInplaceXmp: () => Promise<void>;
   revealCurrentPhoto: () => void;
@@ -131,6 +132,7 @@ export function useCommandPaletteItems({
   runAssistance,
   addAiBestToComparison,
   saveSnapshot,
+  reviewSync,
   openCopyPicks,
   syncInplaceXmp,
   revealCurrentPhoto,
@@ -335,6 +337,7 @@ export function useCommandPaletteItems({
             onSelect: () => { setSettings(false); openIptcDialog(); },
           }]
         : []),
+      ...(reviewSync ? [reviewSync] : []),
       {
         id: "action:copy-picks",
         group: "交付",
@@ -523,6 +526,7 @@ export function useCommandPaletteItems({
     findSimilarCurrent,
     notify,
     openComparison,
+    reviewSync,
     openCopyPicks,
     openCurrentInExternalEditor,
     openSettings,

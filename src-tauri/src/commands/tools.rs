@@ -38,7 +38,7 @@ use tauri::{AppHandle, State};
 const MAX_REPORT_BYTES: usize = 16 * 1024 * 1024;
 
 #[cfg(target_os = "windows")]
-fn windows_display_path(path: &Path) -> PathBuf {
+pub(crate) fn windows_display_path(path: &Path) -> PathBuf {
     let raw = path.to_string_lossy();
     if let Some(stripped) = raw.strip_prefix(r"\\?\UNC\") {
         PathBuf::from(format!(r"\\{stripped}"))
@@ -406,6 +406,30 @@ pub async fn open_in_external_editor(
         }
     })
     .await
+}
+
+#[tauri::command]
+pub async fn sync_reviewed_items(
+    db: State<'_, DbState>,
+    root: String,
+    keep: usize,
+    reject: usize,
+) -> Result<crate::core::review_delivery::DeliveryResult, String> {
+    let db = db.task(Path::new(&root))?;
+    run_blocking(move || crate::core::review_delivery::deliver(&db, Path::new(&root), keep, reject))
+        .await
+}
+
+#[tauri::command]
+pub fn open_reviewed_folder(db: State<'_, DbState>, root: String) -> Result<(), String> {
+    let _task = db.task(Path::new(&root))?;
+    #[cfg(windows)]
+    {
+        let folder = crate::core::review_delivery::explorer::output(&_task, Path::new(&root))?;
+        windows_shell_open(windows_display_path(&folder).as_os_str())
+    }
+    #[cfg(not(windows))]
+    Err("捷徑資料夾僅適用於 Windows。".into())
 }
 
 #[tauri::command]

@@ -2617,6 +2617,9 @@ dd { margin: 0; color: var(--ink); overflow-wrap: anywhere; }
 
 .library-handoff { flex: none; color: var(--muted); }
 .library-handoff svg { display: block; }
+.reviewed-sync-dialog { overflow-wrap: anywhere; }
+.reviewed-sync-dialog ul { margin: 12px 0; padding-left: 20px; max-height: 24vh; overflow: auto; font-size: 13px; line-height: 1.65; }
+.reviewed-sync-dialog button:disabled { opacity: .6; cursor: wait; }
 .handoff-dialog label { display: grid; gap: 8px; font-size: 13px; color: var(--muted); }
 .handoff-dialog input { padding: 10px; background: var(--field); color: var(--ink); border: 1px solid var(--border); border-radius: 8px; }
 .resume-session-banner { flex-wrap: wrap; }

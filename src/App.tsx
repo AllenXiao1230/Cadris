@@ -9,6 +9,7 @@ import {
   type MouseEvent as ReactMouseEvent,
   type UIEvent as ReactUIEvent,
 } from "react";
+import { ReviewedSyncDialog } from "./components/dialogs/ReviewedSyncDialog";
 import { HandoffDialog } from "./components/dialogs/HandoffDialog";
 import { deviceLabel, nextUnreviewed, readPortableView, stableTie, type PortableView } from "./lib/portableReview";
 import { UpdateAvailableDialog } from "./components/dialogs/UpdateAvailableDialog";
@@ -291,6 +292,7 @@ export default function App() {
   } | null>(null);
   const [resumeProblem, setResumeProblem] = useState("");
   const [resumeMode, setResumeMode] = useState<"original" | "next" | null>(null);
+  const [reviewSyncOpen, setReviewSyncOpen] = useState(false);
   const [handoffOpen, setHandoffOpen] = useState(false);
   const [handoffError, setHandoffError] = useState("");
   const [closing, setClosing] = useState(false);
@@ -725,7 +727,7 @@ export default function App() {
   }
 
   async function scan(folder: string) {
-    if (closingRef.current) return;
+    if (closingRef.current || reviewSyncOpen) return;
     if (scanInProgressRef.current) {
       setStatus("圖庫正在更新；完成後即可重新整理。");
       return;
@@ -939,7 +941,7 @@ export default function App() {
   }, [current?.relativePath, filter, photos.length, reviewSession?.id, reviewSession?.pausedAt, reviewed, root, stats.all, portableView, resumeOffer]);
 
   async function closeForHandoff(showResult: boolean, alias = deviceLabel()) {
-    if (!root || closingRef.current || saving || scanning || backupBusy) return false;
+    if (!root || reviewSyncOpen || closingRef.current || saving || scanning || backupBusy) return false;
     closingRef.current = true;
     setClosing(true);
     setHandoffError("");
@@ -2019,12 +2021,12 @@ export default function App() {
     },
   });
 
-  const dialogOpen = handoffOpen || closing || ingest.panel !== null || aiBatchDialogOpen || copyPicksOpen || analyticsOpen ||
+  const dialogOpen = reviewSyncOpen || handoffOpen || closing || ingest.panel !== null || aiBatchDialogOpen || copyPicksOpen || analyticsOpen ||
     peopleDialogOpen || iptcDialogOpen || proofingPackOpen;
   const backupBusy = ingest.running || ingest.checkingRecovery || ingest.creatingFolder;
   const windowCloseRef = useRef<() => Promise<boolean>>(async () => true);
   windowCloseRef.current = async () => {
-    if (closingRef.current || saving || scanning || backupBusy || copyingPicks) {
+    if (reviewSyncOpen || closingRef.current || saving || scanning || backupBusy || copyingPicks) {
       notify("仍有工作進行中，請等候完成或取消後再關閉。");
       return false;
     }
@@ -2053,7 +2055,18 @@ export default function App() {
     return Math.min(100, Math.round((ingest.progress.copiedBytes / ingest.progress.totalBytes) * 100));
   }, [ingest.progress, ingest.running]);
 
+  const explorer = /^Win/i.test(navigator.platform);
+  const reviewSync = explorer || isMacPlatform() ? {
+    id: "action:sync-reviewed",
+    group: "交付",
+    label: explorer ? "同步已審項目到檔案總管…" : "同步已審項目到 Finder…",
+    keywords: "Finder Windows Explorer 檔案總管 同步 已審 保留 淘汰 星等 色標 捷徑",
+    disabled: !root || scanning || saving || closing || backupBusy || copyingPicks ||
+      (reviewed === 0 && !(explorer && syncStatus?.hasShortcuts)),
+    onSelect: () => setReviewSyncOpen(true),
+  } : undefined;
   const commandPaletteItems = useCommandPaletteItems({
+    reviewSync,
     workspace,
     onSwitchWorkspace: (next) => switchWorkspace(next, true),
     root,
@@ -2585,6 +2598,7 @@ export default function App() {
             onChooseExternalEditor={() => void chooseExternalEditor()}
             onClearExternalEditor={() => { setExternalEditorPath(""); notify("已恢復系統預設外部編輯器"); }}
             onOpenCopyPicks={openCopyPicks}
+            reviewSync={reviewSync}
             onSyncInplaceXmp={() => void syncInplaceXmp(includeNamedPeopleInXmp)}
             onImportDecisions={(source) => void importExternalDecisions(source)}
             onExport={(format) => void exportLibrary(format)}
@@ -2957,6 +2971,16 @@ export default function App() {
         </Suspense>
       )}
 
+      {reviewSyncOpen && root && (
+        <ReviewedSyncDialog
+          root={root}
+          keep={stats.keep}
+          reject={stats.reject}
+          explorer={explorer}
+          onStatus={setSyncStatus}
+          onClose={() => setReviewSyncOpen(false)}
+        />
+      )}
       {handoffOpen && <HandoffDialog busy={closing} error={handoffError}
         pending={!!resumeOffer} paused={!!reviewSession?.pausedAt} onClose={() => setHandoffOpen(false)}
         onConfirm={alias => void closeForHandoff(true, alias)} />}

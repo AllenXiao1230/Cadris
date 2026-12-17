@@ -1,3 +1,4 @@
+import type { CommandItem } from "../dialogs/CommandPalette";
 import packageMeta from "../../../package.json";
 import {
   formatHardwareInputKey,
@@ -86,6 +87,7 @@ type SettingsPageProps = {
   externalEditorPath: string;
   onChooseExternalEditor: () => void;
   onClearExternalEditor: () => void;
+  reviewSync?: CommandItem;
   onOpenCopyPicks: () => void;
   onSyncInplaceXmp: () => void;
   onImportDecisions: (source: "xmp" | "finder" | "json") => void;
@@ -184,6 +186,7 @@ export function SettingsPage({
   externalEditorPath,
   onChooseExternalEditor,
   onClearExternalEditor,
+  reviewSync,
   onOpenCopyPicks,
   onSyncInplaceXmp,
   onImportDecisions,
@@ -615,7 +618,7 @@ export function SettingsPage({
           <section id="settings-sync" tabIndex={-1}>
             <div className="settings-section-heading">
               <SettingsHelp title="同步">
-                <p>原生標籤同步適用於 macOS Finder。Windows 目前停用原生中繼資料寫入。</p>
+                <p>原生標籤同步適用於 macOS Finder。Windows 可在「交付與匯出」建立已審照片的捷徑，原檔不變。</p>
               </SettingsHelp>
               <div>
                 {syncStatus?.available ? (
@@ -742,6 +745,11 @@ export function SettingsPage({
                 </p>
               </SettingsHelp>
               <div>
+                {reviewSync && (
+                  <button type="button" disabled={reviewSync.disabled} onClick={reviewSync.onSelect}>
+                    {reviewSync.label}
+                  </button>
+                )}
                 <button type="button" onClick={onOpenCopyPicks}>
                   複製精選檔…
                 </button>

@@ -216,7 +216,14 @@ export type CacheStatus = {
   availableBytes?: number;
   failures: { relativePath: string; error: string; updatedAt: number }[];
 };
+export type ReviewedSyncResult = {
+  synced: number;
+  removed: number;
+  failed: number;
+  issues: string[];
+};
 export type NativeSyncStatus = {
+  hasShortcuts?: boolean;
   available: boolean;
   pending: number;
   issues: { relativePath: string; decision: string; attempts: number; lastError?: string }[];
