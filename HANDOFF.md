@@ -1,18 +1,15 @@
-2026-12-17 01:47 UTC+8 - Cadris v1.3.2 thumbnail deadlock fix handoff
+2026-12-17 09:00 UTC+8 - Cadris v1.3.3 Loupe 200% zoom cap release handoff
 
 This snapshot reflects the state at preparation time. Branches, PRs, issues, release assets and CI may have changed. Recheck them before acting.
 
 ## Current State
 
-- Root-caused the "all images stuck on gray loading shimmer with zero preview failures" bug on macOS via live thread sampling:
-  - Running `thumbnail_for` inside Rayon `THUMBNAIL_POOL.install()` allowed `rawler` / `jxl-oxide` internal Rayon parallelism (while holding an `image_budget::ImagePermit`) to work-steal another `thumbnail_for` onto the same thread and re-enter `image_budget::reserve()`, causing a permanent nested-permit deadlock that also blocked all `cadris-protocol` workers on `BUDGET.admission`.
-- Fixed in `src-tauri/src/core/thumbnails/mod.rs`, `src-tauri/src/commands/library.rs`, `src-tauri/src/core/scan.rs`, and `src-tauri/src/core/protocol.rs`:
-  1. Replaced Rayon `THUMBNAIL_POOL` and `WARMUP_POOL` with non-work-stealing `ThumbnailConcurrencyLimiter` (on Tokio blocking threads) and dedicated `std::thread::scope` warmup threads.
-  2. Bypassed the heavy pixel-decode `image_budget` lock in `protocol.rs` for small cached previews and range chunks (`<= 4 MiB`).
-  3. Added regression tests `thumbnail_slot_does_not_deadlock_when_worker_uses_rayon_while_holding_image_budget` (`src-tauri/src/tests.rs`) and `small_cached_preview_bypasses_saturated_image_budget` (`src-tauri/src/core/protocol.rs`).
-- Verified `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` (73 passed), `pnpm test:contracts` (72 checked), `pnpm test` (56 passed), `pnpm build`, and `cadris-release-check` version alignment.
-- Bumped version to `1.3.2` (`PATCH` per `docs/versioning.md`), added `docs/release-notes/v1.3.2.md`, updated `docs/task-log.md`, and pushed to `origin master` to publish `v1.3.2`.
+- Capped single-photo (Loupe) zoom magnification at **200%** of original 1:1 pixels (`LOUPE_MAX_ACTUAL_SCALE = 2`):
+  - `src/lib/constants.ts` & `src/lib/loupe.ts`: compute per-image `maxScale = Math.max(LOUPE_MIN_SCALE, Math.min(LOUPE_MAX_SCALE, 2 / fit))` in `measureLoupe` while keeping 1:1 (`nativeScale = 1 / fit`) at 100%.
+  - `src/hooks/useViewportPanZoom.ts`, `src/components/review/LoupeView.tsx`, `src/App.tsx`, `src/components/layout/BottomDock.tsx`: clamp wheel, slider (`step="0.01"`), step buttons (disabled at bounds), and window-resize scaling cleanly at 200%.
+  - Added `src/lib/loupe.test.ts`; verified `pnpm test` (58/58), `pnpm test:contracts` (72 checked), `pnpm build`, and `cadris-release-check` version alignment.
+- Bumped version to `1.3.3` (`PATCH` per `docs/versioning.md`), added `docs/release-notes/v1.3.3.md`, updated `docs/task-log.md`, and pushed to `origin master` to trigger CI build, signing, tagging, and release publishing for `v1.3.3`.
 
 ## Suggested Skills
 
-Use `cadris-release-check` after `v1.3.2` CI completes to verify published release assets and updater signatures, and `cadris-image-performance` if benchmarking cold thumbnail or RAW preview latency after the pool change.
+Use `cadris-release-check` after `v1.3.3` CI completes to verify published installers, `.sig` updater signatures, `latest.json`, and `SHA256SUMS.txt`.

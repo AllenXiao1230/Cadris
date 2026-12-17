@@ -6,6 +6,13 @@
 
 ## 2026-12-17
 
+### 任務 45　單張檢視（Loupe）縮放倍率上限調整為 200%（v1.3.3）
+
+- 於 `src/lib/constants.ts` 新增 `LOUPE_MAX_ACTUAL_SCALE = 2`，並在 `src/lib/loupe.ts` 的 `measureLoupe()` 依當前 `fit` 動態計算 `maxScale = 2 / fit`（對應原始 1:1 像素的 200% 上限），同時維持 1:1 原像素檢視（100%）不變。
+- 更新 `src/hooks/useViewportPanZoom.ts`、`src/components/review/LoupeView.tsx`、`src/App.tsx` 與 `src/components/layout/BottomDock.tsx`，讓滑鼠滾輪、滑桿（`step="0.01"`）、加減按鈕與視窗縮放事件皆收斂於 200% 內，並於到達上下限時停用對應按鈕。
+- 新增 `src/lib/loupe.test.ts`，`pnpm test`（58/58）、`pnpm test:contracts`（72 組）與 `pnpm build` 全數通過。
+- 依 `docs/versioning.md` 判定為 `PATCH` 體驗修正，同步升版至 `1.3.3` 並新增 `docs/release-notes/v1.3.3.md`。
+
 ### 任務 44　修復縮圖 Rayon work-stealing 巢狀鎖死與協定小圖阻塞（v1.3.2）
 
 - 透過實機執行緒取樣定位 `v1.3.0`/`v1.3.1` 所有圖片卡在灰底載入畫面的死鎖成因：`thumbnail_for` 執行於 Rayon `THUMBNAIL_POOL.install()` 中，當 `rawler`／`jxl-oxide` 持有 `ImagePermit` 並觸發 Rayon 並行時，work-stealing 將另一筆 `thumbnail_for` 竊取至同一條執行緒並重入 `image_budget::reserve()`，與等待預算的執行緒形成永久死鎖，進而將全部 `cadris-protocol` 執行緒一併擋死。

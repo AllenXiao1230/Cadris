@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
-import { LOUPE_MAX_SCALE, LOUPE_MIN_SCALE } from "../lib/constants";
+import { LOUPE_MAX_ACTUAL_SCALE, LOUPE_MIN_SCALE } from "../lib/constants";
 import { measureLoupe } from "../lib/loupe";
 
 type PointerOrigin = { pointerId: number; x: number; y: number; originX: number; originY: number };
@@ -43,19 +43,31 @@ export function useViewportPanZoom() {
     return { x: Math.max(-limitX, Math.min(limitX, pan.x)), y: Math.max(-limitY, Math.min(limitY, pan.y)) };
   }, []);
 
+  const getLoupeMaxScale = useCallback(() => {
+    const stage = loupeStageRef.current;
+    const image = stage?.querySelector<HTMLImageElement>("img.loupe-image");
+    const size = stage && image && measureLoupe(stage, image);
+    return size ? size.maxScale : LOUPE_MAX_ACTUAL_SCALE;
+  }, []);
+
   const updateLoupeScale = useCallback((value: number) => {
-    const nextScale = Math.max(LOUPE_MIN_SCALE, Math.min(LOUPE_MAX_SCALE, Math.round(value * 10) / 10));
+    const maxScale = getLoupeMaxScale();
+    const clamped = Math.max(LOUPE_MIN_SCALE, Math.min(maxScale, value));
+    const nextScale = clamped >= maxScale - 0.001
+      ? maxScale
+      : Math.max(LOUPE_MIN_SCALE, Math.min(maxScale, Math.round(clamped * 100) / 100));
     setLoupeScale(nextScale);
     setLoupePan((pan) => clampLoupePan(pan, nextScale));
     pulseLoupeInteraction();
-  }, [clampLoupePan, pulseLoupeInteraction]);
+  }, [clampLoupePan, getLoupeMaxScale, pulseLoupeInteraction]);
 
   const setLoupeNativeScale = useCallback((value: number) => {
-    const nextScale = Math.max(LOUPE_MIN_SCALE, Math.min(LOUPE_MAX_SCALE, value));
+    const maxScale = getLoupeMaxScale();
+    const nextScale = Math.max(LOUPE_MIN_SCALE, Math.min(maxScale, value));
     setLoupeScale(nextScale);
     setLoupePan((pan) => clampLoupePan(pan, nextScale));
     pulseLoupeInteraction();
-  }, [clampLoupePan, pulseLoupeInteraction]);
+  }, [clampLoupePan, getLoupeMaxScale, pulseLoupeInteraction]);
 
   const resetLoupe = useCallback(() => {
     setLoupeScale(LOUPE_MIN_SCALE);
@@ -83,7 +95,7 @@ export function useViewportPanZoom() {
     const image = stage?.querySelector<HTMLImageElement>("img.loupe-image");
     const size = stage && image && measureLoupe(stage, image);
     if (!size) {
-      updateLoupeScale(2.5);
+      updateLoupeScale(LOUPE_MAX_ACTUAL_SCALE);
       return;
     }
     const { nativeScale } = size;

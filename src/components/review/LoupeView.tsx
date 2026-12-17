@@ -113,7 +113,7 @@ type LoupeViewProps = {
   onScale: (scale: number) => void;
   onSetNativeScale: (scale: number) => void;
   onReset: () => void;
-  onMetricsChange?: (metrics: { fit: number; nativeScale: number } | null) => void;
+  onMetricsChange?: (metrics: { fit: number; nativeScale: number; maxScale: number } | null) => void;
   onFocusFace?: (index: number, face: FaceFocusMetric) => void;
   onRememberRatio: (relativePath: string, image: HTMLImageElement) => void;
   onAddBurstToComparison: () => void;
@@ -278,10 +278,13 @@ export function LoupeView({
         && Math.abs(scaleRef.current * previous.fit - 1) < 0.0001) {
         scaleRef.current = next.nativeScale;
         onSetNativeScale(next.nativeScale);
+      } else if (scaleRef.current > next.maxScale + 0.0001) {
+        scaleRef.current = next.maxScale;
+        onSetNativeScale(next.maxScale);
       }
       previous = next;
       setSize(next);
-      onMetricsChangeRef.current?.({ fit: next.fit, nativeScale: next.nativeScale });
+      onMetricsChangeRef.current?.({ fit: next.fit, nativeScale: next.nativeScale, maxScale: next.maxScale });
     };
     // Moving a window between Retina and external displays need not change its CSS size.
     let resolution: MediaQueryList | undefined;

@@ -89,6 +89,7 @@ export const shortcutGroups: { title: string; actions: { action: ShortcutAction;
 export const GRID_GAP = 14;
 export const GRID_PADDING = 20;
 export const LOUPE_MIN_SCALE = 1;
+export const LOUPE_MAX_ACTUAL_SCALE = 2;
 export const LOUPE_MAX_SCALE = 64;
 
 export const RAW_EXTENSIONS = new Set(["ARW", "CR3", "CR2", "DNG", "NEF", "RAF", "ORF", "RW2"]);

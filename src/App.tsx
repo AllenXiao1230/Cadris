@@ -38,7 +38,7 @@ import { useReviewActions } from "./hooks/useReviewActions";
 import { useSemanticSearch } from "./hooks/useSemanticSearch";
 import { useViewportPanZoom } from "./hooks/useViewportPanZoom";
 import { parseCodeReplacementTable } from "./lib/codeReplacement";
-import { emptyAdvancedFilter, GRID_GAP, GRID_PADDING, shortcutGroups } from "./lib/constants";
+import { emptyAdvancedFilter, GRID_GAP, GRID_PADDING, LOUPE_MAX_ACTUAL_SCALE, shortcutGroups } from "./lib/constants";
 import { HARDWARE_PRESETS } from "./lib/hardwareController";
 import {
   captureDateKey,
@@ -233,7 +233,7 @@ export default function App() {
   const [advancedFilter, setAdvancedFilter] = useState<AdvancedFilter>(emptyAdvancedFilter);
   const [filterBarOpen, setFilterBarOpen] = useState(false);
   const [showAdvancedFilters, setShowAdvancedFilters] = useState(false);
-  const [loupeMetrics, setLoupeMetrics] = useState<{ fit: number; nativeScale: number } | null>(null);
+  const [loupeMetrics, setLoupeMetrics] = useState<{ fit: number; nativeScale: number; maxScale: number } | null>(null);
   const [search, setSearch] = useState("");
   const [searchResults, setSearchResults] = useState<string[] | null>(null);
   const [externalChanges, setExternalChanges] = useState(0);
@@ -2633,6 +2633,7 @@ export default function App() {
               scale: loupeScale,
               fitScale: loupeMetrics?.fit ?? 1,
               nativeScale: loupeMetrics?.nativeScale ?? 1,
+              maxScale: loupeMetrics?.maxScale ?? LOUPE_MAX_ACTUAL_SCALE,
               filmstripOpen,
               showClipping,
               showFocusPeaking,

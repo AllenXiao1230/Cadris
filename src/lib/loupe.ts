@@ -1,4 +1,4 @@
-import { LOUPE_MAX_SCALE } from "./constants";
+import { LOUPE_MAX_ACTUAL_SCALE, LOUPE_MAX_SCALE, LOUPE_MIN_SCALE } from "./constants";
 import { isMacPlatform } from "./format";
 
 export function measureLoupe(stage: HTMLElement, image: HTMLImageElement) {
@@ -11,8 +11,9 @@ export function measureLoupe(stage: HTMLElement, image: HTMLImageElement) {
   const nativeWidth = naturalWidth / density;
   const nativeHeight = naturalHeight / density;
   const fit = Math.min(width / nativeWidth, height / nativeHeight, 1);
-  const nativeScale = Math.min(LOUPE_MAX_SCALE, 1 / fit);
-  return { width, height, density, fit, nativeScale, nativeWidth, nativeHeight };
+  const maxScale = Math.max(LOUPE_MIN_SCALE, Math.min(LOUPE_MAX_SCALE, LOUPE_MAX_ACTUAL_SCALE / fit));
+  const nativeScale = Math.min(maxScale, 1 / fit);
+  return { width, height, density, fit, nativeScale, maxScale, nativeWidth, nativeHeight };
 }
 
 export function loupeFrame(

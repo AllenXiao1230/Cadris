@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { defaultShortcuts, LOUPE_MAX_SCALE, LOUPE_MIN_SCALE } from "../../lib/constants";
+import { defaultShortcuts, LOUPE_MIN_SCALE } from "../../lib/constants";
 import { shortcutLabel } from "../../lib/format";
 import {
   GLASS_CONTROL_GROUP_OPTICS,
@@ -14,6 +14,7 @@ export type LoupeDockControls = {
   scale: number;
   fitScale: number;
   nativeScale: number;
+  maxScale: number;
   filmstripOpen: boolean;
   showClipping: boolean;
   showFocusPeaking: boolean;
@@ -311,16 +312,25 @@ export function BottomDock({
 
         {view === "loupe" && loupe && (
           <div className="loupe-controls" role="group" aria-label="照片縮放控制">
-            <button type="button" className="loupe-zoom-step" onClick={() => loupe.onScale(loupe.scale - 0.2)} aria-label="縮小" title="縮小">−</button>
+            <button
+              type="button"
+              className="loupe-zoom-step"
+              disabled={loupe.scale <= LOUPE_MIN_SCALE + 0.001}
+              onClick={() => loupe.onScale(loupe.scale - 0.2)}
+              aria-label="縮小"
+              title="縮小"
+            >
+              −
+            </button>
             <label className="loupe-zoom-slider">
               <span className="sr-only">縮放</span>
               <input
                 aria-label="單張照片縮放比例"
                 type="range"
                 min={LOUPE_MIN_SCALE}
-                max={LOUPE_MAX_SCALE}
-                step="0.1"
-                value={loupe.scale}
+                max={loupe.maxScale}
+                step="0.01"
+                value={Math.min(loupe.scale, loupe.maxScale)}
                 onChange={(event) => loupe.onScale(Number(event.target.value))}
               />
             </label>
@@ -336,7 +346,16 @@ export function BottomDock({
             >
               {isAtNativeScale ? "適合" : "1:1"}
             </button>
-            <button type="button" className="loupe-zoom-step" onClick={() => loupe.onScale(loupe.scale + 0.2)} aria-label="放大" title="放大">＋</button>
+            <button
+              type="button"
+              className="loupe-zoom-step"
+              disabled={loupe.scale >= loupe.maxScale - 0.001}
+              onClick={() => loupe.onScale(loupe.scale + 0.2)}
+              aria-label="放大"
+              title="放大"
+            >
+              ＋
+            </button>
           </div>
         )}
       </div>

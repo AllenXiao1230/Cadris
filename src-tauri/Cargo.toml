@@ -1,6 +1,6 @@
 [package]
 name = "cadris"
-version = "1.3.2"
+version = "1.3.3"
 description = "Fast cross-platform photo culling"
 authors = ["Cadris"]
 edition = "2021"
