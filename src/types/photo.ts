@@ -50,6 +50,7 @@ export type PhotoIptc = {
 };
 
 export type Photo = {
+  photoId?: string;
   path: string;
   relativePath: string;
   name: string;
@@ -228,6 +229,12 @@ export type DecisionMigrationConflict = {
   candidatePaths: string[];
 };
 export type ReviewSession = {
+  photoId?: string | null;
+  libraryId?: string;
+  revision?: number;
+  updatedAt?: number;
+  workspace?: unknown;
+  device?: string | null;
   id: string;
   activePath?: string;
   activeFilter?: "all" | Decision;

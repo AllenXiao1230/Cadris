@@ -2614,3 +2614,12 @@ dd { margin: 0; color: var(--ink); overflow-wrap: anywhere; }
 .update-notes { max-height: 28vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; padding: 12px; font-size: 13px; line-height: 1.55; color: var(--muted); background: var(--field); border-radius: 8px; }
 .update-dialog .dialog-actions { margin-top: 18px; }
 .update-dialog .icon-button { border: 0; background: var(--control); color: var(--ink); }
+
+.library-handoff { flex: none; color: var(--muted); }
+.library-handoff svg { display: block; }
+.handoff-dialog label { display: grid; gap: 8px; font-size: 13px; color: var(--muted); }
+.handoff-dialog input { padding: 10px; background: var(--field); color: var(--ink); border: 1px solid var(--border); border-radius: 8px; }
+.resume-session-banner { flex-wrap: wrap; }
+.resume-session-actions { flex-wrap: wrap; flex-shrink: 1; }
+.resume-session-banner span[role="alert"] { color: var(--warning); }
+.resume-conditions { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; max-width: min(48vw, 540px); }

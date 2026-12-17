@@ -96,7 +96,7 @@ pub async fn save_decisions_batch(
     relative_paths: Vec<String>,
     decision: String,
 ) -> Result<BatchDecisionSaveResult, String> {
-    let db = db.inner().clone();
+    let db = db.task(std::path::Path::new(&root))?;
     run_blocking(move || {
         save_decisions_batch_impl(&db, Path::new(&root), relative_paths, &decision)
     })
@@ -155,7 +155,7 @@ pub async fn save_ratings_batch(
     relative_paths: Vec<String>,
     rating: u8,
 ) -> Result<(), String> {
-    let db = db.inner().clone();
+    let db = db.task(std::path::Path::new(&root))?;
     run_blocking(move || save_ratings_batch_impl(&db, Path::new(&root), relative_paths, rating))
         .await
 }
@@ -221,7 +221,7 @@ pub async fn save_color_labels_batch(
     relative_paths: Vec<String>,
     color_label: String,
 ) -> Result<(), String> {
-    let db = db.inner().clone();
+    let db = db.task(std::path::Path::new(&root))?;
     run_blocking(move || {
         save_color_labels_batch_impl(&db, Path::new(&root), relative_paths, &color_label)
     })
@@ -257,7 +257,7 @@ pub async fn save_photo_note(
     relative_path: String,
     note: String,
 ) -> Result<(), String> {
-    let db = db.inner().clone();
+    let db = db.task(std::path::Path::new(&root))?;
     run_blocking(move || save_photo_note_impl(&db, Path::new(&root), &relative_path, &note)).await
 }
 
@@ -386,7 +386,7 @@ pub async fn save_keywords_batch(
     keywords: Vec<String>,
     mode: Option<String>,
 ) -> Result<(), String> {
-    let db = db.inner().clone();
+    let db = db.task(std::path::Path::new(&root))?;
     let mode = mode.unwrap_or_else(|| "replace".into());
     run_blocking(move || {
         save_keywords_batch_impl(&db, Path::new(&root), relative_paths, keywords, &mode)
@@ -506,7 +506,7 @@ pub async fn save_iptc_batch(
     keyword_mode: Option<String>,
     include_named_people: Option<bool>,
 ) -> Result<(), String> {
-    let db = db.inner().clone();
+    let db = db.task(std::path::Path::new(&root))?;
     let keyword_mode = keyword_mode.unwrap_or_else(|| "add".into());
     let include_named_people = include_named_people.unwrap_or(false);
     run_blocking(move || {
@@ -529,7 +529,7 @@ pub async fn decision_history(
     root: String,
     relative_path: String,
 ) -> Result<Vec<DecisionHistoryEntry>, String> {
-    let db = db.inner().clone();
+    let db = db.task(std::path::Path::new(&root))?;
     run_blocking(move || {
         let root = PathBuf::from(root);
         library_photo_path(&root, &relative_path)?;
@@ -568,7 +568,7 @@ pub async fn restore_history_entry(
     root: String,
     id: i64,
 ) -> Result<(), String> {
-    let db = db.inner().clone();
+    let db = db.task(std::path::Path::new(&root))?;
     run_blocking(move || {
         let root = PathBuf::from(root);
         db.with_manifest(&root, |connection, _| {
@@ -627,7 +627,7 @@ pub async fn burst_best_frames(
     db: State<'_, DbState>,
     root: String,
 ) -> Result<Vec<BurstBestFrame>, String> {
-    let db = db.inner().clone();
+    let db = db.task(std::path::Path::new(&root))?;
     run_blocking(move || {
         db.with_manifest(Path::new(&root), |connection, _| {
             let mut statement = connection
@@ -656,7 +656,7 @@ pub async fn save_burst_best_frame(
     burst_id: String,
     relative_path: String,
 ) -> Result<(), String> {
-    let db = db.inner().clone();
+    let db = db.task(std::path::Path::new(&root))?;
     run_blocking(move || {
         let root = PathBuf::from(root);
         library_photo_path(&root, &relative_path)?;

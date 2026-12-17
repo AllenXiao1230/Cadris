@@ -2,8 +2,8 @@ use crate::{
     core::{
         color::detect_color_space_from_head,
         db::{
-            index_photos, read_decision_extras, read_decisions, read_indexed_photos, DbState,
-            DecisionMetadata,
+            index_photos_with_digests, read_decision_extras, read_decisions, read_indexed_photos,
+            DbState, DecisionMetadata,
         },
         geo::{parse_exif_gps, reverse_geocode_offline},
         makernotes::parse_makernotes,
@@ -253,6 +253,7 @@ fn photo_from_exif(
         .cloned()
         .unwrap_or_default();
     Photo {
+        photo_id: String::new(),
         name: candidate
             .path
             .file_name()
@@ -313,6 +314,7 @@ fn photo_from_index(
         .cloned()
         .unwrap_or_default();
     Photo {
+        photo_id: String::new(),
         path: root.join(&candidate.relative_path).to_string_lossy().into(),
         relative_path: candidate.relative_path.clone(),
         name: indexed.name.clone(),
@@ -393,6 +395,7 @@ pub fn migrate_renamed_decisions(
     current_paths: &HashSet<String>,
     fingerprints: &HashMap<String, String>,
     decisions: &HashMap<String, (String, u8)>,
+    digests: &HashMap<String, String>,
 ) -> Result<(), String> {
     let mut missing_by_fingerprint = HashMap::<String, Vec<String>>::new();
     for (relative_path, photo) in indexed {
@@ -439,6 +442,10 @@ pub fn migrate_renamed_decisions(
         .iter()
         .map(|(_, fingerprint, ..)| (fingerprint.clone(), Vec::new()))
         .collect();
+    let mut counts = HashMap::<&str, usize>::new();
+    for fingerprint in fingerprints.values() {
+        *counts.entry(fingerprint).or_default() += 1;
+    }
     let mut new_by_fingerprint = HashMap::<String, Vec<String>>::new();
     for (relative_path, fingerprint) in fingerprints {
         if missing_by_fingerprint.contains_key(fingerprint) && !indexed.contains_key(relative_path)
@@ -473,7 +480,20 @@ pub fn migrate_renamed_decisions(
         let Some(new_paths) = new_by_fingerprint.get(&fingerprint) else {
             continue;
         };
-        if old_paths.len() == 1 && new_paths.len() == 1 {
+        let unique = old_paths.len() == 1
+            && new_paths.len() == 1
+            && counts.get(fingerprint.as_str()) == Some(&1)
+            && super::portable::path_key(&old_paths[0]) != super::portable::path_key(&new_paths[0]);
+        let verified = if let Some(hash) = digests.get(&new_paths[0]).filter(|_| unique) {
+            transaction.query_row("SELECT EXISTS(SELECT 1 FROM portable_photos WHERE relative_path=?1 AND digest=?2)
+            AND NOT EXISTS(SELECT 1 FROM portable_photos WHERE relative_path=?3)
+            AND NOT EXISTS(SELECT 1 FROM decisions WHERE relative_path=?3)",
+            params![old_paths[0],hash,new_paths[0]],|r|r.get::<_,bool>(0)).map_err(|e|e.to_string())?
+        } else {
+            false
+        };
+        if verified {
+            super::portable::move_identity(&transaction, &old_paths[0], &new_paths[0])?;
             let migrated = transaction
                 .execute(
                     "UPDATE decisions SET relative_path = ?1, updated_at = unixepoch()
@@ -508,9 +528,6 @@ pub fn migrate_renamed_decisions(
             let Some((decision, rating)) = decisions.get(&old_path) else {
                 continue;
             };
-            if decision == "unreviewed" && *rating == 0 {
-                continue;
-            }
             let resolved = transaction
                 .query_row(
                     "SELECT action FROM decision_migration_resolutions WHERE old_path = ?1 AND fingerprint = ?2",
@@ -542,9 +559,6 @@ pub fn migrate_renamed_decisions(
         let Some((decision, rating)) = decisions.get(&old_path) else {
             continue;
         };
-        if decision == "unreviewed" && *rating == 0 {
-            continue;
-        }
         let resolved = transaction
             .query_row(
                 "SELECT action FROM decision_migration_resolutions WHERE old_path = ?1 AND fingerprint = ?2",
@@ -591,6 +605,10 @@ pub fn migrate_renamed_decisions(
     transaction
         .commit()
         .map_err(|error| format!("無法完成決定遷移：{error}"))
+}
+
+pub fn stop_warmup() {
+    WARMUP_GENERATION.fetch_add(1, Ordering::SeqCst);
 }
 
 fn wait_for_foreground_idle(generation: u64) -> bool {
@@ -746,6 +764,15 @@ pub fn scan_library_worker(
         emit_scan_update(&app, &root_display, "正在尋找照片", found, 0, false);
     })?;
 
+    let mut names = HashSet::new();
+    for item in &candidates {
+        if !names.insert(super::portable::path_key(&item.relative_path)) {
+            return Err(format!(
+                "有檔名僅大小寫或 Unicode 寫法不同，請確認並分別重新命名：{}",
+                item.relative_path
+            ));
+        }
+    }
     let (indexed, saved_decisions) = db.with_manifest(&root, |connection, _| {
         Ok((
             read_indexed_photos(connection)?,
@@ -794,7 +821,7 @@ pub fn scan_library_worker(
         );
     }
 
-    // Single-pass fingerprint + EXIF extraction for new/changed photos only.
+    // Reuse indexed metadata and hashes for unchanged paths across mount points.
     let progress_step = (refresh_paths.len() / 40).clamp(1, 16);
     let extract_phase = if is_first_open {
         "首次建立照片索引"
@@ -809,6 +836,20 @@ pub fn scan_library_worker(
             .filter(|candidate| refresh_paths.contains(&candidate.relative_path))
             .map(|candidate| {
                 let (fingerprint, exif) = read_changed_candidate(candidate);
+                let digest = crate::core::paths::file_blake3_hex(&candidate.path)?;
+                let metadata = candidate
+                    .path
+                    .symlink_metadata()
+                    .map_err(|e| e.to_string())?;
+                if !metadata.file_type().is_file()
+                    || metadata.len() != candidate.size
+                    || crate::core::paths::modified_at(&metadata) != candidate.modified_at
+                {
+                    return Err(format!(
+                        "掃描時檔案已改變，請重新整理：{}",
+                        candidate.relative_path
+                    ));
+                }
                 let processed = completed.fetch_add(1, Ordering::Relaxed) as usize + 1;
                 if processed == candidates.len()
                     || processed.saturating_sub(last_progress.load(Ordering::Relaxed) as usize)
@@ -830,11 +871,12 @@ pub fn scan_library_worker(
                         );
                     }
                 }
-                (candidate, fingerprint, exif)
+                Ok((candidate, fingerprint, exif, digest))
             })
-            .collect::<Vec<_>>()
-    });
+            .collect::<Result<Vec<_>, String>>()
+    })?;
 
+    let mut digests = HashMap::new();
     let mut fingerprints = HashMap::with_capacity(candidates.len());
     for candidate in &candidates {
         if !refresh_paths.contains(&candidate.relative_path) {
@@ -846,17 +888,20 @@ pub fn scan_library_worker(
             }
         }
     }
-    for (candidate, fingerprint, _) in &changed_records {
+    for (candidate, fingerprint, _, digest) in &changed_records {
+        digests.insert(candidate.relative_path.clone(), digest.clone());
         fingerprints.insert(candidate.relative_path.clone(), fingerprint.clone());
     }
 
     let (decisions, extras) = db.with_manifest(&root, |connection, _| {
+        super::portable::validate_changed(connection, &digests)?;
         migrate_renamed_decisions(
             connection,
             &indexed,
             &current_paths,
             &fingerprints,
             &saved_decisions,
+            &digests,
         )?;
         Ok((
             read_decisions(connection)?,
@@ -875,7 +920,7 @@ pub fn scan_library_worker(
             }
         }
     }
-    for (candidate, _, exif) in changed_records {
+    for (candidate, _, exif, _) in changed_records {
         photos.push(photo_from_exif(candidate, exif, &decisions, &extras));
     }
     photos.sort_by_cached_key(|photo| photo.name.to_lowercase());
@@ -891,9 +936,15 @@ pub fn scan_library_worker(
         );
     }
 
-    db.with_manifest(&root, |connection, _| {
-        index_photos(connection, &photos, &fingerprints, &indexed)
+    let mut ids = db.with_manifest(&root, |connection, _| {
+        index_photos_with_digests(connection, &photos, &fingerprints, &indexed, &digests)?;
+        super::portable::photo_ids(connection)
     })?;
+    for photo in &mut photos {
+        photo.photo_id = ids
+            .remove(&photo.relative_path)
+            .ok_or("照片識別資料不完整")?;
+    }
 
     emit_scan_update(
         &app,

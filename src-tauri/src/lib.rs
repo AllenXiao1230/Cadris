@@ -93,11 +93,15 @@ pub fn run() {
                 .get(tauri::http::header::RANGE)
                 .and_then(|value| value.to_str().ok())
                 .map(str::to_owned);
-            let source = preview_source_for_token(
-                context.app_handle().state::<PreviewState>().inner(),
-                &token,
-            );
+            let ticket = context.app_handle().state::<DbState>().preview_ticket();
+            let source = ticket.as_ref().ok().and_then(|_| {
+                preview_source_for_token(
+                    context.app_handle().state::<PreviewState>().inner(),
+                    &token,
+                )
+            });
             PROTOCOL_POOL.spawn(move || {
+                let _ticket = ticket;
                 responder.respond(read_preview_response_with_range(
                     source,
                     origin.as_deref(),
@@ -108,6 +112,7 @@ pub fn run() {
         .invoke_handler({
             let handler: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
                 commands::library::scan_library,
+                commands::library::close_library,
                 commands::library::search_library,
                 commands::library::thumbnail_for,
                 commands::library::watch_library,

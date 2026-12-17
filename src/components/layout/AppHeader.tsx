@@ -28,6 +28,8 @@ type AppHeaderProps = {
   filterBar?: { open: boolean; activeCount: number; onToggle: () => void };
   onChooseFolder: () => void;
   onRefreshLibrary: () => void;
+  onHandoff: () => void;
+  handoffDisabled: boolean;
   onOpenCommandPalette: () => void;
   onOpenSettings: () => void;
 };
@@ -45,6 +47,8 @@ export function AppHeader({
   filterBar,
   onChooseFolder,
   onRefreshLibrary,
+  onHandoff,
+  handoffDisabled,
   onOpenCommandPalette,
   onOpenSettings,
 }: AppHeaderProps) {
@@ -118,6 +122,13 @@ export function AppHeader({
             <Icon name="folder" />
             <span>{folderName}</span>
           </button>
+          {root && <button type="button" className="icon-button library-handoff" onClick={onHandoff}
+            aria-label="關閉圖庫並準備交接" title="關閉圖庫並準備交接" disabled={handoffDisabled}>
+            <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor"
+              strokeWidth="1.8" strokeLinejoin="round" strokeLinecap="round">
+              <path d="M4 14 12 5l8 9H4ZM4 19h16" />
+            </svg>
+          </button>}
           {root && externalChanges > 0 && (
             <button
               data-glass-host=""

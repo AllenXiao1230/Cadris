@@ -50,7 +50,7 @@ pub async fn thumbnail_for(
     refresh: Option<bool>,
 ) -> Result<Option<String>, String> {
     let preview_state = preview_state.inner().clone();
-    let db = db.inner().clone();
+    let db = db.task(std::path::Path::new(&root))?;
     run_blocking(move || {
         let root = PathBuf::from(root);
         let variant = ThumbnailVariant::parse(&variant)?;
@@ -123,6 +123,7 @@ pub async fn scan_library(
         _ => "balanced",
     };
     run_blocking(move || {
+        let db = db.begin_scan(Path::new(&root))?;
         evict_preview_outside_root(&preview_state, Path::new(&root));
         scan_library_worker(app, db, root, profile)
     })
@@ -135,7 +136,7 @@ pub async fn search_library(
     root: String,
     query: String,
 ) -> Result<Vec<String>, String> {
-    let db = db.inner().clone();
+    let db = db.task(std::path::Path::new(&root))?;
     run_blocking(move || {
         let root = PathBuf::from(root);
         db.with_manifest(&root, |connection, _| search_index(connection, &query))
@@ -145,10 +146,12 @@ pub async fn search_library(
 
 #[tauri::command]
 pub fn watch_library(
+    db: State<'_, DbState>,
     app: tauri::AppHandle,
     watch_state: State<'_, LibraryWatchState>,
     root: String,
 ) -> Result<(), String> {
+    let _task = db.task(Path::new(&root))?;
     start_watching(app, watch_state.inner(), &root)
 }
 
@@ -165,7 +168,7 @@ pub async fn analyze_assistance(
     tier: Option<String>,
     include_semantic: Option<bool>,
 ) -> Result<Vec<AssistanceResult>, String> {
-    let db = db.inner().clone();
+    let db = db.task(std::path::Path::new(&root))?;
     let ai_state = ai_state.inner().clone();
     let semantic_state = semantic_state.inner().clone();
     let face_id_state = face_id_state.inner().clone();
@@ -194,7 +197,7 @@ pub async fn cached_assistance(
     root: String,
     tier: Option<String>,
 ) -> Result<Vec<AssistanceResult>, String> {
-    let db = db.inner().clone();
+    let db = db.task(std::path::Path::new(&root))?;
     let ai_state = ai_state.inner().clone();
     let tier = AiTier::parse(tier.as_deref());
     run_blocking(move || {
@@ -288,7 +291,7 @@ pub async fn index_semantic_library(
     root: String,
     relative_paths: Vec<String>,
 ) -> Result<SemanticIndexResult, String> {
-    let db = db.inner().clone();
+    let db = db.task(std::path::Path::new(&root))?;
     let semantic_state = semantic_state.inner().clone();
     run_blocking(move || {
         index_library_semantics(
@@ -310,7 +313,7 @@ pub async fn semantic_search_library(
     query: String,
     limit: Option<usize>,
 ) -> Result<Vec<SemanticSearchMatch>, String> {
-    let db = db.inner().clone();
+    let db = db.task(std::path::Path::new(&root))?;
     let semantic_state = semantic_state.inner().clone();
     run_blocking(move || {
         search_library_semantics(
@@ -326,7 +329,7 @@ pub async fn semantic_search_library(
 
 #[tauri::command]
 pub async fn semantic_index_count(db: State<'_, DbState>, root: String) -> Result<usize, String> {
-    let db = db.inner().clone();
+    let db = db.task(std::path::Path::new(&root))?;
     run_blocking(move || library_semantic_index_count(Path::new(&root), &db)).await
 }
 
@@ -335,7 +338,7 @@ pub async fn semantic_legacy_index_count(
     db: State<'_, DbState>,
     root: String,
 ) -> Result<usize, String> {
-    let db = db.inner().clone();
+    let db = db.task(std::path::Path::new(&root))?;
     run_blocking(move || library_legacy_semantic_index_count(Path::new(&root), &db)).await
 }
 
@@ -348,7 +351,7 @@ pub async fn find_similar_photos(
     limit: Option<usize>,
     min_similarity: Option<f32>,
 ) -> Result<Vec<SemanticSearchMatch>, String> {
-    let db = db.inner().clone();
+    let db = db.task(std::path::Path::new(&root))?;
     let semantic_state = semantic_state.inner().clone();
     run_blocking(move || {
         find_similar_library_photos(
@@ -370,7 +373,7 @@ pub async fn cluster_visual_similarity(
     root: String,
     threshold: f32,
 ) -> Result<Vec<VisualSimilarityCluster>, String> {
-    let db = db.inner().clone();
+    let db = db.task(std::path::Path::new(&root))?;
     let semantic_state = semantic_state.inner().clone();
     run_blocking(move || {
         cluster_library_visual_similarity(Path::new(&root), threshold, &semantic_state, &db)
@@ -412,7 +415,7 @@ pub async fn cluster_library_people(
     tier: Option<String>,
     threshold: Option<f32>,
 ) -> Result<FaceClusterResult, String> {
-    let db = db.inner().clone();
+    let db = db.task(std::path::Path::new(&root))?;
     let ai_state = ai_state.inner().clone();
     let face_id_state = face_id_state.inner().clone();
     let tier = AiTier::parse(tier.as_deref());
@@ -435,7 +438,7 @@ pub async fn list_library_people(
     db: State<'_, DbState>,
     root: String,
 ) -> Result<Vec<PersonClusterSummary>, String> {
-    let db = db.inner().clone();
+    let db = db.task(std::path::Path::new(&root))?;
     run_blocking(move || list_people_impl(Path::new(&root), &db)).await
 }
 
@@ -447,7 +450,7 @@ pub async fn update_person_cluster(
     name: Option<String>,
     is_vip: Option<bool>,
 ) -> Result<Vec<PersonClusterSummary>, String> {
-    let db = db.inner().clone();
+    let db = db.task(std::path::Path::new(&root))?;
     run_blocking(move || update_person_impl(Path::new(&root), &db, person_id, name, is_vip)).await
 }
 
@@ -458,7 +461,7 @@ pub async fn merge_person_clusters(
     target_id: i64,
     source_ids: Vec<i64>,
 ) -> Result<Vec<PersonClusterSummary>, String> {
-    let db = db.inner().clone();
+    let db = db.task(std::path::Path::new(&root))?;
     run_blocking(move || merge_people_impl(Path::new(&root), &db, target_id, source_ids)).await
 }
 
@@ -473,7 +476,7 @@ pub async fn suggest_semantic_tags(
     threshold: Option<f32>,
     max_tags: Option<usize>,
 ) -> Result<Vec<SemanticTagSuggestion>, String> {
-    let db = db.inner().clone();
+    let db = db.task(std::path::Path::new(&root))?;
     let semantic_state = semantic_state.inner().clone();
     run_blocking(move || {
         suggest_semantic_tags_for_photos(
@@ -491,8 +494,24 @@ pub async fn suggest_semantic_tags(
 
 #[tauri::command]
 pub async fn compute_raw_histogram(
+    db: State<'_, DbState>,
     root: String,
     relative_path: String,
 ) -> Result<RawHistogramData, String> {
+    let _task = db.task(Path::new(&root))?;
     run_blocking(move || compute_raw_sensor_histogram(Path::new(&root), &relative_path)).await
+}
+
+#[tauri::command]
+pub async fn close_library(root: String, app: tauri::AppHandle) -> Result<(), String> {
+    use tauri::Manager;
+    run_blocking(move || {
+        let db = app.state::<DbState>();
+        db.close_library(Path::new(&root), || {
+            app.state::<LibraryWatchState>().stop()?;
+            crate::core::protocol::clear_preview_sources(&app.state::<PreviewState>());
+            Ok(())
+        })
+    })
+    .await
 }

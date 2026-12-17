@@ -218,7 +218,7 @@ pub async fn export_decisions(
     root: String,
     request: ExportRequest,
 ) -> Result<(), String> {
-    let db = db.inner().clone();
+    let db = db.task(std::path::Path::new(&root))?;
     run_blocking(move || {
         let rows = db.with_manifest(Path::new(&root), |connection, _| {
             read_export_rows(connection, None)
@@ -230,10 +230,12 @@ pub async fn export_decisions(
 
 #[tauri::command]
 pub async fn copy_picks_to_folder(
+    db: State<'_, DbState>,
     app: AppHandle,
     root: String,
     request: CopyPicksRequest,
 ) -> Result<CopyPicksResult, String> {
+    let _task = db.task(Path::new(&root))?;
     run_blocking(move || copy_picks_impl(Path::new(&root), request, Some(&app))).await
 }
 
@@ -244,7 +246,7 @@ pub async fn sync_xmp_sidecars(
     relative_paths: Option<Vec<String>>,
     include_named_people: Option<bool>,
 ) -> Result<XmpSyncResult, String> {
-    let db = db.inner().clone();
+    let db = db.task(std::path::Path::new(&root))?;
     let include_people = include_named_people.unwrap_or(false);
     run_blocking(move || {
         let root_path = PathBuf::from(&root);
@@ -300,7 +302,7 @@ pub async fn import_external_decisions(
     json_path: Option<String>,
     only_unreviewed: bool,
 ) -> Result<ImportDecisionsResult, String> {
-    let db = db.inner().clone();
+    let db = db.task(std::path::Path::new(&root))?;
     run_blocking(move || {
         let root_path = PathBuf::from(&root);
         let json_path_buf = json_path.map(PathBuf::from);
@@ -411,7 +413,7 @@ pub async fn native_sync_status(
     db: State<'_, DbState>,
     root: String,
 ) -> Result<NativeSyncStatus, String> {
-    let db = db.inner().clone();
+    let db = db.task(std::path::Path::new(&root))?;
     run_blocking(move || {
         db.with_manifest(Path::new(&root), |connection, _| {
             read_native_sync_status(connection)
@@ -425,7 +427,7 @@ pub async fn retry_native_sync(
     db: State<'_, DbState>,
     root: String,
 ) -> Result<NativeSyncStatus, String> {
-    let db = db.inner().clone();
+    let db = db.task(std::path::Path::new(&root))?;
     run_blocking(move || {
         let root_path = PathBuf::from(&root);
         db.with_manifest(&root_path, |connection, _| {
@@ -450,7 +452,7 @@ pub async fn repair_native_sync(
     db: State<'_, DbState>,
     root: String,
 ) -> Result<NativeSyncStatus, String> {
-    let db = db.inner().clone();
+    let db = db.task(std::path::Path::new(&root))?;
     run_blocking(move || {
         let root_path = PathBuf::from(&root);
         if cfg!(target_os = "macos") {
@@ -476,7 +478,7 @@ pub async fn repair_native_sync(
 
 #[tauri::command]
 pub async fn cache_status(db: State<'_, DbState>, root: String) -> Result<CacheStatus, String> {
-    let db = db.inner().clone();
+    let db = db.task(std::path::Path::new(&root))?;
     run_blocking(move || {
         let root_path = PathBuf::from(root);
         let (bytes, files, available_bytes) = scan_cache_directory(&root_path);
@@ -495,7 +497,7 @@ pub async fn set_cache_limit(
     limit_mb: u64,
 ) -> Result<CacheStatus, String> {
     let preview_state = preview_state.inner().clone();
-    let db = db.inner().clone();
+    let db = db.task(std::path::Path::new(&root))?;
     run_blocking(move || {
         let root_path = PathBuf::from(root);
         let limit_mb = limit_mb.clamp(256, 16_384);
@@ -529,7 +531,7 @@ pub async fn clear_thumbnail_cache(
     root: String,
 ) -> Result<CacheStatus, String> {
     let preview_state = preview_state.inner().clone();
-    let db = db.inner().clone();
+    let db = db.task(std::path::Path::new(&root))?;
     run_blocking(move || {
         let root_path = PathBuf::from(root);
         let state_dir = root_path.join(".cadris");
@@ -642,7 +644,7 @@ pub async fn export_proofing_pack(
     root: String,
     request: ProofingPackRequest,
 ) -> Result<ProofingPackResult, String> {
-    let db = db.inner().clone();
+    let db = db.task(std::path::Path::new(&root))?;
     run_blocking(move || export_proofing_pack_impl(Path::new(&root), request, &db)).await
 }
 

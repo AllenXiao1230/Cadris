@@ -55,6 +55,7 @@ import type {
 export const tauriApi = {
   scanLibrary: (root: string, profile: PreviewProfile) =>
     invoke<Photo[]>("scan_library", { root, profile }),
+  closeLibrary: (root: string) => invoke<void>("close_library", { root }),
   watchLibrary: (root: string) =>
     invoke<void>("watch_library", { root }),
   searchLibrary: (root: string, query: string) =>
@@ -108,6 +109,8 @@ export const tauriApi = {
     id: string | null;
     activePath: string | null;
     activeFilter?: "all" | Decision | null;
+    workspace?: import("./portableReview").PortableView;
+    device?: string;
     reviewedCount: number;
     totalCount: number;
     paused: boolean;

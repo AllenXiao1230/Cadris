@@ -21,55 +21,55 @@ use std::{
 };
 use tauri::State;
 
-fn read_latest_session(connection: &Connection) -> Result<Option<ReviewSession>, String> {
-    match connection.query_row(
-        "SELECT id, started_at, updated_at, paused_at, active_path, active_filter, reviewed_count, total_count
-         FROM review_sessions ORDER BY updated_at DESC, rowid DESC LIMIT 1",
-        [],
-        |row| {
-            Ok(ReviewSession {
-                id: row.get(0)?,
-                started_at: row.get(1)?,
-                updated_at: row.get(2)?,
-                paused_at: row.get(3)?,
-                active_path: row.get(4)?,
-                active_filter: row.get(5)?,
-                reviewed_count: row.get::<_, i64>(6)? as usize,
-                total_count: row.get::<_, i64>(7)? as usize,
-            })
-        },
-    ) {
-        Ok(session) => Ok(Some(session)),
-        Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
-        Err(error) => Err(format!("無法讀取工作階段：{error}")),
-    }
-}
+const SESSION_SELECT:&str="SELECT r.id,r.started_at,r.updated_at,r.paused_at,
+    CASE WHEN p.photo_id IS NULL THEN r.active_path ELSE f.relative_path END,
+    r.active_filter,r.reviewed_count,r.total_count,l.library_id,l.revision,p.photo_id,p.device,p.state_json
+    FROM review_sessions r CROSS JOIN portable_library l
+    LEFT JOIN portable_resume p ON p.session_id=r.id
+    LEFT JOIN portable_photos f ON f.photo_id=p.photo_id";
 
+fn session_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ReviewSession> {
+    let json: Option<String> = row.get(12)?;
+    Ok(ReviewSession {
+        id: row.get(0)?,
+        started_at: row.get(1)?,
+        updated_at: row.get(2)?,
+        paused_at: row.get(3)?,
+        active_path: row.get(4)?,
+        active_filter: row.get(5)?,
+        reviewed_count: row.get::<_, i64>(6)?.max(0) as usize,
+        total_count: row.get::<_, i64>(7)?.max(0) as usize,
+        library_id: row.get(8)?,
+        revision: row.get(9)?,
+        photo_id: row.get(10)?,
+        device: row.get(11)?,
+        workspace: json.as_deref().and_then(|v| serde_json::from_str(v).ok()),
+    })
+}
+fn read_latest_session(connection: &Connection) -> Result<Option<ReviewSession>, String> {
+    use rusqlite::OptionalExtension;
+    connection
+        .query_row(
+            &format!("{SESSION_SELECT} ORDER BY r.updated_at DESC,r.rowid DESC LIMIT 1"),
+            [],
+            session_row,
+        )
+        .optional()
+        .map_err(|e| format!("無法讀取工作階段：{e}"))
+}
 pub(crate) fn read_session_by_id(
     connection: &Connection,
     id: &str,
 ) -> Result<Option<ReviewSession>, String> {
-    match connection.query_row(
-        "SELECT id, started_at, updated_at, paused_at, active_path, active_filter, reviewed_count, total_count
-         FROM review_sessions WHERE id = ?1",
-        [id],
-        |row| {
-            Ok(ReviewSession {
-                id: row.get(0)?,
-                started_at: row.get(1)?,
-                updated_at: row.get(2)?,
-                paused_at: row.get(3)?,
-                active_path: row.get(4)?,
-                active_filter: row.get(5)?,
-                reviewed_count: row.get::<_, i64>(6)? as usize,
-                total_count: row.get::<_, i64>(7)? as usize,
-            })
-        },
-    ) {
-        Ok(session) => Ok(Some(session)),
-        Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
-        Err(error) => Err(format!("無法讀取工作階段：{error}")),
-    }
+    use rusqlite::OptionalExtension;
+    connection
+        .query_row(
+            &format!("{SESSION_SELECT} WHERE r.id=?1"),
+            [id],
+            session_row,
+        )
+        .optional()
+        .map_err(|e| format!("無法讀取工作階段：{e}"))
 }
 
 #[tauri::command]
@@ -77,7 +77,7 @@ pub async fn resume_review_session(
     db: State<'_, DbState>,
     root: String,
 ) -> Result<Option<ReviewSession>, String> {
-    let db = db.inner().clone();
+    let db = db.task(std::path::Path::new(&root))?;
     run_blocking(move || resume_review_session_impl(&db, Path::new(&root))).await
 }
 
@@ -91,14 +91,16 @@ pub(crate) fn update_review_session_impl(
     reviewed_count: usize,
     total_count: usize,
     paused: bool,
+    workspace: Option<serde_json::Value>,
+    device: Option<String>,
 ) -> Result<ReviewSession, String> {
     db.with_manifest(root, |connection, _| {
         let id = id.unwrap_or_else(history_batch_id);
+        let tx = connection.transaction().map_err(|e| e.to_string())?;
         let sanitized_filter = active_filter.filter(|value| {
             matches!(value.as_str(), "all" | "unreviewed" | "keep" | "reject")
         });
-        connection
-            .execute(
+        tx.execute(
                 "INSERT INTO review_sessions(id, started_at, updated_at, paused_at, active_path, active_filter, reviewed_count, total_count)
                  VALUES (?1, unixepoch(), unixepoch(), CASE WHEN ?6 THEN unixepoch() ELSE NULL END, ?2, ?3, ?4, ?5)
                  ON CONFLICT(id) DO UPDATE SET updated_at = unixepoch(), paused_at = CASE WHEN ?6 THEN unixepoch() ELSE NULL END,
@@ -109,7 +111,28 @@ pub(crate) fn update_review_session_impl(
                 params![id, active_path, sanitized_filter, reviewed_count as i64, total_count as i64, paused],
             )
             .map_err(|error| format!("無法更新工作階段：{error}"))?;
-        read_session_by_id(connection, &id)?.ok_or_else(|| "無法讀取工作階段".into())
+        if let Some(workspace) = workspace {
+            let state = workspace.to_string();
+            if !workspace.is_object() || state.len() > 512 * 1024 {
+                return Err("審片畫面設定無效或過大".into());
+            }
+            let name = device.as_deref().map(str::trim)
+                .filter(|s| !s.is_empty() && s.chars().count() <= 32 && !s.chars().any(char::is_control))
+                .unwrap_or(std::env::consts::OS);
+            tx.execute(
+                "INSERT INTO portable_resume(session_id,photo_id,state_json,device)
+                 VALUES(?1,(SELECT photo_id FROM portable_photos WHERE relative_path=?2),?3,?4)
+                 ON CONFLICT(session_id) DO UPDATE SET photo_id=excluded.photo_id,
+                 state_json=excluded.state_json, device=excluded.device",
+                params![id, active_path, state, name],
+            ).map_err(|e| e.to_string())?;
+        } else {
+            tx.execute("DELETE FROM portable_resume WHERE session_id=?1", [&id])
+                .map_err(|e| e.to_string())?;
+        }
+        let result = read_session_by_id(&tx, &id)?.ok_or("無法讀取工作階段")?;
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(result)
     })
 }
 
@@ -131,8 +154,10 @@ pub async fn update_review_session(
     reviewed_count: usize,
     total_count: usize,
     paused: bool,
+    workspace: Option<serde_json::Value>,
+    device: Option<String>,
 ) -> Result<ReviewSession, String> {
-    let db = db.inner().clone();
+    let db = db.task(std::path::Path::new(&root))?;
     run_blocking(move || {
         update_review_session_impl(
             &db,
@@ -143,6 +168,8 @@ pub async fn update_review_session(
             reviewed_count,
             total_count,
             paused,
+            workspace,
+            device,
         )
     })
     .await
@@ -154,7 +181,7 @@ pub async fn create_review_snapshot(
     root: String,
     label: String,
 ) -> Result<String, String> {
-    let db = db.inner().clone();
+    let db = db.task(std::path::Path::new(&root))?;
     run_blocking(move || {
         let root_path = PathBuf::from(root);
         let decisions = db.with_manifest(&root_path, |connection, _| {
@@ -230,7 +257,7 @@ pub async fn review_snapshots(
     db: State<'_, DbState>,
     root: String,
 ) -> Result<Vec<ReviewSnapshot>, String> {
-    let db = db.inner().clone();
+    let db = db.task(std::path::Path::new(&root))?;
     run_blocking(move || {
         db.with_manifest(Path::new(&root), |connection, _| {
             let mut statement = connection
@@ -346,7 +373,7 @@ pub async fn merge_review_snapshot(
     root: String,
     id: String,
 ) -> Result<SnapshotMergeResult, String> {
-    let db = db.inner().clone();
+    let db = db.task(std::path::Path::new(&root))?;
     run_blocking(move || merge_review_snapshot_impl(&db, Path::new(&root), &id)).await
 }
 
@@ -355,7 +382,7 @@ pub async fn decision_migration_conflicts(
     db: State<'_, DbState>,
     root: String,
 ) -> Result<Vec<DecisionMigrationConflict>, String> {
-    let db = db.inner().clone();
+    let db = db.task(std::path::Path::new(&root))?;
     run_blocking(move || {
         db.with_manifest(Path::new(&root), |connection, _| {
             let mut statement = connection
@@ -425,6 +452,7 @@ pub(crate) fn resolve_decision_migration_impl(
             if moved == 0 {
                 return Err("目標照片已有決定，為避免覆寫，Cadris 未做任何變更。".into());
             }
+            crate::core::portable::move_identity(&transaction,old_path,&target_path)?;
             if cfg!(target_os = "macos") {
                 let (applied_decision, applied_color): (String, String) = transaction
                     .query_row(
@@ -499,7 +527,7 @@ pub async fn resolve_decision_migration(
     action: String,
     target_path: Option<String>,
 ) -> Result<(), String> {
-    let db = db.inner().clone();
+    let db = db.task(std::path::Path::new(&root))?;
     run_blocking(move || {
         resolve_decision_migration_impl(&db, Path::new(&root), &old_path, &action, target_path)
     })

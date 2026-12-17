@@ -11,7 +11,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-const MANIFEST_SCHEMA_VERSION: u32 = 15;
+const MANIFEST_SCHEMA_VERSION: u32 = 16;
 pub const MAX_FACE_EMBEDDINGS: usize = 200_000;
 static BATCH_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
@@ -90,16 +90,125 @@ pub struct CachedAssistanceFrame {
 struct CachedManifest {
     root: PathBuf,
     connection: Connection,
+    _writer: fs::File,
+    identity: super::paths::DirectoryId,
     failed_previews: HashSet<String>,
+}
+
+impl CachedManifest {
+    fn check_identity(&self) -> Result<(), String> {
+        let dir = self.root.join(".cadris");
+        if !dir.symlink_metadata().is_ok_and(|m| m.file_type().is_dir())
+            || super::paths::directory_id(&dir)? != self.identity
+        {
+            return Err("圖庫已移除或更換，請重新連接原磁碟".into());
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Default)]
 pub struct DbState {
+    access: Arc<Mutex<Option<super::portable::ActiveLibrary>>>,
+    // A task and its detached workers share a ticket until their last clone exits.
+    ticket: Option<Arc<()>>,
     inner: Arc<Mutex<Option<CachedManifest>>>,
     failed_preview_count: Arc<AtomicUsize>,
 }
 
 impl DbState {
+    pub fn begin_scan(&self, root: &Path) -> Result<Self, String> {
+        let mut access = self.access.lock().map_err(|e| e.to_string())?;
+        if access.is_none() {
+            self.with_manifest(root, |_, _| Ok(()))?;
+            *access = Some(super::portable::ActiveLibrary {
+                root: root.into(),
+                jobs: Arc::new(()),
+                closing: false,
+            });
+        }
+        drop(access);
+        self.task(root)
+    }
+
+    pub fn task(&self, root: &Path) -> Result<Self, String> {
+        let access = self.access.lock().map_err(|e| e.to_string())?;
+        let lib = access
+            .as_ref()
+            .filter(|l| !l.closing && l.root == root)
+            .ok_or("圖庫未開啟或正在交接，請重新開啟圖庫")?;
+        Ok(Self {
+            ticket: Some(lib.jobs.clone()),
+            ..self.clone()
+        })
+    }
+
+    pub fn preview_ticket(&self) -> Result<Option<Arc<()>>, String> {
+        let access = self.access.lock().map_err(|e| e.to_string())?;
+        match access.as_ref() {
+            Some(l) if l.closing => Err("圖庫交接中".into()),
+            Some(l) => Ok(Some(l.jobs.clone())),
+            None => Ok(None),
+        }
+    }
+
+    pub fn close_library(
+        &self,
+        root: &Path,
+        stop: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
+        let jobs = {
+            let mut access = self.access.lock().map_err(|e| e.to_string())?;
+            let lib = access
+                .as_mut()
+                .filter(|l| l.root == root && !l.closing)
+                .ok_or("圖庫已關閉或正在交接")?;
+            lib.closing = true;
+            lib.jobs.clone()
+        };
+        super::scan::stop_warmup();
+        let result = (|| {
+            let start = std::time::Instant::now();
+            while Arc::strong_count(&jobs) > 2 {
+                if start.elapsed() > std::time::Duration::from_secs(20) {
+                    return Err("圖庫仍有背景工作，請稍後再試。請勿拔除磁碟。".into());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            let mut guard = self.inner.lock().map_err(|e| e.to_string())?;
+            let cached = guard
+                .as_ref()
+                .filter(|c| c.root == root)
+                .ok_or("圖庫已變更")?;
+            cached.check_identity()?;
+            super::portable::checkpoint(&cached.connection)?;
+            stop()?;
+            let mut cached = guard.take().ok_or("圖庫已關閉")?;
+            if let Err((connection, e)) = cached.connection.close() {
+                cached.connection = connection;
+                *guard = Some(cached);
+                return Err(format!("圖庫連線仍在使用，請勿拔除磁碟：{e}"));
+            }
+            self.failed_preview_count.store(0, Ordering::Relaxed);
+            Ok(())
+        })();
+        let mut access = self.access.lock().map_err(|e| e.to_string())?;
+        if result.is_ok() {
+            *access = None;
+        } else if let Some(l) = access.as_mut() {
+            if let Ok(guard) = self.inner.lock() {
+                if let Some(cached) = guard.as_ref().filter(|c| c.check_identity().is_ok()) {
+                    let _ = cached.connection.execute(
+                        "UPDATE portable_library SET dirty=1,revision=revision-1 WHERE dirty=0",
+                        [],
+                    );
+                }
+            }
+            l.closing = false;
+        }
+        result
+    }
+
     pub fn with_manifest<T>(
         &self,
         root: &Path,
@@ -111,11 +220,19 @@ impl DbState {
             .map_err(|_| "無法存取圖庫資料庫狀態".to_string())?;
         let needs_open = guard.as_ref().is_none_or(|cached| cached.root != root);
         if needs_open {
-            let connection = open_manifest(root)?;
+            if self.ticket.is_some() || guard.is_some() {
+                return Err("圖庫已切換，拒絕過期工作".into());
+            }
+            let location = super::portable::LibraryLocation::local(root)?;
+            let writer = location.lock()?;
+            let connection = open_local_manifest(&location)?;
+            super::portable::mark_open(&connection)?;
             let failed_previews = read_preview_failure_paths(&connection);
             self.failed_preview_count
                 .store(failed_previews.len(), Ordering::Relaxed);
             *guard = Some(CachedManifest {
+                _writer: writer,
+                identity: super::paths::directory_id(&location.state)?,
                 root: root.to_path_buf(),
                 connection,
                 failed_previews,
@@ -124,6 +241,7 @@ impl DbState {
         let cached = guard
             .as_mut()
             .ok_or_else(|| "無法初始化圖庫資料庫".to_string())?;
+        cached.check_identity()?;
         let result = operation(&mut cached.connection, &mut cached.failed_previews);
         self.failed_preview_count
             .store(cached.failed_previews.len(), Ordering::Relaxed);
@@ -178,19 +296,15 @@ fn read_preview_failure_paths(connection: &Connection) -> HashSet<String> {
         .unwrap_or_default()
 }
 
+#[cfg(test)]
 pub fn open_manifest(root: &Path) -> Result<Connection, String> {
-    let canonical_root = fs::canonicalize(root).map_err(|_| "找不到目前圖庫資料夾".to_string())?;
-    let state_dir = root.join(".cadris");
-    if let Ok(meta) = fs::symlink_metadata(&state_dir) {
-        if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
-            return Err("拒絕使用符號連結或無效的 .cadris 目錄".into());
-        }
-    }
-    fs::create_dir_all(&state_dir).map_err(|error| format!("無法建立 Cadris 圖庫資料：{error}"))?;
-    let canonical_state =
-        fs::canonicalize(&state_dir).map_err(|_| "無法驗證 .cadris 目錄位置".to_string())?;
-    if !canonical_state.starts_with(&canonical_root) {
-        return Err("拒絕存取圖庫外部的 .cadris 目錄".into());
+    open_local_manifest(&super::portable::LibraryLocation::local(root)?)
+}
+
+fn open_local_manifest(location: &super::portable::LibraryLocation) -> Result<Connection, String> {
+    let canonical_state = &location.state;
+    if !canonical_state.starts_with(&location.media) {
+        return Err("圖庫資料位置無效".into());
     }
     let db_path = canonical_state.join("manifest.sqlite");
     for companion in [
@@ -207,7 +321,7 @@ pub fn open_manifest(root: &Path) -> Result<Connection, String> {
         }
     }
     let connection =
-        Connection::open(db_path).map_err(|error| format!("無法開啟 Cadris 圖庫資料：{error}"))?;
+        Connection::open(&db_path).map_err(|error| format!("無法開啟 Cadris 圖庫資料：{error}"))?;
     connection
         .busy_timeout(std::time::Duration::from_millis(3000))
         .map_err(|error| format!("無法設定 Cadris 圖庫等待逾時：{error}"))?;
@@ -225,6 +339,9 @@ pub fn open_manifest(root: &Path) -> Result<Connection, String> {
         )
         .map_err(|error| format!("無法設定 Cadris 圖庫資料：{error}"))?;
     if current_version < MANIFEST_SCHEMA_VERSION {
+        if current_version > 0 {
+            super::portable::backup_before_upgrade(&connection, canonical_state, current_version)?;
+        }
         let migration = connection
             .unchecked_transaction()
             .map_err(|e| e.to_string())?;
@@ -469,6 +586,7 @@ pub fn open_manifest(root: &Path) -> Result<Connection, String> {
                 add_manifest_column(&connection, column, definition)?;
             }
         }
+        super::portable::migrate(&connection)?;
         connection
             .execute_batch(&format!("PRAGMA user_version = {MANIFEST_SCHEMA_VERSION};"))
             .map_err(|error| format!("無法升級 Cadris 圖庫資料：{error}"))?;
@@ -667,11 +785,22 @@ fn photo_matches_index(photo: &Photo, indexed: &IndexedPhoto, fingerprint: &str)
         && indexed.fingerprint.as_deref() == Some(fingerprint)
 }
 
+#[cfg(test)]
 pub fn index_photos(
     connection: &mut Connection,
     photos: &[Photo],
     fingerprints: &HashMap<String, String>,
     existing: &HashMap<String, IndexedPhoto>,
+) -> Result<(), String> {
+    index_photos_with_digests(connection, photos, fingerprints, existing, &HashMap::new())
+}
+
+pub fn index_photos_with_digests(
+    connection: &mut Connection,
+    photos: &[Photo],
+    fingerprints: &HashMap<String, String>,
+    existing: &HashMap<String, IndexedPhoto>,
+    digests: &HashMap<String, String>,
 ) -> Result<(), String> {
     let transaction = connection
         .transaction()
@@ -681,6 +810,16 @@ pub fn index_photos(
         .map(|photo| photo.relative_path.as_str())
         .collect::<HashSet<_>>();
     {
+        let mut identity=transaction.prepare_cached("INSERT INTO portable_photos(relative_path,photo_id,digest)
+            VALUES(?1,lower(hex(randomblob(16))),?2)
+            ON CONFLICT(relative_path) DO UPDATE SET
+            photo_id=CASE WHEN digest IS NOT NULL AND digest<>excluded.digest THEN excluded.photo_id ELSE photo_id END,
+            digest=COALESCE(excluded.digest,digest)").map_err(|e|e.to_string())?;
+        for (path, digest) in digests {
+            identity
+                .execute([path, digest])
+                .map_err(|e| e.to_string())?;
+        }
         let mut delete_search = transaction
             .prepare_cached("DELETE FROM photo_search WHERE relative_path = ?1")
             .map_err(|error| format!("無法準備搜尋索引清理：{error}"))?;

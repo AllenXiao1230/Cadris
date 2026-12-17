@@ -21,3 +21,8 @@ pub mod sync;
 pub mod thumbnails;
 pub mod updater;
 pub mod watcher;
+
+pub mod portable;
+
+#[cfg(test)]
+mod portable_tests;

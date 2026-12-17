@@ -170,6 +170,7 @@ Cadris 採「前端管理檢視與互動狀態、Rust 負責檔案系統與持�
 | `commands::decisions` | `restore_history_entry` | 還原單筆決策歷程並同步更新歷程與標籤佇列 |
 | `commands::decisions` | `burst_best_frames` | 讀取圖庫內已標記的連拍最佳照片 |
 | `commands::decisions` | `save_burst_best_frame` | 儲存特定連拍組的最佳照片 |
+| `commands::library` | `close_library` | 以 root 關閉圖庫，等待背景工作、寫回 WAL、停止監看並釋放寫入鎖 |
 | `commands::sessions` | `resume_review_session` | 讀取最新審片工作階段 |
 | `commands::sessions` | `update_review_session` | 儲存、暫停或繼續工作階段進度 |
 | `commands::sessions` | `create_review_snapshot` | 將目前決定匯出至 `.cadris/snapshots/` 並寫入資料庫 |
@@ -270,9 +271,16 @@ Cadris 採「前端管理檢視與互動狀態、Rust 負責檔案系統與持�
   - `original`：單張檢視優先直接提供 JPEG / PNG / WebP 原檔；TIFF、HEIC 與 RAW 則產出最高可用解析度的衍生預覽（不透明影像採高品質 JPEG Quality 95 並完整保留 ICC，僅含實質 Alpha 透明通道時使用 PNG，大幅提升 1:1 開圖速度並減少快取佔用）。
 - **LRU 修剪**：超過容量上限（預設 2 GB）時，依檔案最後存取／修改時間移除最舊項目，略過進行中的暫存檔與剛生成的受保護檔案。
 
+## 可攜式圖庫與交接
+
+- `core/portable.rs` 的 LibraryLocation 集中解析媒體根目錄和圖庫狀態目錄。直接連接的磁碟使用圖庫根目錄下的 `.cadris`。現階段拒絕已辨識的 Windows 網路磁碟、macOS 遠端卷與 Linux SMB／NFS。未來 NAS 的媒體根目錄可依本機掛載位置指定，資料庫應交由本機或單一服務管理。詳見[可攜式圖庫規劃](portable-review-plan.md)。
+- `portable_library` 保存圖庫 ID、交接修訂及未正常關閉標記。`portable_photos` 為各相對路徑分配隨機照片 ID，另記錄可取得的完整 BLAKE3。無變動檔案沿用索引。遇到改名或移動，取樣只用來尋找候選，唯一候選且有舊完整雜湊可核對才自動移轉。從舊版帶入的取樣紀錄不足時需人工確認。
+- `update_review_session` 可附帶 device 和 workspace。後端在同一筆交易中保存工作階段、當前照片 ID 和帶版本的顯示設定至 `portable_resume`。讀取時以照片 ID 反查路徑。一般設定使用本機顯示名稱，不自動讀取主機名稱或帳號。暫停或尚未選擇接續方式時不以首頁位置覆蓋原紀錄。
+- 資料庫升級前透過 SQLite 備份介面在相同資料目錄保存一致性副本。開啟圖庫持有 `review.lock` 的作業系統鎖，正常交接前停止接收新任務並等待背景工作、預覽讀取與縮圖完成。檢查圖庫目錄身分、執行 WAL checkpoint、停止檔案監看、釋放預覽授權及關閉連線。失敗需重試，成功也須另由作業系統退出磁碟。
+
 ## 資料庫與圖庫安全性
 
-- 每個照片資料夾內的 `.cadris/manifest.sqlite` 使用 SQLite WAL 模式（目前 schema 版本為 15，含 `gps_lat`、`gps_lon`、`gps_place`），保存照片索引（含 `color_space`、`af_points_json`、`focus_mode`、`shutter_count`、`film_simulation`）、全文搜尋表、旗標、星等、色彩標籤、單張備註、關鍵字與 IPTC 編目（`keywords_json`、`iptc_json`）、決策歷程、工作階段（含上次篩選條件 `active_filter`）、快照、連拍最佳照片、AI 分析結果快取（`ai_assistance_cache`）、選配離線 `f16` SigLIP 2 語意向量（`ai_semantic_embeddings`）、人物聚類與 `f16` 人臉向量（`person_clusters`、`face_embeddings`）、路徑遷移衝突、預覽失敗紀錄與原生同步佇列（含 `color_label`）。
+- 每個照片資料夾內的 `.cadris/manifest.sqlite` 使用 SQLite WAL 模式（目前 schema 版本為 16，含 `gps_lat`、`gps_lon`、`gps_place`），保存照片索引（含 `color_space`、`af_points_json`、`focus_mode`、`shutter_count`、`film_simulation`）、全文搜尋表、旗標、星等、色彩標籤、單張備註、關鍵字與 IPTC 編目（`keywords_json`、`iptc_json`）、決策歷程、工作階段（含上次篩選條件 `active_filter`）、快照、連拍最佳照片、AI 分析結果快取（`ai_assistance_cache`）、選配離線 `f16` SigLIP 2 語意向量（`ai_semantic_embeddings`）、人物聚類與 `f16` 人臉向量（`person_clusters`、`face_embeddings`）、路徑遷移衝突、預覽失敗紀錄與原生同步佇列（含 `color_label`）。
 - **廣色域 ICC 完整保留**：`thumbnails/decode.rs` 在透過 Rust 解碼或 RAW 內嵌預覽重編 JPEG／PNG 縮圖時，會讀取來源 `icc_profile` 並原樣寫入輸出編碼器（`set_icc_profile`），讓 macOS WKWebView（ColorSync）與 Windows WebView2 精準呈現 Display P3／Adobe RGB 照片。
 - **非破壞性與安全防護**：核心流程永不移動、重新命名或刪除原始照片檔案；清除快取只會移除 `.cadris/thumbnails/`，不會動到 `manifest.sqlite` 或原始照片。所有外部開啟與資料夾定位在 Windows 採原生 Win32 API（`ShellExecuteW`／`SHOpenFolderAndSelectItems`）避免命令注入；`.cadris/thumbnails`、XMP 合併、Copy Picks 與報表匯出皆檢查符號連結逃逸；語意向量載入設 100,000 筆上限、驗證有限浮點數，超大圖庫分群改採線性滑動視窗並限制查詢長度（512 字元）。
 - **macOS Finder 標籤同步**：透過 `xattr` 讀寫 `com.apple.metadata:_kMDItemUserTags`（binary plist），透過 `native_sync_queue` 非同步單次合併寫入 `Cadris: Keep/Reject` 與 `Cadris: Red/Yellow/Blue/Purple` 標籤並完整保留其他既有標籤。失敗項目留在佇列供重試或修復。
@@ -285,6 +293,6 @@ Cadris 採「前端管理檢視與互動狀態、Rust 負責檔案系統與持�
 | 前端型別與打包 | `pnpm build` | TypeScript strict 檢查與 Vite 正式建置 |
 | 前端單元測試 | `pnpm test` | Vitest（Node 與 jsdom 環境）驗證 RAW 配對、連拍分組、多選、快取鍵、影像診斷、縮圖排程器與關鍵元件 |
 | 瀏覽器流程測試 | `pnpm test:e2e`（另於 macOS CI 以 `CADRIS_WEBKIT=1` 執行 WebKit 檢核） | Playwright 模擬 Tauri IPC 驗證鍵盤工作流、單張 1:1 縮放與 Retina 截圖像素清晰度、曝光／峰值疊層、AI 批次預覽、交付對話框與響應式版面 |
-| Rust 靜態與單元測試 | `cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test` | SQLite Schema v15（含色彩空間、AF／MakerNotes、離線 GPS 座標／地點、IPTC 關鍵字、AI 快取、`f16` 語意與人臉向量、VIP 人物聚類）、HTTP `206 Range` 影片串流、離線 GPS 反向地理編碼、浮水印客戶挑片包（XSS 安全跳脫與單檔／目錄封裝）、路徑與符號連結安全、快取修剪、`original-v3` JPEG 95＋ICC、純 Rust `jxl-oxide` 與 `rawler` 真 RAW 感測器直方圖、多卡雙備份 BLAKE3／配對保護與 `watcher.rs` 寫入穩定性檢查、四大家 MakerNotes 與旋轉校正、Canon CR3／RAF／TIFF 預覽、macOS `ImageIO`、Windows WIC、`quick-xml` 完整 IPTC XMP 合併、Copy Picks、ONNX 推論與 MIDI 訊息解析 |
+| Rust 靜態與單元測試 | `cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test` | SQLite Schema v16（含色彩空間、AF／MakerNotes、離線 GPS 座標／地點、IPTC 關鍵字、AI 快取、`f16` 語意與人臉向量、VIP 人物聚類）、HTTP `206 Range` 影片串流、離線 GPS 反向地理編碼、浮水印客戶挑片包（XSS 安全跳脫與單檔／目錄封裝）、路徑與符號連結安全、快取修剪、`original-v3` JPEG 95＋ICC、純 Rust `jxl-oxide` 與 `rawler` 真 RAW 感測器直方圖、多卡雙備份 BLAKE3／配對保護與 `watcher.rs` 寫入穩定性檢查、四大家 MakerNotes 與旋轉校正、Canon CR3／RAF／TIFF 預覽、macOS `ImageIO`、Windows WIC、`quick-xml` 完整 IPTC XMP 合併、Copy Picks、ONNX 推論與 MIDI 訊息解析 |
 | CI 與三平台發行統一管線 | `.github/workflows/ci.yml` | 單一工作流程僅於 `master` push、pull request 與手動觸發執行（不重複監聽 tag push），自動檢查三檔版本一致性與遠端標籤，通過前端、Rust、相依套件稽核與 macOS WebKit Retina 檢查；偵測到新版本號時於同一輪直接產出 macOS（`.dmg`／`.app.tar.gz`）、Windows（`.msi`／NSIS `.exe`）、Linux（`ubuntu-24.04` `.AppImage`／`.deb`）、條件式簽章 `latest.json` 與 `SHA256SUMS.txt`，並自動建立標籤與公開 GitHub Release |
 | 發行前實機驗收 | 見 [release-smoke-test.md](release-smoke-test.md) | 實體 macOS／Windows 封裝程式與真實 JPEG / HEIC / RAW 測試圖庫驗證 |

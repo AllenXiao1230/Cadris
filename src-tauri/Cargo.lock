@@ -414,7 +414,7 @@ dependencies = [
 
 [[package]]
 name = "cadris"
-version = "1.5.0"
+version = "1.6.0"
 dependencies = [
  "blake3",
  "chrono",
@@ -424,6 +424,7 @@ dependencies = [
  "image",
  "jxl-oxide",
  "kamadak-exif",
+ "libc",
  "midir",
  "notify",
  "ort",
@@ -440,6 +441,7 @@ dependencies = [
  "tauri-plugin-updater",
  "tempfile",
  "tokenizers",
+ "unicode-normalization",
  "ureq",
  "walkdir",
  "windows 0.61.3",

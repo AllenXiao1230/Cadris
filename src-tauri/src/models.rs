@@ -86,6 +86,8 @@ pub struct PhotoIptc {
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Photo {
+    #[serde(default)]
+    pub photo_id: String,
     pub path: String,
     pub relative_path: String,
     pub name: String,
@@ -163,6 +165,11 @@ pub struct DecisionHistoryEntry {
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReviewSession {
+    pub library_id: String,
+    pub revision: i64,
+    pub photo_id: Option<String>,
+    pub device: Option<String>,
+    pub workspace: Option<serde_json::Value>,
     pub id: String,
     pub started_at: i64,
     pub updated_at: i64,

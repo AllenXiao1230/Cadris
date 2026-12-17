@@ -72,8 +72,9 @@ fn cold_gallery_memory_probe() {
     fs::remove_dir_all(directory).unwrap();
 }
 
-fn test_photo(directory: &Path, relative_path: &str) -> Photo {
+pub(crate) fn test_photo(directory: &Path, relative_path: &str) -> Photo {
     Photo {
+        photo_id: String::new(),
         path: directory.join(relative_path).to_string_lossy().into(),
         relative_path: relative_path.into(),
         name: relative_path.into(),
@@ -430,6 +431,13 @@ fn renamed_photo_moves_its_saved_decision_when_identity_is_unambiguous() {
             [],
         )
         .unwrap();
+    let hash = blake3::hash(b"full photo").to_hex().to_string();
+    connection
+        .execute(
+            "INSERT INTO portable_photos VALUES('before.jpg','first',?1)",
+            [&hash],
+        )
+        .unwrap();
     let indexed = read_indexed_photos(&connection).unwrap();
     let current_paths = HashSet::from(["after.jpg".to_string()]);
     let current_fingerprints = HashMap::from([("after.jpg".to_string(), "same-photo".to_string())]);
@@ -440,6 +448,7 @@ fn renamed_photo_moves_its_saved_decision_when_identity_is_unambiguous() {
         &current_paths,
         &current_fingerprints,
         &decisions,
+        &HashMap::from([("after.jpg".to_owned(), hash)]),
     )
     .unwrap();
     assert_eq!(
@@ -532,6 +541,7 @@ fn ambiguous_renamed_photo_requires_an_explicit_resolution() {
         &current_paths,
         &current_fingerprints,
         &decisions,
+        &HashMap::new(),
     )
     .unwrap();
     let candidates: String = connection
@@ -1113,6 +1123,7 @@ fn unresolved_migration_conflict_survives_second_scan() {
         &current_paths,
         &fp_after,
         &decisions_1,
+        &HashMap::new(),
     )
     .unwrap();
     index_photos(
@@ -1141,6 +1152,7 @@ fn unresolved_migration_conflict_survives_second_scan() {
         &current_paths,
         &fp_after,
         &decisions_2,
+        &HashMap::new(),
     )
     .unwrap();
 
@@ -1176,6 +1188,8 @@ fn paused_review_session_stays_latest_over_older_unpaused_session() {
         1,
         10,
         false,
+        None,
+        None,
     )
     .unwrap();
     assert!(first.paused_at.is_none());
@@ -1189,6 +1203,8 @@ fn paused_review_session_stays_latest_over_older_unpaused_session() {
         4,
         10,
         true,
+        None,
+        None,
     )
     .unwrap();
     assert_eq!(second.id, "session-new");

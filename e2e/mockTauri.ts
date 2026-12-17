@@ -118,7 +118,7 @@ export async function installCadrisTauriMock(page: Page) {
         if (command === "sync_xmp_sidecars") return { written: 1, skipped: 2, failed: [] };
         if (command === "copy_picks_to_folder") return { copied: 1, skipped: 0, renamed: 0, failed: [] };
         if (command === "import_external_decisions") return { imported: 1, skipped: 0 };
-        if (command === "watch_library") return undefined;
+        if (command === "close_library" || command === "watch_library") return undefined;
         if (command === "plugin:event|listen") {
           const event = args?.event ?? "";
           const handler = args?.handler;

@@ -1,4 +1,4 @@
-use crate::core::db::{configured_cache_limit_mb, open_manifest, DbState};
+use crate::core::db::{configured_cache_limit_mb, DbState};
 use crate::core::paths::cache_directory;
 use crate::core::protocol::{evict_preview_paths, PreviewState};
 use crate::models::{CacheStatus, PreviewFailure, ThumbnailVariant};
@@ -162,11 +162,6 @@ pub fn prune_thumbnail_cache(
                     Ok(configured_cache_limit_mb(connection) * 1024 * 1024)
                 })
                 .ok()
-        })
-        .or_else(|| {
-            open_manifest(root)
-                .ok()
-                .map(|connection| configured_cache_limit_mb(&connection) * 1024 * 1024)
         })
         .unwrap_or(THUMBNAIL_CACHE_LIMIT_BYTES);
     let removed = prune_thumbnail_cache_to_limit(&cache, limit, protected);

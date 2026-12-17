@@ -19,6 +19,7 @@ const WATCH_MAX_WAIT: Duration = Duration::from_millis(2500);
 struct ActiveWatcher {
     root: Option<PathBuf>,
     watcher: Option<RecommendedWatcher>,
+    worker: Option<thread::JoinHandle<()>>,
 }
 
 #[derive(Clone, Default)]
@@ -83,6 +84,17 @@ pub fn watchable_change(root: &Path, event: &Event) -> Vec<String> {
         .collect()
 }
 
+impl LibraryWatchState {
+    pub fn stop(&self) -> Result<(), String> {
+        let active = std::mem::take(&mut *self.inner.lock().map_err(|e| e.to_string())?);
+        drop(active.watcher);
+        if let Some(worker) = active.worker {
+            worker.join().map_err(|_| "監看執行緒停止失敗")?;
+        }
+        Ok(())
+    }
+}
+
 pub fn start_watching(
     app: tauri::AppHandle,
     watch_state: &LibraryWatchState,
@@ -120,72 +132,80 @@ pub fn start_watching(
         .map_err(|error| format!("無法監看圖庫資料夾：{error}"))?;
     active.root = Some(canonical.clone());
     active.watcher = Some(watcher);
-    drop(active);
 
     let event_root = root_path.to_string_lossy().into_owned();
     let probe_root = canonical;
-    let _ = thread::Builder::new()
-        .name("cadris-watcher".into())
-        .spawn(move || {
-            let mut pending: BTreeMap<String, (Option<u64>, Instant)> = BTreeMap::new();
-            let mut first_pending: Option<Instant> = None;
-            loop {
-                let wait_timeout = if pending.is_empty() {
-                    WATCH_DEBOUNCE
-                } else {
-                    WATCH_STABILITY_POLL
-                };
-                let should_check = match change_receiver.recv_timeout(wait_timeout) {
-                    Ok(paths) => {
-                        let now = Instant::now();
-                        if first_pending.is_none() {
-                            first_pending = Some(now);
-                        }
-                        for path in paths {
-                            if pending.len() >= MAX_PENDING_WATCH_PATHS
-                                && !pending.contains_key(&path)
-                            {
-                                break;
+    active.worker = Some(
+        thread::Builder::new()
+            .name("cadris-watcher".into())
+            .spawn(move || {
+                let mut pending: BTreeMap<String, (Option<u64>, Instant)> = BTreeMap::new();
+                let mut first_pending: Option<Instant> = None;
+                loop {
+                    let wait_timeout = if pending.is_empty() {
+                        WATCH_DEBOUNCE
+                    } else {
+                        WATCH_STABILITY_POLL
+                    };
+                    let should_check = match change_receiver.recv_timeout(wait_timeout) {
+                        Ok(paths) => {
+                            let now = Instant::now();
+                            if first_pending.is_none() {
+                                first_pending = Some(now);
                             }
-                            // Reset observed size on new write event while keeping original first_seen.
-                            pending
-                                .entry(path)
-                                .and_modify(|entry| entry.0 = None)
-                                .or_insert((None, now));
+                            for path in paths {
+                                if pending.len() >= MAX_PENDING_WATCH_PATHS
+                                    && !pending.contains_key(&path)
+                                {
+                                    break;
+                                }
+                                // Reset observed size on new write event while keeping original first_seen.
+                                pending
+                                    .entry(path)
+                                    .and_modify(|entry| entry.0 = None)
+                                    .or_insert((None, now));
+                            }
+                            pending.len() >= MAX_PENDING_WATCH_PATHS
+                                || first_pending
+                                    .is_some_and(|start| start.elapsed() >= WATCH_MAX_WAIT)
                         }
-                        pending.len() >= MAX_PENDING_WATCH_PATHS
-                            || first_pending.is_some_and(|start| start.elapsed() >= WATCH_MAX_WAIT)
-                    }
-                    Err(mpsc::RecvTimeoutError::Timeout) => !pending.is_empty(),
-                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                };
-                if should_check && !pending.is_empty() {
-                    let mut ready_paths = Vec::new();
-                    let mut still_pending = BTreeMap::new();
-                    for (rel_path, (last_size, first_seen)) in std::mem::take(&mut pending) {
-                        match probe_file_stability(&probe_root, &rel_path, last_size, first_seen) {
-                            StabilityStatus::Ready => ready_paths.push(rel_path),
-                            StabilityStatus::Pending(next_size) => {
-                                still_pending.insert(rel_path, (next_size, first_seen));
+                        Err(mpsc::RecvTimeoutError::Timeout) => !pending.is_empty(),
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    };
+                    if should_check && !pending.is_empty() {
+                        let mut ready_paths = Vec::new();
+                        let mut still_pending = BTreeMap::new();
+                        for (rel_path, (last_size, first_seen)) in std::mem::take(&mut pending) {
+                            match probe_file_stability(
+                                &probe_root,
+                                &rel_path,
+                                last_size,
+                                first_seen,
+                            ) {
+                                StabilityStatus::Ready => ready_paths.push(rel_path),
+                                StabilityStatus::Pending(next_size) => {
+                                    still_pending.insert(rel_path, (next_size, first_seen));
+                                }
                             }
                         }
-                    }
-                    pending = still_pending;
-                    if pending.is_empty() {
-                        first_pending = None;
-                    }
-                    if !ready_paths.is_empty() {
-                        let _ = app.emit(
-                            "cadris://library-changed",
-                            LibraryChange {
-                                root: event_root.clone(),
-                                paths: ready_paths,
-                            },
-                        );
+                        pending = still_pending;
+                        if pending.is_empty() {
+                            first_pending = None;
+                        }
+                        if !ready_paths.is_empty() {
+                            let _ = app.emit(
+                                "cadris://library-changed",
+                                LibraryChange {
+                                    root: event_root.clone(),
+                                    paths: ready_paths,
+                                },
+                            );
+                        }
                     }
                 }
-            }
-        });
+            })
+            .map_err(|e| e.to_string())?,
+    );
     Ok(())
 }
 

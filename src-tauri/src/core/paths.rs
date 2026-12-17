@@ -80,19 +80,14 @@ pub fn collect_photo_candidates(
     {
         let entry = match entry {
             Ok(entry) => entry,
-            Err(error) => {
-                if error.depth() == 0 {
-                    return Err(format!("無法讀取資料夾：{error}"));
-                }
-                continue;
-            }
+            Err(error) => return Err(format!("圖庫掃描未完成，已保留原索引：{error}")),
         };
         if !entry.file_type().is_file() {
             continue;
         }
-        let Ok(metadata) = entry.metadata() else {
-            continue;
-        };
+        let metadata = entry
+            .metadata()
+            .map_err(|e| format!("讀取圖庫失敗，已保留原索引：{e}"))?;
         let path = entry.into_path();
         if let Some(relative_path) = visible_library_path(root, &path) {
             candidates.push(ScanCandidate {
@@ -281,4 +276,46 @@ pub(crate) fn persist_named_temp_noclobber(
         },
         Err(err) => Err(err.error),
     }
+}
+
+#[derive(serde::Serialize, serde::Deserialize, PartialEq)]
+pub(crate) struct DirectoryId {
+    pub(crate) volume: u64,
+    directory: u64,
+}
+
+#[cfg(unix)]
+pub(crate) fn directory_id(path: &Path) -> Result<DirectoryId, String> {
+    use std::os::unix::fs::MetadataExt;
+    let m = path
+        .metadata()
+        .map_err(|e| format!("無法識別圖庫或備份裝置：{e}"))?;
+    Ok(DirectoryId {
+        volume: m.dev(),
+        directory: m.ino(),
+    })
+}
+
+#[cfg(windows)]
+pub(crate) fn directory_id(path: &Path) -> Result<DirectoryId, String> {
+    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+    use windows::Win32::{
+        Foundation::HANDLE,
+        Storage::FileSystem::{
+            GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS,
+        },
+    };
+    let f = fs::OpenOptions::new()
+        .access_mode(0x80)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0)
+        .open(path)
+        .map_err(|e| format!("無法識別圖庫或備份裝置：{e}"))?;
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: f owns the directory handle through the call; info is writable.
+    unsafe { GetFileInformationByHandle(HANDLE(f.as_raw_handle()), &mut info) }
+        .map_err(|e| format!("無法識別圖庫或備份裝置：{e}"))?;
+    Ok(DirectoryId {
+        volume: u64::from(info.dwVolumeSerialNumber),
+        directory: (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
+    })
 }

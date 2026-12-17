@@ -1,6 +1,6 @@
 # Cadris 下一步規劃
 
-> 後續方向已選定 [Windows 與 MacBook 共用外接 SSD 審片，後續擴充 NAS](portable-review-plan.md)。以下保留 v1.4.1 至 v1.5.0 的原始規劃。
+> v1.6.0 已實作第一階段，後續方向為 [Windows 與 MacBook 共用外接 SSD 審片，後續擴充 NAS](portable-review-plan.md)。以下保留 v1.4.1 至 v1.5.0 的原始規劃。
 
 2026-12-17 · 原始規劃 · 基準 [v1.4.1](https://github.com/AllenXiao1230/Cadris/releases/tag/v1.4.1)
 

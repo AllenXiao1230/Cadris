@@ -1,6 +1,6 @@
 [package]
 name = "cadris"
-version = "1.5.0"
+version = "1.6.0"
 description = "Fast cross-platform photo culling"
 authors = ["Cadris"]
 edition = "2021"
@@ -24,7 +24,8 @@ tauri-plugin-dialog = "2"
 tauri-plugin-updater = "2"
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
-rusqlite = { version = "0.41", features = ["bundled"] }
+rusqlite = { version = "0.41", features = ["bundled", "backup"] }
+unicode-normalization = "0.1"
 kamadak-exif = "0.6.1"
 plist = "1.10.1"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "tiff", "webp"] }
@@ -50,6 +51,9 @@ lto = "thin"
 opt-level = 3
 panic = "abort"
 strip = true
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
 midir = "0.10"

@@ -9,6 +9,8 @@ import {
   type MouseEvent as ReactMouseEvent,
   type UIEvent as ReactUIEvent,
 } from "react";
+import { HandoffDialog } from "./components/dialogs/HandoffDialog";
+import { deviceLabel, nextUnreviewed, readPortableView, stableTie, type PortableView } from "./lib/portableReview";
 import { UpdateAvailableDialog } from "./components/dialogs/UpdateAvailableDialog";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -285,12 +287,15 @@ export default function App() {
   const [installingUpdate, setInstallingUpdate] = useState(false);
   const [updateError, setUpdateError] = useState<string | null>(null);
   const [resumeOffer, setResumeOffer] = useState<{
-    photoName: string;
-    relativePath: string;
-    activeFilter?: "all" | Decision;
-    reviewedCount: number;
-    totalCount: number;
+    session: ReviewSession; photoName: string; relativePath: string; missing: boolean;
   } | null>(null);
+  const [resumeProblem, setResumeProblem] = useState("");
+  const [resumeMode, setResumeMode] = useState<"original" | "next" | null>(null);
+  const [handoffOpen, setHandoffOpen] = useState(false);
+  const [handoffError, setHandoffError] = useState("");
+  const [closing, setClosing] = useState(false);
+  const closingRef = useRef(false);
+  const sessionQueue = useRef<Promise<unknown>>(Promise.resolve());
 
   const toastTimerRef = useRef<number | null>(null);
   const gridScrollFrameRef = useRef<number | null>(null);
@@ -385,6 +390,7 @@ export default function App() {
     clusteringPeople,
     activePersonId,
     setActivePersonId,
+    refreshPeople,
     downloadFaceIdModel,
     deleteFaceIdModel,
     runClusterPeople,
@@ -513,11 +519,11 @@ export default function App() {
         const leftSem = semanticScoreByPath.get(left.relativePath) ?? -1;
         if (rightSem !== leftSem) return rightSem - leftSem;
       }
-      if (sortBy === "rating-desc") return right.rating - left.rating || comparePhotoNames(left.name, right.name);
+      if (sortBy === "rating-desc") return right.rating - left.rating || comparePhotoNames(left.name, right.name) || stableTie(left, right);
       if (sortBy === "quality-desc") {
         const rightScore = assistanceByPath.get(right.relativePath)?.qualityScore ?? -1;
         const leftScore = assistanceByPath.get(left.relativePath)?.qualityScore ?? -1;
-        return rightScore - leftScore || comparePhotoNames(left.name, right.name);
+        return rightScore - leftScore || comparePhotoNames(left.name, right.name) || stableTie(left, right);
       }
       return 0; // Stable sort preserves the precomputed name or capture order on tied scores.
     });
@@ -719,15 +725,22 @@ export default function App() {
   }
 
   async function scan(folder: string) {
+    if (closingRef.current) return;
     if (scanInProgressRef.current) {
       setStatus("圖庫正在更新；完成後即可重新整理。");
       return;
     }
     const changedLibrary = root !== folder;
+    if (changedLibrary && root && !await closeForHandoff(false)) {
+      setStatus("圖庫尚未關閉，請完成目前的工作後再切換。");
+      return;
+    }
     const previousActivePath = current?.relativePath ?? null;
     const previousView = view;
     const generation = scanGenerationRef.current + 1;
     if (changedLibrary) {
+      if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+      setToast(null);
       libraryGenerationRef.current += 1;
       sessionSeqRef.current += 1;
     }
@@ -754,6 +767,9 @@ export default function App() {
       setSearchResults(null);
       setReviewCompleteDismissed(false);
       setResumeOffer(null);
+      setResumeProblem("");
+      setResumeMode(null);
+      setReviewSession(null);
       setStackMode("none");
       setExpandedBursts(new Set());
       clearSimilarSearch();
@@ -792,19 +808,19 @@ export default function App() {
       const [watching, tools] = await Promise.all([
         tauriApi.watchLibrary(folder).then(() => true).catch(() => false),
         refreshLibraryTools(folder, libGen),
+        refreshPeople(folder),
       ]);
       if (!isCurrentScan()) return;
-      if (changedLibrary && tools?.session?.activePath && data.length) {
-        const savedEntry = availablePaths.get(tools.session.activePath);
-        const savedPhoto = savedEntry && data[savedEntry.position];
-        const savedFilter = tools.session.activeFilter;
-        if (savedPhoto && (data[0]?.relativePath !== savedPhoto.relativePath || (savedFilter && savedFilter !== "all"))) {
+      if (changedLibrary && tools?.session && data.length) {
+        const session = tools.session;
+        const saved = session.photoId
+          ? data.find(photo => photo.photoId === session.photoId)
+          : data.find(photo => photo.relativePath === session.activePath);
+        if (session.workspace || session.pausedAt || (session.activePath && (!saved ||
+          data[0].relativePath !== saved.relativePath || (session.activeFilter && session.activeFilter !== "all")))) {
           setResumeOffer({
-            photoName: savedPhoto.name,
-            relativePath: savedPhoto.relativePath,
-            activeFilter: savedFilter,
-            reviewedCount,
-            totalCount: data.length,
+            session, photoName: saved?.name ?? session.activePath?.split("/").pop() ?? "上次的篩選畫面",
+            relativePath: saved?.relativePath ?? "", missing: !saved && Boolean(session.activePath || session.photoId),
           });
         }
       }
@@ -813,8 +829,8 @@ export default function App() {
           const session = await tauriApi.updateReviewSession({
             root: folder,
             id: null,
-            activePath: previousActivePath ?? data[0]?.relativePath ?? null,
-            activeFilter: filter,
+            activePath: changedLibrary ? data[0].relativePath : previousActivePath ?? data[0].relativePath,
+            activeFilter: changedLibrary ? "all" : filter,
             reviewedCount,
             totalCount: data.length,
             paused: false,
@@ -829,10 +845,17 @@ export default function App() {
           ? `已載入 ${data.length} 張影像。篩選決定儲存在此圖庫的 .cadris 資料夾。${watching ? " 正在監看外部更新。" : " 此圖庫目前無法監看外部更新。"}`
           : "這個資料夾沒有支援的影像；請改選含照片的資料夾。",
       );
-    } catch {
+    } catch (error) {
       if (isCurrentScan()) {
         setScanProgress(null);
-        setStatus("無法開啟圖庫。請確認資料夾仍可讀取，然後再試一次。");
+        if (changedLibrary) {
+          await tauriApi.closeLibrary(folder).catch(() => {});
+          setRoot("");
+          setLibrary({ photos: [], photoIndex: indexPhotos([]) });
+        }
+        const message = "無法開啟圖庫。 " + String(error);
+        setStatus(message);
+        notify(message);
       }
     } finally {
       if (isCurrentScan()) {
@@ -882,32 +905,96 @@ export default function App() {
     }
   }
 
-  const updateSession = useCallback(async (mode: SessionUpdateMode = "save", silent = false) => {
-    if (!root || !photos.length) return;
+  const portableView = useMemo<PortableView>(() => ({
+    version: 1, search, advancedFilter, sortBy, stackMode, expanded: [...expandedBursts],
+    gridMode, gridSize, view: view === "loupe" ? "loupe" : "grid", burstGapMs,
+    threshold: visualSimilarityThreshold, semantic: semanticMode, personId: activePersonId,
+    similarPath: similarSource?.relativePath,
+  }), [search, advancedFilter, sortBy, stackMode, expandedBursts, gridMode, gridSize, view, burstGapMs,
+    visualSimilarityThreshold, semanticMode, activePersonId, similarSource?.relativePath]);
+
+  const updateSession = useCallback(async (mode: SessionUpdateMode | "handoff" = "save", silent = false, alias = deviceLabel()) => {
+    if (!root || !photos.length || (closingRef.current && mode !== "handoff")) return;
+    if (resumeOffer && mode === "save") return;
     const libGen = libraryGenerationRef.current;
     const seq = ++sessionSeqRef.current;
-    const paused = mode === "pause" ? true : mode === "resume" ? false : Boolean(reviewSession?.pausedAt);
+    const paused = mode === "pause" || (mode !== "resume" && Boolean(reviewSession?.pausedAt));
+    const write = sessionQueue.current.catch(() => {}).then(() => tauriApi.updateReviewSession({
+      root, id: reviewSession?.id ?? null, activePath: current?.relativePath ?? null,
+      activeFilter: filter, reviewedCount: reviewed, totalCount: stats.all, paused,
+      workspace: portableView, device: alias,
+    }));
+    sessionQueue.current = write;
     try {
-      const session = await tauriApi.updateReviewSession({
-        root,
-        id: reviewSession?.id ?? null,
-        activePath: current?.relativePath ?? null,
-        activeFilter: filter,
-        reviewedCount: reviewed,
-        totalCount: stats.all,
-        paused,
-      });
+      const session = await write;
       if (libraryGenerationRef.current !== libGen || sessionSeqRef.current !== seq) return;
       setReviewSession(session);
       if (!silent) {
         setStatus(mode === "pause" ? "工作階段已暫停，可從相同圖庫繼續。" : mode === "resume" ? "工作階段已繼續。" : "工作階段已儲存，目前位置可繼續。");
       }
-    } catch {
-      if (!silent && libraryGenerationRef.current === libGen) {
-        setStatus("無法儲存工作階段。");
-      }
+    } catch (error) {
+      if (mode === "handoff") throw error;
+      if (libraryGenerationRef.current === libGen) setStatus("無法儲存工作階段，請檢查磁碟。");
     }
-  }, [current?.relativePath, filter, photos.length, reviewSession?.id, reviewSession?.pausedAt, reviewed, root, stats.all]);
+  }, [current?.relativePath, filter, photos.length, reviewSession?.id, reviewSession?.pausedAt, reviewed, root, stats.all, portableView, resumeOffer]);
+
+  async function closeForHandoff(showResult: boolean, alias = deviceLabel()) {
+    if (!root || closingRef.current || saving || scanning || backupBusy) return false;
+    closingRef.current = true;
+    setClosing(true);
+    setHandoffError("");
+    try {
+      if (secondaryOpen) {
+        await tauriApi.closeSecondaryDisplay();
+        setSecondaryOpen(false);
+      }
+      await sessionQueue.current.catch(() => {});
+      if (!resumeOffer && !reviewSession?.pausedAt) await updateSession("handoff", true, alias);
+      await tauriApi.closeLibrary(root);
+      libraryGenerationRef.current++;
+      sessionSeqRef.current++;
+      clearThumbnailCache();
+      clearAssistance();
+      clearSimilarSearch();
+      setReviewSession(null);
+      setResumeOffer(null);
+      setResumeMode(null);
+      setSelection([]);
+      setComparison([]);
+      setUndoStack([]);
+      setThumbnailProgress(null);
+      setLiveIngest(false);
+      setLibrary({ photos: [], photoIndex: indexPhotos([]) });
+      setView("grid");
+      setActive(0);
+      setSearch("");
+      setSearchResults(null);
+      setFilter("all");
+      setAdvancedFilter(emptyAdvancedFilter);
+      setStackMode("none");
+      setSemanticMode(false);
+      setRoot("");
+      setHandoffOpen(false);
+      setExternalChanges(0);
+      setToast(null);
+      if (showResult) {
+        try { localStorage.setItem("cadris.device-label", alias); } catch { /* optional local alias */ }
+        const message = "圖庫已關閉，請用系統安全退出磁碟。";
+        setStatus(message);
+        notify(message);
+      }
+      return true;
+    } catch (error) {
+      const message = "圖庫尚未關閉，請勿拔除磁碟。 " + String(error);
+      setHandoffError(message);
+      setStatus(message);
+      if (!showResult) notify(message);
+      return false;
+    } finally {
+      closingRef.current = false;
+      setClosing(false);
+    }
+  }
 
   async function retrySync(repair = false) {
     if (!root) return;
@@ -997,7 +1084,7 @@ export default function App() {
   }, [root, search, semanticMode]);
 
   const refreshLiveIngest = useCallback(async (changedPaths: string[]) => {
-    if (!root || !liveIngestRef.current) return;
+    if (!root || !liveIngestRef.current || closingRef.current) return;
     if (liveIngestRefreshingRef.current) {
       liveIngestPendingPathsRef.current.push(...changedPaths);
       return;
@@ -1008,6 +1095,7 @@ export default function App() {
     try {
       let batch = [...changedPaths];
       while (batch.length > 0 || liveIngestPendingPathsRef.current.length > 0) {
+        if (closingRef.current || libraryGenerationRef.current !== expectedGen) return;
         if (liveIngestPendingPathsRef.current.length > 0) {
           batch = [...batch, ...liveIngestPendingPathsRef.current];
           liveIngestPendingPathsRef.current = [];
@@ -1306,28 +1394,62 @@ export default function App() {
     setView("compare");
   }
 
-  function handleResumeLastPosition() {
-    if (!resumeOffer) return;
-    const targetPath = resumeOffer.relativePath;
-    const targetFilter = resumeOffer.activeFilter;
-    const targetName = resumeOffer.photoName;
+  function dismissResume(firstUnreviewed: boolean) {
+    setResumeMode(null);
     setResumeOffer(null);
-    setAdvancedFilter(emptyAdvancedFilter);
+    setResumeProblem("");
     setSearch("");
-    setStackMode("none");
-    setExpandedBursts(new Set());
+    setActivePersonId(null);
+    setSemanticMode(false);
     clearSimilarSearch();
-    if (targetFilter && targetFilter !== filter) {
-      setFilter(targetFilter);
+    setAdvancedFilter(emptyAdvancedFilter);
+    setFilter(firstUnreviewed ? "unreviewed" : "all");
+    setStackMode("none");
+    setView("grid");
+    setActive(0);
+  }
+
+  function restoreWorkspace(mode: "original" | "next") {
+    if (!resumeOffer) return;
+    const { session } = resumeOffer;
+    const saved = readPortableView(session.workspace);
+    if (session.workspace && !saved) {
+      setResumeProblem("上次的畫面設定無法讀取。");
+      return;
     }
-    preferredActivePathRef.current = targetPath;
-    followActiveRef.current = true;
-    const directIndex = visibleIndexByPath.get(targetPath);
-    if ((!targetFilter || targetFilter === filter) && directIndex !== undefined) {
-      setActive(directIndex);
-      preferredActivePathRef.current = null;
+    if (saved?.personId != null && !people.some(person => person.id === saved.personId)) {
+      setResumeProblem("上次篩選的人物已不存在。");
+      return;
     }
-    notify(`已跳回 ${targetName}`);
+    if (saved?.semantic && !semanticModelStatus?.allInstalled) {
+      setResumeProblem("這台裝置尚未安裝語意搜尋模型。");
+      return;
+    }
+    clearSimilarSearch();
+    if (saved?.similarPath) {
+      const source = photos.find(photo => photo.relativePath === saved.similarPath);
+      if (!source || semanticIndexedCount < 1) {
+        setResumeProblem("找不到相似搜尋的參考照片或索引。");
+        return;
+      }
+      void findSimilarToPhoto(source);
+    }
+    setAdvancedFilter(saved?.advancedFilter ?? emptyAdvancedFilter);
+    setSearch(saved?.search ?? "");
+    setSemanticMode(saved?.semantic ?? false);
+    setActivePersonId(saved?.personId ?? null);
+    setFilter(mode === "next" ? "unreviewed" : session.activeFilter ?? "all");
+    setStackMode(saved?.stackMode ?? "none");
+    setExpandedBursts(new Set(saved?.expanded));
+    if (saved) {
+      setSortBy(saved.sortBy);
+      setGridSize(saved.gridSize);
+      setGridMode(saved.gridMode);
+      setBurstGapMs(saved.burstGapMs);
+      setVisualSimilarityThreshold(saved.threshold);
+      setFilterBarOpen(Boolean(saved.search || activeFilterChips(saved.advancedFilter).length || session.activeFilter !== "all"));
+    }
+    setResumeMode(mode);
   }
 
   const expandBurst = useCallback((groupId: string) => {
@@ -1520,10 +1642,10 @@ export default function App() {
   }, [root, photos.length, reviewed, rememberRecentLibrary]);
 
   useEffect(() => {
-    if (!root || !photos.length || !reviewSession || reviewSession.pausedAt) return;
+    if (!root || !photos.length || !reviewSession || reviewSession.pausedAt || resumeOffer || closing || scanning) return;
     const timer = window.setTimeout(() => void updateSession("save", true), 1200);
     return () => window.clearTimeout(timer);
-  }, [root, photos.length, current?.relativePath, filter, reviewed, reviewSession?.id, reviewSession?.pausedAt, updateSession]);
+  }, [root, photos.length, current?.relativePath, filter, reviewed, reviewSession?.id, reviewSession?.pausedAt, updateSession, resumeOffer, closing, scanning]);
 
   useEffect(() => {
     if (!root || settings || !preloadCount || !libraryItems.length) return;
@@ -1580,6 +1702,41 @@ export default function App() {
     if (nextIndex !== undefined) setActive(nextIndex);
     preferredActivePathRef.current = null;
   }, [visibleIndexByPath]);
+  useEffect(() => {
+    if (!resumeMode || !resumeOffer) return;
+    const saved = readPortableView(resumeOffer.session.workspace);
+    const waiting = (search.trim() && (semanticMode ? !semanticMatches || searchingSemantic : !searchResults))
+      || (saved?.similarPath && !similarSource) || (stackMode === "visual" && clusteringVisual);
+    if (waiting) {
+      const timeout = window.setTimeout(() => {
+        setResumeProblem("上次的搜尋結果暫時無法載入。");
+        setResumeMode(null);
+      }, 15000);
+      return () => window.clearTimeout(timeout);
+    }
+    const path = resumeMode === "original" ? resumeOffer.relativePath :
+      nextUnreviewed(photos, new Set(filteredLibraryItems.flatMap(item => item.photos.map(p => p.relativePath))),
+        resumeOffer.relativePath, sortBy, assistanceByPath)?.relativePath;
+    const index = path ? visibleIndexByPath.get(path) : undefined;
+    if (index === undefined) {
+      const stack = libraryItems.find(item => item.stackMembers?.some(p => p.relativePath === path));
+      if (stack?.stackGroupId) {
+        setExpandedBursts(previous => new Set(previous).add(stack.stackGroupId!));
+        return;
+      }
+      setResumeMode(null);
+      setResumeProblem(resumeMode === "next" ? "上次位置之後沒有符合條件的未審照片。" : "上次的照片已不符合原篩選條件。");
+      return;
+    }
+    setActive(index);
+    followActiveRef.current = true;
+    setView(saved?.view ?? "grid");
+    setResumeMode(null);
+    setResumeOffer(null);
+    notify("已接續 " + libraryItems[index].primary.name);
+  }, [resumeMode, resumeOffer, search, semanticMode, semanticMatches, searchingSemantic, searchResults,
+    similarSource, stackMode, clusteringVisual, visibleIndexByPath, libraryItems, photos, sortBy, assistanceByPath, filteredLibraryItems, notify]);
+
   useEffect(() => { setActive((index) => Math.max(0, Math.min(index, Math.max(libraryItems.length - 1, 0)))); }, [libraryItems.length]);
   useEffect(() => { resetLoupe(); setActiveFaceIndex(-1); }, [current?.relativePath, resetLoupe]);
   useEffect(() => {
@@ -1862,9 +2019,33 @@ export default function App() {
     },
   });
 
-  const dialogOpen = ingest.panel !== null || aiBatchDialogOpen || copyPicksOpen || analyticsOpen ||
+  const dialogOpen = handoffOpen || closing || ingest.panel !== null || aiBatchDialogOpen || copyPicksOpen || analyticsOpen ||
     peopleDialogOpen || iptcDialogOpen || proofingPackOpen;
   const backupBusy = ingest.running || ingest.checkingRecovery || ingest.creatingFolder;
+  const windowCloseRef = useRef<() => Promise<boolean>>(async () => true);
+  windowCloseRef.current = async () => {
+    if (closingRef.current || saving || scanning || backupBusy || copyingPicks) {
+      notify("仍有工作進行中，請等候完成或取消後再關閉。");
+      return false;
+    }
+    if (!root) return true;
+    return closeForHandoff(false);
+  };
+  useEffect(() => {
+    if (!("__TAURI_INTERNALS__" in window)) return;
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    try {
+      void getCurrentWindow().onCloseRequested(async event => {
+        if (disposed || !await windowCloseRef.current()) event.preventDefault();
+      }).then(stop => {
+        if (disposed) stop();
+        else unlisten = stop;
+      }).catch(() => {});
+    } catch { /* Browser previews do not have a Tauri window. */ }
+    return () => { disposed = true; unlisten?.(); };
+  }, []);
+
   const showUpdate = updateReminder && updateInfo?.hasUpdate && !settings && !commandPaletteOpen &&
     !dialogOpen && !backupBusy && !scanning && !saving;
   const ingestProgressPercent = useMemo(() => {
@@ -2213,6 +2394,8 @@ export default function App() {
         } : undefined}
         onChooseFolder={() => void choose()}
         onRefreshLibrary={() => void scan(root)}
+        onHandoff={() => { setHandoffError(""); setHandoffOpen(true); }}
+        handoffDisabled={saving || scanning || closing || backupBusy || copyingPicks || analyzingAi || indexingSemantic || clusteringPeople}
         onOpenCommandPalette={() => setCommandPaletteOpen(true)}
         onOpenSettings={settings ? closeSettings : openSettings}
       />
@@ -2318,11 +2501,16 @@ export default function App() {
           {resumeOffer && (
             <ResumeSessionBanner
               photoName={resumeOffer.photoName}
-              activeFilter={resumeOffer.activeFilter}
-              reviewedCount={resumeOffer.reviewedCount}
-              totalCount={resumeOffer.totalCount}
-              onResume={handleResumeLastPosition}
-              onDismiss={() => setResumeOffer(null)}
+              session={resumeOffer.session}
+              resultCount={filteredLibraryItems.reduce((n, item) => n + item.photos.length, 0)}
+              reviewedCount={reviewed}
+              totalCount={photos.length}
+              problem={resumeProblem}
+              missing={resumeOffer.missing}
+              onResume={() => restoreWorkspace("original")}
+              onNext={() => restoreWorkspace("next")}
+              onFirst={() => dismissResume(true)}
+              onDismiss={() => dismissResume(false)}
             />
           )}
 
@@ -2768,6 +2956,10 @@ export default function App() {
           />
         </Suspense>
       )}
+
+      {handoffOpen && <HandoffDialog busy={closing} error={handoffError}
+        pending={!!resumeOffer} paused={!!reviewSession?.pausedAt} onClose={() => setHandoffOpen(false)}
+        onConfirm={alias => void closeForHandoff(true, alias)} />}
 
       {showUpdate && updateInfo && (
         <UpdateAvailableDialog info={updateInfo} error={updateError} installing={installingUpdate}

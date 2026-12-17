@@ -6,7 +6,9 @@ use super::{
     types::{IngestDestinationSpace, IngestVerifyMode},
     volumes::check_volume,
 };
-use crate::core::paths::{file_blake3_hex_checked, persist_named_temp_noclobber};
+use crate::core::paths::{
+    directory_id, file_blake3_hex_checked, persist_named_temp_noclobber, DirectoryId,
+};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
@@ -151,45 +153,6 @@ fn history(path: &Path) -> Result<HashMap<usize, u8>> {
         }
     }
     Ok(result)
-}
-
-#[derive(Serialize, Deserialize, PartialEq)]
-struct DirectoryId {
-    volume: u64,
-    directory: u64,
-}
-
-#[cfg(unix)]
-fn directory_id(path: &Path) -> Result<DirectoryId> {
-    use std::os::unix::fs::MetadataExt;
-    let m = path.metadata().map_err(io)?;
-    Ok(DirectoryId {
-        volume: m.dev(),
-        directory: m.ino(),
-    })
-}
-
-#[cfg(windows)]
-fn directory_id(path: &Path) -> Result<DirectoryId> {
-    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
-    use windows::Win32::{
-        Foundation::HANDLE,
-        Storage::FileSystem::{
-            GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS,
-        },
-    };
-    let f = OpenOptions::new()
-        .access_mode(0x80)
-        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0)
-        .open(path)
-        .map_err(io)?;
-    let mut info = BY_HANDLE_FILE_INFORMATION::default();
-    // SAFETY: f owns the directory handle through the call; info is writable.
-    unsafe { GetFileInformationByHandle(HANDLE(f.as_raw_handle()), &mut info) }.map_err(io)?;
-    Ok(DirectoryId {
-        volume: u64::from(info.dwVolumeSerialNumber),
-        directory: (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
-    })
 }
 
 // The free space returned for sibling folders on one volume is shared.

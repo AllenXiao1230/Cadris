@@ -55,7 +55,7 @@ const photoPairKey = (photo: Photo) => {
   return `${folder}/${stem}`;
 };
 
-type PhotoIndex = Map<string, { position: number; name: string; timestamp: number; pairKey?: string }>;
+type PhotoIndex = Map<string, { position: number; stableId: string; name: string; timestamp: number; pairKey?: string }>;
 
 const LIVE_PHOTO_STILL_EXTENSIONS = new Set(["HEIC", "HEIF", "JPG", "JPEG"]);
 
@@ -70,6 +70,7 @@ export function indexPhotos(photos: Photo[]): PhotoIndex {
   photos.forEach((photo, position) => {
     index.set(photo.relativePath, {
       position,
+      stableId: photo.photoId || photo.relativePath,
       name: photo.name,
       timestamp: captureTime(photo.capturedAt),
       pairKey: mixed ? photoPairKey(photo) : undefined,
@@ -98,9 +99,10 @@ export function scanOrder(index: PhotoIndex, sortBy: SortOption) {
   if (sortBy === "rating-desc" || sortBy === "quality-desc") return null;
   const direction = sortBy === "name-desc" || sortBy === "captured-newest" ? -1 : 1;
   const byName = sortBy === "name-asc" || sortBy === "name-desc";
-  return [...index.values()].sort((left, right) => byName
+  return [...index.values()].sort((left, right) => (byName
     ? direction * comparePhotoNamesNumeric(left.name, right.name)
-    : direction * (left.timestamp - right.timestamp) || comparePhotoNames(left.name, right.name));
+    : direction * (left.timestamp - right.timestamp) || comparePhotoNames(left.name, right.name)) ||
+    (left.stableId < right.stableId ? -1 : left.stableId > right.stableId ? 1 : 0));
 }
 
 export function buildLibraryItems(photos: Photo[], index?: PhotoIndex): LibraryItem[] {
