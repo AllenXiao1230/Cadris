@@ -1,4 +1,4 @@
-import { useCallback, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
+import { useRef, useCallback, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
 import type { AiBatchPlan } from "../components/dialogs/AiBatchApplyDialog";
 import { colorLabels, labels } from "../lib/constants";
 import { ratingLabel } from "../lib/format";
@@ -28,6 +28,7 @@ type UseReviewActionsOptions = {
   filter: "all" | Decision;
   autoAdvance: boolean;
   autoSyncXmp: boolean;
+  queueXmp: (paths: string[]) => void;
   showReviewHint: boolean;
   dismissReviewHint: () => void;
   nativeTagSystem: string;
@@ -56,6 +57,7 @@ export function useReviewActions({
   filter,
   autoAdvance,
   autoSyncXmp,
+  queueXmp,
   showReviewHint,
   dismissReviewHint,
   nativeTagSystem,
@@ -74,9 +76,9 @@ export function useReviewActions({
   const maybeAutoSyncXmp = useCallback(
     (relativePaths: string[]) => {
       if (!autoSyncXmp || !root || !relativePaths.length) return;
-      void tauriApi.syncXmpSidecars(root, relativePaths).catch(() => undefined);
+      queueXmp(relativePaths);
     },
-    [autoSyncXmp, root],
+    [autoSyncXmp, root, queueXmp],
   );
 
   const targets = selectedPhotos.length ? selectedPhotos : currentItem?.photos ?? [];
@@ -174,24 +176,43 @@ export function useReviewActions({
     }
   }
 
-  async function savePhotoNote(relativePath: string, note: string) {
-    if (!root) return;
-    const trimmed = note.trim();
-    const libGen = libraryGenerationRef.current;
-    const pairPaths =
-      currentItem?.kind === "pair" &&
-      currentItem.photos.some((photo) => photo.relativePath === relativePath)
-        ? currentItem.photos.map((photo) => photo.relativePath)
-        : [relativePath];
-    try {
-      await Promise.all(pairPaths.map((path) => tauriApi.savePhotoNote(root, path, trimmed)));
-      if (libraryGenerationRef.current !== libGen) return;
-      updatePhotos({ paths: pairPaths, patch: { note: trimmed } });
-      maybeAutoSyncXmp(pairPaths);
+  // Debounce at library level so switching photos cannot discard pending drafts.
+  const drafts = useRef(new Map<string, {paths: string[]; text: string; timer?: number}>());
+  const noteQueue = useRef(Promise.resolve());
+  function persistDraft(path: string) {
+    const draft = drafts.current.get(path);
+    if (!draft) return noteQueue.current;
+    window.clearTimeout(draft.timer);
+    const generation = libraryGenerationRef.current;
+    const write = noteQueue.current.catch(() => {}).then(async () => {
+      if (drafts.current.get(path) !== draft) return;
+      const { paths, text } = draft;
+      if (paths.length === 1) await tauriApi.savePhotoNote(root, path, text);
+      else await tauriApi.saveReviewBatch(root, paths.map(relativePath => ({ relativePath, note: text })));
+      if (drafts.current.get(path) !== draft || generation !== libraryGenerationRef.current) return;
+      drafts.current.delete(path);
+      updatePhotos({ paths, patch: { note: text } });
+      maybeAutoSyncXmp(paths);
       setStatus("已儲存單張備註。");
-    } catch {
-      if (libraryGenerationRef.current === libGen) setStatus("無法儲存單張備註。");
-    }
+    });
+    noteQueue.current = write;
+    void write.catch(() => notify("備註尚未寫入，已保留草稿，請檢查磁碟後重試。"));
+    return write;
+  }
+  function savePhotoNote(relativePath: string, note: string, immediate = false) {
+    if (!root) return;
+    const paths = currentItem?.kind === "pair" && currentItem.photos.some(p => p.relativePath === relativePath)
+      ? currentItem.photos.map(p => p.relativePath) : [relativePath];
+    const key = paths[0];
+    window.clearTimeout(drafts.current.get(key)?.timer);
+    const text = note.trim();
+    drafts.current.set(key, {paths, text, timer: immediate ? undefined : window.setTimeout(() => void persistDraft(key), 500)});
+    if (immediate) void persistDraft(key);
+  }
+  async function flushNotes() {
+    for (const path of [...drafts.current.keys()]) await persistDraft(path);
+    await noteQueue.current;
+    if (drafts.current.size) throw Error("仍有未儲存的備註，請重試。");
   }
 
   async function markBurstBest() {
@@ -224,14 +245,12 @@ export function useReviewActions({
     const targetSet = new Set(targetPaths);
     setSaving(true);
     try {
-      await tauriApi.restoreHistoryEntry(root, entry.id);
       if (targetPaths.length > 1) {
-        const siblingPaths = targetPaths.filter((path) => path !== current.relativePath);
-        await Promise.all([
-          tauriApi.saveDecisionsBatch(root, siblingPaths, entry.previousDecision),
-          tauriApi.saveRatingsBatch(root, siblingPaths, entry.previousRating),
-        ]);
-      }
+        await tauriApi.saveReviewBatch(root, targetPaths.map(relativePath => ({
+          relativePath, decision: entry.previousDecision, rating: entry.previousRating,
+        })));
+      } else await tauriApi.restoreHistoryEntry(root, entry.id);
+      maybeAutoSyncXmp(targetPaths);
       if (libraryGenerationRef.current !== libGen) return;
       updatePhotos({ paths: targetPaths, patch: { decision: entry.previousDecision, rating: entry.previousRating } });
       setDecisionHistory((entries) => entries.filter((item) => item.id !== entry.id));
@@ -261,15 +280,13 @@ export function useReviewActions({
           if (list) list.push(photo.relativePath);
           else groups.set(prev, [photo.relativePath]);
         }
-        const results = await Promise.all(
-          [...groups].map(([prev, relativePaths]) =>
-            tauriApi.saveDecisionsBatch(root, relativePaths, prev),
-          ),
-        );
+        const result = await tauriApi.saveReviewBatch(root, lastAction.photos.map(photo => ({
+          relativePath: photo.relativePath, decision: photo.before as Decision,
+        })));
         if (libraryGenerationRef.current !== libGen) return;
         updatePhotos(...Array.from(groups, ([decision, paths]) => ({ paths, patch: { decision } })));
         setStatus(
-          results.some((result) => result.pendingNativeSync)
+          result.pendingNativeSync
             ? `已復原 ${subject} 的旗標；${nativeTagSystem}會自動重試同步。`
             : `已復原 ${subject} 的旗標。`,
         );
@@ -281,11 +298,9 @@ export function useReviewActions({
           if (list) list.push(photo.relativePath);
           else groups.set(prev, [photo.relativePath]);
         }
-        await Promise.all(
-          [...groups].map(([prev, relativePaths]) =>
-            tauriApi.saveColorLabelsBatch(root, relativePaths, prev),
-          ),
-        );
+        await tauriApi.saveReviewBatch(root, lastAction.photos.map(photo => ({
+          relativePath: photo.relativePath, colorLabel: photo.before as ColorLabel,
+        })));
         if (libraryGenerationRef.current !== libGen) return;
         updatePhotos(...Array.from(groups, ([colorLabel, paths]) => ({ paths, patch: { colorLabel } })));
         setStatus(`已復原 ${subject} 的色彩標籤。`);
@@ -297,11 +312,9 @@ export function useReviewActions({
           if (list) list.push(photo.relativePath);
           else groups.set(prev, [photo.relativePath]);
         }
-        await Promise.all(
-          [...groups].map(([prev, relativePaths]) =>
-            tauriApi.saveRatingsBatch(root, relativePaths, prev),
-          ),
-        );
+        await tauriApi.saveReviewBatch(root, lastAction.photos.map(photo => ({
+          relativePath: photo.relativePath, rating: photo.before as number,
+        })));
         if (libraryGenerationRef.current !== libGen) return;
         updatePhotos(...Array.from(groups, ([rating, paths]) => ({ paths, patch: { rating } })));
         setStatus(`已復原 ${subject} 的星等。`);
@@ -322,15 +335,16 @@ export function useReviewActions({
     const generation = libraryGenerationRef.current;
     const keepPaths = keep.map((photo) => photo.relativePath);
     const rejectPaths = reject.map((photo) => photo.relativePath);
-    await Promise.all([
-      keepPaths.length && tauriApi.saveDecisionsBatch(root, keepPaths, "keep"),
-      rejectPaths.length && tauriApi.saveDecisionsBatch(root, rejectPaths, "reject"),
+    await tauriApi.saveReviewBatch(root, [
+      ...keepPaths.map(relativePath => ({ relativePath, decision: "keep" as const })),
+      ...rejectPaths.map(relativePath => ({ relativePath, decision: "reject" as const })),
     ]);
     if (libraryGenerationRef.current !== generation) return false;
     updatePhotos(
       { paths: keepPaths, patch: { decision: "keep" } },
       { paths: rejectPaths, patch: { decision: "reject" } },
     );
+    maybeAutoSyncXmp([...keepPaths, ...rejectPaths]);
     rememberAction([...keep, ...reject], "decision", "keep");
     return true;
   }
@@ -405,6 +419,7 @@ export function useReviewActions({
     rating,
     applyColorLabel,
     savePhotoNote,
+    flushNotes,
     markBurstBest,
     restoreHistory,
     undo,

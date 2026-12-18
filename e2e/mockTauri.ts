@@ -94,6 +94,13 @@ export async function installCadrisTauriMock(page: Page) {
           }
           return state.thumbnailFails ? null : args?.variant === "original" && state.fullSizeOriginalPreview ? "data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%27%20width%3D%272400%27%20height%3D%271600%27%3E%3Crect%20width%3D%272400%27%20height%3D%271600%27%20fill%3D%27%236b7cff%27%2F%3E%3C%2Fsvg%3E" : "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==";
         }
+        if (command === "save_review_batch") {
+          if (state.failDecisionSave) throw new Error("write failed");
+          const { edits } = args as { edits: {relativePath:string;decision?:string;rating?:number}[] };
+          if (edits.some(e => e.decision)) state.decisionWrites.push(edits.map(e => e.relativePath));
+          if (edits[0]?.rating != null) state.ratingWrites.push({paths: edits.map(e => e.relativePath),rating: edits[0].rating});
+          return { nativeSynced: 0, pendingNativeSync: 0 };
+        }
         if (command === "save_decisions_batch") {
           if (state.failDecisionSave) throw new Error("write failed");
           state.decisionWrites.push(args?.relativePaths ?? []);

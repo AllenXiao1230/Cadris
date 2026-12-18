@@ -131,6 +131,9 @@ pub(crate) fn save_ratings_batch_impl(
                 upsert_rating
                     .execute(params![relative_path, rating])
                     .map_err(|error| format!("無法儲存星等：{error}"))?;
+                if cfg!(target_os="macos") && previous_decision!="unreviewed" {
+                    transaction.execute("INSERT OR REPLACE INTO native_sync_queue(relative_path,decision,color_label,queued_at) SELECT relative_path,decision,color_label,unixepoch() FROM decisions WHERE relative_path=?1",[relative_path]).map_err(|e|e.to_string())?;
+                }
                 record_decision_history(
                     &transaction,
                     &batch_id,
@@ -145,7 +148,9 @@ pub(crate) fn save_ratings_batch_impl(
         transaction
             .commit()
             .map_err(|error| format!("無法完成批次儲存星等：{error}"))
-    })
+    })?;
+    let _ = flush_and_spawn_native_sync(db, root);
+    Ok(())
 }
 
 #[tauri::command]
@@ -672,4 +677,108 @@ pub async fn save_burst_best_frame(
         })
     })
     .await
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReviewEdit {
+    relative_path: String,
+    decision: Option<String>,
+    rating: Option<u8>,
+    color_label: Option<String>,
+    note: Option<String>,
+}
+
+// One UI action always crosses the commit boundary as one unit.
+fn commit_review(db: &DbState, root: &Path, edits: Vec<ReviewEdit>) -> Result<(), String> {
+    let mut seen = std::collections::HashSet::new();
+    for edit in &edits {
+        library_photo_path(root, &edit.relative_path)?;
+        if !seen.insert(&edit.relative_path)
+            || edit.rating.is_some_and(|v| v > 5)
+            || edit
+                .decision
+                .as_deref()
+                .is_some_and(|v| !matches!(v, "keep" | "reject" | "unreviewed"))
+            || edit
+                .color_label
+                .as_deref()
+                .is_some_and(|v| !matches!(v, "none" | "red" | "yellow" | "blue" | "purple"))
+            || edit
+                .note
+                .as_ref()
+                .is_some_and(|v| v.chars().count() > 8192 || v.contains('\0'))
+        {
+            return Err("批次包含重複路徑或無效的審片資料".into());
+        }
+    }
+    db.with_manifest(root,|conn,_|{
+    let tx=conn.transaction().map_err(|e|e.to_string())?;
+    let batch=history_batch_id();
+    for edit in &edits {
+       let path=&edit.relative_path;
+       let (before,stars)=current_decision(&tx,path)?;
+       let decision=edit.decision.as_deref().unwrap_or(&before);
+       let rating=edit.rating.unwrap_or(stars);
+       let color=match &edit.color_label{Some(s)=>s.clone(),None=>current_color_label(&tx,path)?};
+       tx.execute("INSERT INTO decisions(relative_path,decision,rating,color_label,note,updated_at)
+        VALUES(?1,?2,?3,?4,COALESCE(?5,''),unixepoch())
+        ON CONFLICT(relative_path) DO UPDATE SET decision=excluded.decision,rating=excluded.rating,
+        color_label=excluded.color_label,note=COALESCE(?5,decisions.note),updated_at=unixepoch()",
+        params![path,decision,rating,color,edit.note]).map_err(|e|e.to_string())?;
+       if decision!=before || stars!=rating{
+          record_decision_history(&tx,&batch,path,&before,decision,stars,rating)?;
+       }
+       if cfg!(target_os="macos") && (edit.decision.is_some() || edit.color_label.is_some() || edit.rating.is_some()){
+          tx.execute("INSERT OR REPLACE INTO native_sync_queue(relative_path,decision,color_label,queued_at)
+            VALUES(?1,?2,?3,unixepoch())",params![path,decision,color]).map_err(|e|e.to_string())?;
+       }
+    }
+    tx.commit().map_err(|e|e.to_string())
+ })
+}
+
+#[tauri::command]
+pub async fn save_review_batch(
+    db: State<'_, DbState>,
+    root: String,
+    edits: Vec<ReviewEdit>,
+) -> Result<BatchDecisionSaveResult, String> {
+    let db = db.task(Path::new(&root))?;
+    run_blocking(move || {
+        let root = Path::new(&root);
+        commit_review(&db, root, edits)?;
+        let (native_synced, pending_native_sync) =
+            flush_and_spawn_native_sync(&db, root).unwrap_or((0, 1));
+        Ok(BatchDecisionSaveResult {
+            native_synced,
+            pending_native_sync,
+        })
+    })
+    .await
+}
+
+#[test]
+fn mixed_edits_roll_back_decisions_and_history_on_second_failure() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    let db = DbState::default().begin_scan(root).unwrap();
+    for name in ["a.jpg", "b.jpg"] {
+        std::fs::write(root.join(name), b"demo").unwrap();
+    }
+    db.with_manifest(root,|c,_|{c.execute_batch("CREATE TRIGGER fail_second BEFORE INSERT ON decisions WHEN NEW.relative_path='b.jpg' BEGIN SELECT RAISE(ABORT,'mock'); END;").unwrap();Ok(())}).unwrap();
+    let edits=serde_json::from_str(r#"[{"relativePath":"a.jpg","decision":"keep"},{"relativePath":"b.jpg","decision":"reject"}]"#).unwrap();
+    assert!(commit_review(&db, root, edits).is_err());
+    db.with_manifest(root, |c, _| {
+        for table in ["decisions", "decision_history", "native_sync_queue"] {
+            assert_eq!(
+                c.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r
+                    .get::<_, i64>(0))
+                    .unwrap(),
+                0
+            );
+        }
+        Ok(())
+    })
+    .unwrap();
 }

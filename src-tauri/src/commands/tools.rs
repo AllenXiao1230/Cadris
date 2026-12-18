@@ -4,7 +4,7 @@ use crate::{
         copy_picks::copy_picks_impl,
         db::DbState,
         export::{
-            import_external_decisions_impl, read_export_rows, read_export_rows_with_people,
+            import_external_decisions_impl, read_export_rows, read_xmp_rows,
             sync_inplace_xmp_sidecars, write_export_rows,
         },
         midi::MidiState,
@@ -235,8 +235,12 @@ pub async fn copy_picks_to_folder(
     root: String,
     request: CopyPicksRequest,
 ) -> Result<CopyPicksResult, String> {
-    let _task = db.task(Path::new(&root))?;
-    run_blocking(move || copy_picks_impl(Path::new(&root), request, Some(&app))).await
+    let task = db.task(Path::new(&root))?;
+    run_blocking(move || {
+        crate::core::portable::verify_sources(&task, Path::new(&root), &request.relative_paths)?;
+        copy_picks_impl(Path::new(&root), request, Some(&app))
+    })
+    .await
 }
 
 #[tauri::command]
@@ -250,9 +254,26 @@ pub async fn sync_xmp_sidecars(
     let include_people = include_named_people.unwrap_or(false);
     run_blocking(move || {
         let root_path = PathBuf::from(&root);
+        static XMP_WRITER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _writer = XMP_WRITER.lock().map_err(|_| "XMP 寫入狀態無法使用")?;
         let rows = db.with_manifest(&root_path, |connection, _| {
-            read_export_rows_with_people(connection, relative_paths.as_deref(), include_people)
+            read_xmp_rows(connection, relative_paths.as_deref(), include_people)
         })?;
+        crate::core::portable::verify_sources(
+            &db,
+            &root_path,
+            rows.iter()
+                .filter(|r| {
+                    relative_paths.is_some()
+                        || r.decision != "unreviewed"
+                        || r.rating > 0
+                        || r.color_label != "none"
+                        || !r.note.is_empty()
+                        || !r.keywords.is_empty()
+                        || r.iptc != crate::models::PhotoIptc::default()
+                })
+                .map(|r| &r.relative_path),
+        )?;
         sync_inplace_xmp_sidecars(&root_path, rows, relative_paths.is_some())
     })
     .await
@@ -677,5 +698,25 @@ pub async fn install_app_update(app: AppHandle) -> Result<String, String> {
     use tauri::Manager;
     let state = app.state::<crate::core::ingest::IngestState>();
     let _guard = state.begin_active_job()?;
+    let _update = app.state::<DbState>().begin_update()?;
     install_signed_update(app.clone()).await
+}
+
+#[tauri::command]
+pub async fn client_feedback(
+    db: State<'_, DbState>,
+    root: String,
+    json_path: Option<String>,
+    confirm: Option<String>,
+) -> Result<Option<crate::core::export::FeedbackPreview>, String> {
+    let db = db.task(Path::new(&root))?;
+    run_blocking(move || {
+        let data = json_path
+            .map(|p| crate::core::export::read_reply_file(Path::new(&p)))
+            .transpose()?;
+        db.with_manifest(Path::new(&root), |conn, _| {
+            crate::core::export::client_feedback(conn, data.as_deref(), confirm.as_deref())
+        })
+    })
+    .await
 }

@@ -89,7 +89,7 @@ export function ProofingPackDialog({
         destination = typeof picked === "string" ? picked : null;
       } else {
         const picked = await openDialog({
-          title: "選擇挑片包輸出資料夾",
+          title: "選擇父資料夾，將建立新的挑片包子資料夾",
           directory: true,
           multiple: false,
         });
@@ -97,6 +97,7 @@ export function ProofingPackDialog({
       }
       if (!destination) return;
 
+      setResult(null);
       setExporting(true);
       const res = await tauriApi.exportProofingPack(root, {
         relativePaths: targetPhotos.map((photo) => photo.relativePath),
@@ -137,7 +138,7 @@ export function ProofingPackDialog({
           <div>
             <h2 id="proofing-pack-title">匯出離線客戶挑片包（HTML）</h2>
             <p className="modal-subtitle">
-              100% 離線產生帶浮水印縮圖的互動網頁。客戶於瀏覽器精選、給星與留言後下載 .json，即可透過「交付 → 匯入外部決定（JSON）」直接回匯 Cadris。
+              100% 離線產生帶浮水印縮圖的互動網頁。客戶於瀏覽器精選、給星與留言後下載 .json，即可透過「交付 → 匯入客戶回覆（JSON）」預覽並另存回覆，保留原審片決定。
             </p>
           </div>
           <button type="button" className="icon-button" disabled={exporting} onClick={onClose} aria-label="關閉">
@@ -197,7 +198,7 @@ export function ProofingPackDialog({
                   自動推薦（目前：{recommendedMode === "single-html" ? "單檔 HTML" : "資料夾套件（>150 張）"}）
                 </option>
                 <option value="single-html">單檔自包含 HTML（附圖內嵌，單檔直傳最方便）</option>
-                <option value="folder">資料夾套件（index.html + images/，適合大量張數）</option>
+                <option value="folder">資料夾套件（建立獨立子資料夾）</option>
               </select>
             </label>
           </div>

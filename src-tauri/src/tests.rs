@@ -2800,6 +2800,7 @@ fn face_umeyama_alignment_clustering_and_vip_priority_work() {
 
     // Enrich p1.jpg where face 0 (background stranger) blinked & blurred, while face 1 (VIP 新娘) is sharp & open!
     let mut results = vec![AssistanceResult {
+        failed_cache_writes: 0,
         relative_path: "p1.jpg".into(),
         blur_hint: true,
         blink_hint: true,
@@ -3350,6 +3351,7 @@ fn json_import_sanitizes_iptc_and_note_control_chars_and_models_omit_none() {
     assert!(cache_json.get("availableBytes").is_none());
 
     let assist_json = serde_json::to_value(AssistanceResult {
+        failed_cache_writes: 0,
         relative_path: "shot.jpg".into(),
         blur_hint: false,
         blink_hint: false,

@@ -415,7 +415,7 @@ impl Store {
 
     fn rebuild(&self, id: &str, cancel: &AtomicBool) -> Result<(BuiltIngestPlan, RecoveryPreview)> {
         check_cancel(cancel)?;
-        let file_blake3_hex = |path: &Path| file_blake3_hex_checked(path, || check_cancel(cancel));
+        let hash_cancelable = |path: &Path| file_blake3_hex_checked(path, || check_cancel(cancel));
         let (s, hash) = self.read(id)?;
         let mut plan = s.plan;
         if roots(&plan)? != s.roots {
@@ -450,7 +450,7 @@ impl Store {
                 .ok_or("略過紀錄超出批次範圍")?;
             let safe = browse::resolve(root, &rel.to_string_lossy().replace('\\', "/"))?
                 .ok_or("先前略過的檔案已遺失，請重新規劃")?;
-            if !safe.is_file() || file_blake3_hex(&safe)? != *digest {
+            if !safe.is_file() || hash_cancelable(&safe)? != *digest {
                 return Err("略過的副本已變動，請重新規劃".into());
             }
         }
@@ -461,7 +461,7 @@ impl Store {
             let safe = browse::resolve(path, &item.source_relative)?.ok_or("來源檔案不存在")?;
             if path.join(&item.source_relative) != item.source_path
                 || !safe.is_file()
-                || file_blake3_hex(&safe)? != item.fingerprint
+                || hash_cancelable(&safe)? != item.fingerprint
             {
                 return Err(format!(
                     "來源內容已變更，請重新掃描：{}",
@@ -498,7 +498,7 @@ impl Store {
                     continue;
                 }
                 let status = match browse::resolve(root, &item.target_relative)? {
-                    Some(path) if path.is_file() && file_blake3_hex(&path)? == item.fingerprint => {
+                    Some(path) if path.is_file() && hash_cancelable(&path)? == item.fingerprint => {
                         plan.proofs.push((path, item.fingerprint.clone()));
                         if primary {
                             item.need_primary = false;

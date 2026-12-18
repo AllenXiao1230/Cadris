@@ -1,3 +1,4 @@
+import type { DeliveryReportData } from "../components/dialogs/DeliveryReport";
 import { useCallback, useEffect, useState, type MutableRefObject } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { open, save } from "@tauri-apps/plugin-dialog";
@@ -7,6 +8,7 @@ import type { CopyPicksProgress, CopyPicksResult, Photo } from "../types/photo";
 type UseDeliveryToolsOptions = {
   root: string;
   current: Photo | undefined;
+  report: (data: DeliveryReportData | null) => void;
   externalEditorPath: string;
   setExternalEditorPath: (path: string) => void;
   libraryGenerationRef: MutableRefObject<number>;
@@ -18,6 +20,7 @@ type UseDeliveryToolsOptions = {
 export function useDeliveryTools({
   root,
   current,
+  report,
   externalEditorPath,
   setExternalEditorPath,
   libraryGenerationRef,
@@ -82,11 +85,12 @@ export function useDeliveryTools({
             ? "已輸出 Lightroom 可讀的 XMP sidecar；原始照片未變更。"
             : "已輸出非破壞式決定清單。",
         );
-      } catch {
-        setStatus("無法匯出決定清單。XMP 需要選擇一個尚不存在的新資料夾。");
+      } catch (error) {
+        notify(String(error));
+        setStatus(String(error));
       }
     },
-    [root, setStatus],
+    [root, setStatus, notify],
   );
 
   const startCopyPicks = useCallback(
@@ -116,17 +120,25 @@ export function useDeliveryTools({
     [copyingPicks, libraryGenerationRef, notify, root, setStatus],
   );
 
-  const syncInplaceXmp = useCallback(async (includeNamedPeople = false) => {
-    if (!root) return;
+  async function showFeedback() {
     try {
-      const result = await tauriApi.syncXmpSidecars(root, undefined, includeNamedPeople);
-      const summary = `已安全寫入／合併 ${result.written} 個同目錄 .xmp（略過 ${result.skipped} 張未修改）`;
-      setStatus(summary);
-      notify(summary);
-    } catch {
-      setStatus("無法寫入同目錄 .xmp，請確認圖庫資料夾具寫入權限。");
-    }
-  }, [notify, root, setStatus]);
+      const generation = libraryGenerationRef.current;
+      const data = await tauriApi.clientFeedback(root);
+      if (!data || generation !== libraryGenerationRef.current) return;
+      const batch = data.undoBatch;
+      report({
+        title: "已保存的客戶回覆",
+        summary: "共 " + data.rows.length + " 筆，與攝影師的決定分開保存。",
+        feedback: data,
+        action: batch ? "撤銷最近一次匯入（" + data.undoCount + " 筆）" : undefined,
+        execute: batch ? async () => {
+          const restored = await tauriApi.clientFeedback(root, null, batch);
+          if (!restored || generation !== libraryGenerationRef.current) return;
+          report({ title: "已撤銷最近一次匯入", summary: "目前有 " + restored.rows.length + " 筆客戶回覆。", feedback: restored });
+        } : undefined,
+      });
+    } catch (error) { notify(String(error)); }
+  }
 
   const importExternalDecisions = useCallback(
     async (source: "xmp" | "finder" | "json") => {
@@ -148,6 +160,27 @@ export function useDeliveryTools({
         }
       }
       try {
+        if (jsonPath) {
+          const generation = libraryGenerationRef.current;
+          const preview = await tauriApi.clientFeedback(root, jsonPath);
+          if (generation !== libraryGenerationRef.current) return;
+          if (preview) {
+            const count = preview.rows.length;
+            const changes = preview.rows.filter(row => row.changed).length;
+            const save = async () => {
+              const result = await tauriApi.clientFeedback(root, jsonPath, preview.token);
+              if (!result || generation !== libraryGenerationRef.current) throw Error("回覆內容已變更，請重新匯入。");
+              report(null);
+              notify("已保存 " + changes + " 筆客戶回覆，原審片決定不變。");
+            };
+            report({
+              title: "預覽客戶回覆", feedback: preview,
+              summary:  "符合 " + count + " 筆，變更 " + changes + " 筆，找不到 " + preview.unmatched + " 筆，重複 " + preview.duplicate + " 筆。只更新客戶回覆，不改動你的星等、旗標與備註。",
+              action: changes ? "保存客戶回覆" : undefined, execute: changes ? save : undefined,
+            });
+            return;
+          }
+        }
         const result = await tauriApi.importExternalDecisions({
           root,
           source,
@@ -164,7 +197,7 @@ export function useDeliveryTools({
         notify(message);
       }
     },
-    [notify, rescanLibrary, root, setStatus],
+    [notify, rescanLibrary, root, setStatus, report, libraryGenerationRef],
   );
 
   const chooseExternalEditor = useCallback(async () => {
@@ -206,7 +239,7 @@ export function useDeliveryTools({
     copyPicksResult,
     exportLibrary,
     startCopyPicks,
-    syncInplaceXmp,
+    showFeedback,
     importExternalDecisions,
     chooseExternalEditor,
     revealCurrentPhoto,

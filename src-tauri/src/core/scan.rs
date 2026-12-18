@@ -773,10 +773,21 @@ pub fn scan_library_worker(
             ));
         }
     }
-    let (indexed, saved_decisions) = db.with_manifest(&root, |connection, _| {
+    let (indexed, saved_decisions, missing_digest) = db.with_manifest(&root, |connection, _| {
         Ok((
             read_indexed_photos(connection)?,
             read_decisions(connection)?,
+            {
+                let mut q = connection
+                    .prepare("SELECT relative_path FROM portable_photos WHERE digest IS NULL")
+                    .map_err(|e| e.to_string())?;
+                let missing = q
+                    .query_map([], |r| r.get::<_, String>(0))
+                    .map_err(|e| e.to_string())?
+                    .collect::<Result<HashSet<_>, _>>()
+                    .map_err(|e| e.to_string())?;
+                missing
+            },
         ))
     })?;
     let is_first_open = indexed.is_empty() && !candidates.is_empty();
@@ -801,7 +812,8 @@ pub fn scan_library_worker(
         .iter()
         .filter(|candidate| {
             indexed.get(&candidate.relative_path).is_none_or(|photo| {
-                photo.size != candidate.size
+                missing_digest.contains(&candidate.relative_path)
+                    || photo.size != candidate.size
                     || photo.modified_at != candidate.modified_at
                     || photo.fingerprint.is_none()
             })
@@ -809,6 +821,13 @@ pub fn scan_library_worker(
         .map(|candidate| candidate.relative_path.clone())
         .collect::<HashSet<_>>();
 
+    // A portable drive can return with a replacement at a previously reviewed path.
+    if db.first_scan {
+        let checked = saved_decisions
+            .keys()
+            .filter(|p| current_paths.contains(*p) && !refresh_paths.contains(*p));
+        super::portable::verify_sources(&db, &root, checked)?;
+    }
     let cached_count = candidates.len().saturating_sub(refresh_paths.len());
     if cached_count > 0 {
         emit_scan_update(

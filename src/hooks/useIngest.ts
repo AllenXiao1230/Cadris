@@ -64,6 +64,7 @@ export function useIngest({
   const [running, setRunning] = useState(false);
   const [progress, setProgress] = useState<IngestProgressEvent | null>(null);
   const [lastResult, setLastResult] = useState<IngestJobResult | null>(null);
+  const [checkingEject, setCheckingEject] = useState(false);
   const [ejectedIds, setEjectedIds] = useState<string[]>([]);
 
   const showingActivity = running || (lastResult !== null && viewMode === "activity");
@@ -543,13 +544,19 @@ export function useIngest({
       const target = sources.find((s) => s.id === sourceId);
       if (!target || !lastResult || running || jobActive.current || ejectedIds.includes(sourceId) || (!lastResult.safeToEjectSources.includes(sourceId)
         && !(confirmPartial && lastResult.partialVerifiedSources[sourceId] > 0))) return;
+      jobActive.current = true;
+      setCheckingEject(true);
       try {
+        notify("正在重新核對來源與備份副本，完成後才會退卡。");
         const message = await tauriApi.ejectIngestVolume(lastResult.jobId, sourceId, confirmPartial);
         setEjectedIds((prev) => Array.from(new Set([...prev, sourceId])));
         notify(message);
         void refreshVolumes();
       } catch (error) {
         notify(String(error));
+      } finally {
+        setCheckingEject(false);
+        jobActive.current = false;
       }
     },
     [lastResult, notify, refreshVolumes, sources, running, ejectedIds],
@@ -666,6 +673,7 @@ export function useIngest({
     setViewMode,
     progress,
     lastResult,
+    checkingEject,
     ejectedIds,
     startIngest,
     retryFailed,

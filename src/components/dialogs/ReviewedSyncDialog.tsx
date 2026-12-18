@@ -16,7 +16,11 @@ export function ReviewedSyncDialog({ root, keep, reject, explorer, onStatus, onC
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<ReviewedSyncResult>();
   const [error, setError] = useState("");
-  const cleanup = explorer && keep + reject === 0;
+  const cleanup = keep + reject === 0;
+  const summary = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (!busy && (result || error)) summary.current?.focus();
+  }, [busy, result, error]);
 
   useLayoutEffect(() => {
     const dialog = ref.current!;
@@ -62,7 +66,7 @@ export function ReviewedSyncDialog({ root, keep, reject, explorer, onStatus, onC
         <h3 id="reviewed-sync-title">同步已審項目到{explorer ? "檔案總管" : " Finder"}</h3>
         {!result && <>
           <p className="update-version">保留 {keep} 張 · 淘汰 {reject} 張</p>
-          <p>{cleanup
+          <p>{cleanup && !explorer ? "圖庫目前沒有已審照片，將清除先前同步的 Finder 旗標及星等。" : cleanup
             ? "圖庫目前沒有已審照片。這會清除上次同步的捷徑，保留手動修改的捷徑和其他檔案。"
             : "同步整個圖庫中已標為保留或淘汰的照片，不受目前篩選條件限制。"}</p>
           {explorer ? !cleanup && <>
@@ -70,11 +74,12 @@ export function ReviewedSyncDialog({ root, keep, reject, explorer, onStatus, onC
             <p>重新同步會移除已過期的捷徑，保留手動修改的捷徑。</p>
           </> : <p>將旗標、星等和色標寫入原檔的 Finder 標籤，保留其他標籤和影像內容。</p>}
         </>}
-        <div role="status">
-          {busy && <p>同步中，請保持圖庫連線…</p>}
+        <div role="status" ref={summary} tabIndex={-1}>
+          {error && <p role="alert" className="ingest-danger-text">{error}</p>}
+          {busy && <p>核對來源並同步中，請保持圖庫連線…</p>}
           {result && <>
             <p className="update-version">{result.failed ? "部分項目未同步" : "同步完成"}</p>
-            <p>已同步 {result.synced} 張{explorer && <> · 已移除 {result.removed} 個舊捷徑</>} · 失敗 {result.failed} 項</p>
+            <p>已同步 {result.synced} 張{explorer ? <> · 已移除 {result.removed} 個舊捷徑</> : <> · 已處理 {result.removed} 張取消旗標的照片</>} · 失敗 {result.failed} 項</p>
             {result.failed > 0 && explorer && <p>部分舊捷徑可能仍在資料夾中。請檢查以下項目後重新同步。</p>}
           </>}
         </div>
@@ -84,13 +89,12 @@ export function ReviewedSyncDialog({ root, keep, reject, explorer, onStatus, onC
             {result.failed > result.issues.length && <li>另有 {result.failed - result.issues.length} 項未列出</li>}
           </ul>
         )}
-        {error && <p role="alert" className="ingest-danger-text">{error}</p>}
         <div className="dialog-actions">
           <button disabled={busy} onClick={onClose}>{result ? "關閉" : "取消"}</button>
           {explorer && result && <button onClick={() => void openFolder()}>開啟捷徑資料夾</button>}
           {(!result || result.failed > 0) && (
             <button disabled={busy} className="primary" onClick={() => void sync()}>
-              {busy ? "同步中…" : result || error ? "重試" : cleanup ? "清除舊捷徑" : "開始同步"}
+              {busy ? "同步中…" : result || error ? "重試" : cleanup ? (explorer ? "清除舊捷徑" : "清除舊旗標") : "開始同步"}
             </button>
           )}
         </div>

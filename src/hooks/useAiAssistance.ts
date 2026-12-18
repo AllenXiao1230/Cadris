@@ -173,6 +173,10 @@ export function useAiAssistance({
       }
       const engine = items[0]?.engine ?? "local-vision";
       const engineName = engine.startsWith("onnx-") ? `本機 ONNX (${engine.replace("onnx-", "")})` : "本機視覺引擎";
+      if (items[0]?.failedCacheWrites) {
+        setStatus(`分析結果可用，但有 ${items[0].failedCacheWrites} 筆快取寫入失敗。請檢查磁碟後重新分析。`);
+        return;
+      }
       setStatus(`AI 分析完成（${engineName}）：推薦最佳 ${best} 張、疑似模糊 ${blurry} 張，僅供參考且不會自動修改旗標。`);
     } catch (error) {
       if (libraryGenerationRef.current === generation) {

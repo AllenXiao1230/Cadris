@@ -51,7 +51,7 @@ test("fits a full-size photo first, then switches to exact 1:1 pixels", async ({
   await expect(page.locator(".stage")).toHaveClass(/zoomed/);
   await expect(page.locator(".loupe-controls output")).toHaveText("100%");
   await expect.poll(() => page.locator(".loupe-image").evaluate((image) => {
-    const density = navigator.platform.includes("Mac") ? devicePixelRatio : 1;
+    const density = devicePixelRatio;
     return image.getBoundingClientRect().width * density / image.naturalWidth;
   })).toBeCloseTo(1, 2);
   await page.keyboard.press("Space");
@@ -459,6 +459,7 @@ test("shows non-blocking first-open thumbnail progress and hides it when complet
 
 test("opens command palette via keyboard shortcut and switches theme", async ({ page }) => {
   await page.goto("/");
+  await expect(page.getByRole("button", { name: "開啟照片資料夾" })).toBeVisible();
   await page.keyboard.press("Control+k");
   const dialog = page.getByRole("dialog", { name: "命令面板" });
   await expect(dialog).toBeVisible();

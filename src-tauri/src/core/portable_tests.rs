@@ -289,3 +289,18 @@ fn ssd_unfinished_session_survives_an_unclean_restart() {
     drop(task);
     db.close_library(root, || Ok(())).unwrap();
 }
+
+#[test]
+fn updater_waits_for_closed_library_and_excludes_reopen() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let db = DbState::default();
+    let job = db.begin_scan(root).unwrap();
+    assert!(db.begin_update().is_err());
+    drop(job);
+    db.close_library(root, || Ok(())).unwrap();
+    let permit = db.begin_update().unwrap();
+    assert!(db.begin_scan(root).is_err());
+    drop(permit);
+    assert!(db.begin_scan(root).is_ok());
+}

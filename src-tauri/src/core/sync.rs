@@ -12,7 +12,7 @@ use std::{
 pub const MAX_AUTO_SYNC_ATTEMPTS: i64 = 5;
 static NATIVE_SYNC_WORKER_ACTIVE: AtomicBool = AtomicBool::new(false);
 
-#[cfg(target_os = "macos")]
+#[cfg(all(test, target_os = "macos"))]
 pub fn sync_native_metadata(
     path: &Path,
     decision: &str,
@@ -69,7 +69,7 @@ fn merged_tags(
         "purple" => tags.push("Cadris: Purple\n3".into()),
         _ => {}
     }
-    if let Some(stars @ 1..=5) = rating {
+    if let Some(stars @ 1..=5) = rating.filter(|_| decision != "unreviewed") {
         tags.push(format!("Cadris: {}", "★".repeat(stars as usize)));
     }
     tags
@@ -89,6 +89,7 @@ pub(super) fn write_finder_tags(
         Some(bytes) => plist::from_bytes::<Vec<String>>(&bytes).map_err(|error| {
             format!("既有的 Finder 標籤格式無法解析，為避免覆蓋已中止寫入：{error}")
         })?,
+        None if decision == "unreviewed" && color_label == "none" => return Ok(true),
         None => Vec::new(),
     };
     let tags = merged_tags(existing, decision, color_label, rating);
@@ -132,17 +133,25 @@ pub fn read_native_finder_tags(_: &Path) -> Vec<String> {
     Vec::new()
 }
 
+struct PendingTag {
+    relative: String,
+    decision: String,
+    color: String,
+    revision: i64,
+    rating: u8,
+    digest: Option<String>,
+}
 enum SyncOutcome {
-    Synced(String),
+    Synced(String, i64, bool),
     Skipped,
-    Failed(String, String),
+    Failed(String, i64, String),
 }
 
 fn select_sync_batch(
     connection: &Connection,
     limit: usize,
     include_exhausted: bool,
-) -> Result<Vec<(String, String, String)>, String> {
+) -> Result<Vec<PendingTag>, String> {
     let max_attempts = if include_exhausted {
         i64::MAX
     } else {
@@ -150,19 +159,23 @@ fn select_sync_batch(
     };
     let mut statement = connection
         .prepare_cached(
-            "SELECT relative_path, decision, color_label FROM native_sync_queue
+            "SELECT q.relative_path,COALESCE(d.decision,q.decision),COALESCE(d.color_label,q.color_label,'none'),
+             q.revision,COALESCE(d.rating,0),p.digest FROM native_sync_queue q
+             LEFT JOIN decisions d USING(relative_path) LEFT JOIN portable_photos p USING(relative_path)
              WHERE attempts < ?2
              ORDER BY attempts ASC, queued_at ASC LIMIT ?1",
         )
         .map_err(|error| format!("無法讀取 Finder 標籤同步佇列：{error}"))?;
     let rows = statement
         .query_map(params![limit as i64, max_attempts], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, Option<String>>(2)?
-                    .unwrap_or_else(|| "none".into()),
-            ))
+            Ok(PendingTag {
+                relative: row.get(0)?,
+                decision: row.get(1)?,
+                color: row.get(2)?,
+                revision: row.get(3)?,
+                rating: row.get(4)?,
+                digest: row.get(5)?,
+            })
         })
         .map_err(|error| format!("無法讀取 Finder 標籤同步佇列：{error}"))?
         .collect::<Result<Vec<_>, _>>()
@@ -170,16 +183,32 @@ fn select_sync_batch(
     Ok(rows)
 }
 
-fn execute_sync_batch(root: &Path, queued: Vec<(String, String, String)>) -> Vec<SyncOutcome> {
+fn execute_sync_batch(root: &Path, queued: Vec<PendingTag>) -> Vec<SyncOutcome> {
     queued
         .into_iter()
-        .map(|(relative_path, decision, color_label)| {
-            match library_photo_path(root, &relative_path)
-                .and_then(|path| sync_native_metadata(&path, &decision, &color_label))
-            {
-                Ok(true) => SyncOutcome::Synced(relative_path),
+        .map(|tag| {
+            let result = library_photo_path(root, &tag.relative).and_then(|path| {
+                if let Some(expected) = tag.digest {
+                    if crate::core::paths::file_blake3_hex(&path)? != expected {
+                        return Err("照片內容已改變，已停止同步".into());
+                    }
+                }
+                #[cfg(target_os = "macos")]
+                {
+                    write_finder_tags(&path, &tag.decision, &tag.color, Some(tag.rating))
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    let _ = tag.rating;
+                    sync_native_metadata(&path, &tag.decision, &tag.color)
+                }
+            });
+            match result {
+                Ok(true) => {
+                    SyncOutcome::Synced(tag.relative, tag.revision, tag.decision != "unreviewed")
+                }
                 Ok(false) => SyncOutcome::Skipped,
-                Err(error) => SyncOutcome::Failed(relative_path, error),
+                Err(e) => SyncOutcome::Failed(tag.relative, tag.revision, e),
             }
         })
         .collect()
@@ -195,27 +224,37 @@ fn apply_sync_outcomes(
         .map_err(|error| format!("無法開始更新 Finder 標籤同步佇列：{error}"))?;
     {
         let mut delete_stmt = transaction
-            .prepare_cached("DELETE FROM native_sync_queue WHERE relative_path = ?1")
+            .prepare_cached(
+                "DELETE FROM native_sync_queue WHERE relative_path = ?1 AND revision=?2",
+            )
             .map_err(|error| format!("無法更新 Finder 標籤同步佇列：{error}"))?;
         let mut fail_stmt = transaction
             .prepare_cached(
                 "UPDATE native_sync_queue
                  SET attempts = attempts + 1, last_error = ?2
-                 WHERE relative_path = ?1",
+                 WHERE relative_path = ?1 AND revision=?3",
             )
             .map_err(|error| format!("無法更新 Finder 標籤同步佇列：{error}"))?;
         for outcome in outcomes {
             match outcome {
-                SyncOutcome::Synced(relative_path) => {
+                SyncOutcome::Synced(relative_path, revision, reviewed) => {
+                    let sql = if reviewed {
+                        "INSERT OR IGNORE INTO finder_tracked SELECT photo_id FROM portable_photos WHERE relative_path=?1"
+                    } else {
+                        "DELETE FROM finder_tracked WHERE photo_id IN (SELECT photo_id FROM portable_photos WHERE relative_path=?1)"
+                    };
+                    transaction
+                        .execute(sql, [&relative_path])
+                        .map_err(|e| e.to_string())?;
                     delete_stmt
-                        .execute([&relative_path])
+                        .execute(params![relative_path, revision])
                         .map_err(|error| format!("無法更新 Finder 標籤同步佇列：{error}"))?;
                     synced += 1;
                 }
                 SyncOutcome::Skipped => {}
-                SyncOutcome::Failed(relative_path, error) => {
+                SyncOutcome::Failed(relative_path, revision, error) => {
                     fail_stmt
-                        .execute(params![relative_path, error])
+                        .execute(params![relative_path, error, revision])
                         .map_err(|error| format!("無法更新 Finder 標籤同步佇列：{error}"))?;
                 }
             }
@@ -342,6 +381,7 @@ pub fn read_native_sync_status(connection: &Connection) -> Result<NativeSyncStat
             .map_err(|e| e.to_string())?;
     Ok(NativeSyncStatus {
         has_shortcuts,
+        has_finder_tags:cfg!(target_os="macos") && connection.query_row("SELECT EXISTS(SELECT 1 FROM finder_tracked JOIN portable_photos USING(photo_id) JOIN library_photos USING(relative_path))",[],|r|r.get(0)).map_err(|e|e.to_string())?,
         available: cfg!(target_os = "macos"),
         pending,
         issues,
@@ -372,5 +412,31 @@ fn finder_delivery_preserves_user_tags_and_replaces_only_managed_stars() {
     assert_eq!(
         merged_tags(tags, "reject", "none", Some(0)),
         ["Family\n3", "Cadris: Custom", "Cadris: Reject\n6"]
+    );
+}
+
+#[test]
+fn stale_finder_completion_preserves_new_queue_entry() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut db = crate::core::db::open_manifest(tmp.path()).unwrap();
+    db.execute_batch(
+        "INSERT INTO native_sync_queue(relative_path,decision,queued_at) VALUES('a.jpg','keep',1)",
+    )
+    .unwrap();
+    let old = select_sync_batch(&db, 1, false).unwrap().pop().unwrap();
+    db.execute_batch("UPDATE native_sync_queue SET decision='reject', queued_at=1")
+        .unwrap();
+    let (_, left) = apply_sync_outcomes(
+        &mut db,
+        vec![
+            SyncOutcome::Failed(old.relative.clone(), old.revision, "old".into()),
+            SyncOutcome::Synced(old.relative, old.revision, true),
+        ],
+    )
+    .unwrap();
+    assert_eq!(left, 1);
+    assert_eq!(
+        select_sync_batch(&db, 1, false).unwrap()[0].decision,
+        "reject"
     );
 }

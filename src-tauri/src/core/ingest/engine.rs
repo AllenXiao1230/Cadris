@@ -41,6 +41,8 @@ pub struct CompletedJobRecord {
     #[serde(skip)]
     proofs: Vec<(PathBuf, String)>,
     #[serde(skip)]
+    destinations: Vec<(PathBuf, crate::core::paths::DirectoryId)>,
+    #[serde(skip)]
     pub inventory: Arc<super::planner::SourceInventory>,
 }
 
@@ -228,6 +230,7 @@ fn readback_verify_blake3(
     path: &Path,
     expected_hash: &str,
     expected_size: u64,
+    cancel: &AtomicBool,
 ) -> Result<(), String> {
     let mut file = fs::File::open(path).map_err(|e| format!("回讀校驗開啟檔案失敗：{e}"))?;
     let meta = file
@@ -243,6 +246,9 @@ fn readback_verify_blake3(
     let mut hasher = blake3::Hasher::new();
     let mut buf = transfer_buffer(expected_size);
     loop {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("已取消回讀校驗".into());
+        }
         let n = file
             .read(&mut buf)
             .map_err(|e| format!("回讀校驗讀取失敗：{e}"))?;
@@ -265,10 +271,11 @@ fn finalize_part_file(
     expected_size: u64,
     mtime_secs: u64,
     verify_mode: IngestVerifyMode,
+    cancel: &AtomicBool,
 ) -> Result<(), String> {
     match verify_mode {
         IngestVerifyMode::ReadBack => {
-            readback_verify_blake3(part_path, source_blake3, expected_size)?;
+            readback_verify_blake3(part_path, source_blake3, expected_size, cancel)?;
         }
         IngestVerifyMode::StreamHash | IngestVerifyMode::SizeOnly => {
             let meta = fs::metadata(part_path).map_err(|e| format!("確認寫入檔案資訊失敗：{e}"))?;
@@ -603,6 +610,7 @@ fn copy_item_single_read(
             total_read,
             item.modified_at,
             verify_mode,
+            cancel,
         ) {
             Ok(()) => {
                 progress.destinations[w.dest_idx]
@@ -785,6 +793,62 @@ fn check_proofs(proofs: &[(PathBuf, String)], cancel: &AtomicBool) -> Result<(),
         }
     }
     Ok(())
+}
+
+pub(crate) fn recheck_eject(
+    job: &CompletedJobRecord,
+    source_id: &str,
+    cancel: &AtomicBool,
+) -> Result<(), String> {
+    if job.verify_mode != IngestVerifyMode::ReadBack {
+        return Err("本次沒有回讀校驗".into());
+    }
+    if job.destinations.len() != 1 + usize::from(job.result.secondary_destination.is_some()) {
+        return Err("無法核對目的地，請重新掃描".into());
+    }
+    for (folder, id) in &job.destinations {
+        if &crate::core::paths::directory_id(folder)? != id {
+            return Err("備份目的地已更換，請重新驗證".into());
+        }
+    }
+    // Other cards in the same batch may already have been ejected.
+    let mut checks: Vec<_> = job
+        .proofs
+        .iter()
+        .filter(|(p, _)| {
+            !job.source_paths
+                .iter()
+                .any(|(id, (_, root, _))| id != source_id && p.starts_with(root))
+        })
+        .cloned()
+        .collect();
+    for r in &job.copied_records {
+        if r.verified_primary {
+            checks.push((
+                Path::new(&job.result.primary_destination).join(&r.target_relative),
+                r.fingerprint.clone(),
+            ));
+        }
+        if r.verified_secondary {
+            let root = job
+                .result
+                .secondary_destination
+                .as_deref()
+                .ok_or("副目的地已移除")?;
+            checks.push((
+                Path::new(root).join(&r.target_relative),
+                r.fingerprint.clone(),
+            ));
+        }
+        if r.source_id != source_id {
+            continue;
+        }
+        let (_, root, _) = job.source_paths.get(&r.source_id).ok_or("來源已移除")?;
+        checks.push((root.join(&r.source_relative), r.fingerprint.clone()));
+    }
+    checks.sort_unstable();
+    checks.dedup();
+    check_proofs(&checks, cancel).map_err(|e| format!("副本或來源已變更，無法退出記憶卡。{e}"))
 }
 
 fn finish_job(job: &mut CompletedJobRecord, auto_eject: bool, cancel: &AtomicBool) {
@@ -1247,6 +1311,14 @@ pub fn execute_ingest_plan(
         source_paths: plan.source_paths.clone(),
         final_max_seq: plan.final_max_seq,
         proofs: plan.proofs.clone(),
+        destinations: std::iter::once(&plan.primary_root)
+            .chain(plan.secondary_root.iter())
+            .filter_map(|p| {
+                crate::core::paths::directory_id(p)
+                    .ok()
+                    .map(|id| (p.clone(), id))
+            })
+            .collect(),
         inventory: plan.inventory.clone(),
     };
     finish_job(&mut completed, plan.request.auto_eject, &cancel);
@@ -1376,6 +1448,7 @@ pub fn retry_failed_entries(
                 written,
                 entry.modified_at,
                 updated.verify_mode,
+                &cancel,
             ) {
                 let _ = fs::remove_file(&part_path);
                 return Err(error);
@@ -1507,6 +1580,16 @@ pub fn retry_failed_entries(
             "error"
         }
         .into();
+    }
+    for dest in std::iter::once(&updated.result.primary_destination)
+        .chain(updated.result.secondary_destination.iter())
+    {
+        let p = PathBuf::from(dest);
+        if !updated.destinations.iter().any(|(path, _)| *path == p) {
+            if let Ok(id) = crate::core::paths::directory_id(&p) {
+                updated.destinations.push((p, id));
+            }
+        }
     }
     finish_job(&mut updated, false, &finish_cancel);
 
@@ -1732,4 +1815,24 @@ pub fn export_ingest_report(
         format: format.to_string(),
         entry_count: record.copied_records.len(),
     })
+}
+
+#[test]
+fn readback_observes_cancellation_before_publication() {
+    let d = tempfile::tempdir().unwrap();
+    let src = d.path().join("part");
+    let dest = d.path().join("verified");
+    fs::write(&src, b"data").unwrap();
+    let hash = crate::core::paths::file_blake3_hex(&src).unwrap();
+    assert!(finalize_part_file(
+        &src,
+        &dest,
+        &hash,
+        4,
+        0,
+        IngestVerifyMode::ReadBack,
+        &AtomicBool::new(true)
+    )
+    .is_err());
+    assert!(!dest.exists());
 }

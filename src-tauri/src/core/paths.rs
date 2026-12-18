@@ -232,53 +232,60 @@ fn is_noclobber_unsupported(error: &std::io::Error) -> bool {
     }
 }
 
-/// Persists a `TempPath` without overwriting any existing file or dangling symlink,
-/// falling back gracefully on filesystems (exFAT/FAT32/SMB) that reject atomic noclobber rename.
+// An ordinary rename can replace a file created after our existence check.
+// On volumes without exclusive rename, reserve the final filename with create_new.
+// A partial copy stays unverified on failure and will never qualify for eject.
+fn publish_exclusive(source: &Path, target: &Path) -> std::io::Result<()> {
+    let mut src = fs::File::open(source)?;
+    let meta = src.metadata()?;
+    let mut dest = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(target)?;
+    if std::io::copy(&mut src, &mut dest)? != meta.len() {
+        return Err(std::io::Error::other("暫存檔大小變更"));
+    }
+    if let Ok(time) = meta.modified() {
+        let _ = dest.set_modified(time);
+    }
+    dest.sync_all()?;
+    drop(dest);
+    // A verified part file has just been copied again. Verify the published bytes too.
+    if file_blake3_hex(source).map_err(std::io::Error::other)?
+        != file_blake3_hex(target).map_err(std::io::Error::other)?
+    {
+        return Err(std::io::Error::other("發布後回讀雜湊不符，請保留來源檔"));
+    }
+    Ok(())
+}
 pub(crate) fn persist_temp_path_noclobber(
     temp: tempfile::TempPath,
     target: &Path,
 ) -> std::io::Result<()> {
     match temp.persist_noclobber(target) {
         Ok(()) => Ok(()),
-        Err(err) if err.error.kind() == std::io::ErrorKind::AlreadyExists => Err(err.error),
-        Err(err) if is_noclobber_unsupported(&err.error) => match fs::symlink_metadata(target) {
-            Ok(_) => Err(std::io::Error::new(
-                std::io::ErrorKind::AlreadyExists,
-                "target already exists",
-            )),
-            Err(meta_err) if meta_err.kind() == std::io::ErrorKind::NotFound => {
-                err.path.persist(target).map_err(|e| e.error)
-            }
-            Err(meta_err) => Err(meta_err),
-        },
-        Err(err) => Err(err.error),
+        Err(e) if is_noclobber_unsupported(&e.error) => publish_exclusive(&e.path, target),
+        Err(e) => Err(e.error),
     }
 }
-
-/// Persists a `NamedTempFile` without overwriting any existing file or dangling symlink,
-/// falling back gracefully on filesystems (exFAT/FAT32/SMB) that reject atomic noclobber rename.
 pub(crate) fn persist_named_temp_noclobber(
     temp: tempfile::NamedTempFile,
     target: &Path,
 ) -> std::io::Result<()> {
-    match temp.persist_noclobber(target) {
-        Ok(_) => Ok(()),
-        Err(err) if err.error.kind() == std::io::ErrorKind::AlreadyExists => Err(err.error),
-        Err(err) if is_noclobber_unsupported(&err.error) => match fs::symlink_metadata(target) {
-            Ok(_) => Err(std::io::Error::new(
-                std::io::ErrorKind::AlreadyExists,
-                "target already exists",
-            )),
-            Err(meta_err) if meta_err.kind() == std::io::ErrorKind::NotFound => {
-                err.file.persist(target).map(|_| ()).map_err(|e| e.error)
-            }
-            Err(meta_err) => Err(meta_err),
-        },
-        Err(err) => Err(err.error),
-    }
+    persist_temp_path_noclobber(temp.into_temp_path(), target)
+}
+#[test]
+fn fallback_exclusive_never_replaces_existing_file() {
+    let d = tempfile::tempdir().unwrap();
+    let src = d.path().join("src");
+    let dst = d.path().join("dst");
+    fs::write(&src, b"new").unwrap();
+    fs::write(&dst, b"mine").unwrap();
+    assert!(publish_exclusive(&src, &dst).is_err());
+    assert_eq!(fs::read(dst).unwrap(), b"mine");
 }
 
-#[derive(serde::Serialize, serde::Deserialize, PartialEq)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, PartialEq)]
 pub(crate) struct DirectoryId {
     pub(crate) volume: u64,
     directory: u64,

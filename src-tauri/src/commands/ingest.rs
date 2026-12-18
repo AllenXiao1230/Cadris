@@ -220,6 +220,12 @@ pub async fn eject_ingest_volume(
         let (_, path, _) = job.source_paths.get(&source_id).ok_or("無法確認來源卡")?;
         crate::core::ingest::volumes::check_volume(&source_id, path)?;
         crate::core::ingest::planner::check_inventory(&job.inventory, &source_id, path)?;
+        crate::core::ingest::engine::recheck_eject(&job, &source_id, &_active.cancel)?;
+        crate::core::ingest::volumes::check_volume(&source_id, path)?;
+        crate::core::ingest::planner::check_inventory(&job.inventory, &source_id, path)?;
+        if _active.cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err("已取消退卡".into());
+        }
         eject_volume(&path.to_string_lossy())
     })
     .await

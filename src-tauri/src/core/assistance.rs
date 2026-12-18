@@ -936,6 +936,7 @@ fn finalize_assistance_results(frames: Vec<AnalyzedFrame>) -> Vec<AssistanceResu
         let summary = (!notes.is_empty()).then(|| notes.join(" · "));
 
         result.push(AssistanceResult {
+            failed_cache_writes: 0,
             relative_path: frame.relative_path,
             blur_hint: frame.blur_hint,
             blink_hint: frame.blink_hint,
@@ -1267,6 +1268,7 @@ pub fn analyze_library_assistance_with_semantic(
     }
 
     let mut new_frames = Vec::new();
+    let mut failed_cache_writes = 0usize;
     let mut newly_computed_semantics = 0_usize;
 
     if !pending_items.is_empty() {
@@ -1407,21 +1409,36 @@ pub fn analyze_library_assistance_with_semantic(
             if let Some(db_state) = db {
                 if pending_db_assistance.len() >= 24 {
                     let entries = std::mem::take(&mut pending_db_assistance);
-                    let _ = db_state.with_manifest(root_path, |connection, _| {
-                        upsert_ai_assistance_cache(connection, &entries)
-                    });
+                    if db_state
+                        .with_manifest(root_path, |connection, _| {
+                            upsert_ai_assistance_cache(connection, &entries)
+                        })
+                        .is_err()
+                    {
+                        failed_cache_writes += entries.len();
+                    }
                 }
                 if pending_db_semantic.len() >= 24 {
                     let entries = std::mem::take(&mut pending_db_semantic);
-                    let _ = db_state.with_manifest(root_path, |connection, _| {
-                        upsert_semantic_embeddings(connection, &entries)
-                    });
+                    if db_state
+                        .with_manifest(root_path, |connection, _| {
+                            upsert_semantic_embeddings(connection, &entries)
+                        })
+                        .is_err()
+                    {
+                        failed_cache_writes += entries.len();
+                    }
                 }
                 if pending_db_faces.len() >= 32 {
                     let entries = std::mem::take(&mut pending_db_faces);
-                    let _ = db_state.with_manifest(root_path, |connection, _| {
-                        upsert_face_embeddings(connection, &entries)
-                    });
+                    if db_state
+                        .with_manifest(root_path, |connection, _| {
+                            upsert_face_embeddings(connection, &entries)
+                        })
+                        .is_err()
+                    {
+                        failed_cache_writes += entries.len();
+                    }
                 }
             }
 
@@ -1466,20 +1483,32 @@ pub fn analyze_library_assistance_with_semantic(
         );
 
         if let Some(db_state) = db {
-            if !pending_db_assistance.is_empty() {
-                let _ = db_state.with_manifest(root_path, |connection, _| {
-                    upsert_ai_assistance_cache(connection, &pending_db_assistance)
-                });
+            if !pending_db_assistance.is_empty()
+                && db_state
+                    .with_manifest(root_path, |connection, _| {
+                        upsert_ai_assistance_cache(connection, &pending_db_assistance)
+                    })
+                    .is_err()
+            {
+                failed_cache_writes += pending_db_assistance.len();
             }
-            if !pending_db_semantic.is_empty() {
-                let _ = db_state.with_manifest(root_path, |connection, _| {
-                    upsert_semantic_embeddings(connection, &pending_db_semantic)
-                });
+            if !pending_db_semantic.is_empty()
+                && db_state
+                    .with_manifest(root_path, |connection, _| {
+                        upsert_semantic_embeddings(connection, &pending_db_semantic)
+                    })
+                    .is_err()
+            {
+                failed_cache_writes += pending_db_semantic.len();
             }
-            if !pending_db_faces.is_empty() {
-                let _ = db_state.with_manifest(root_path, |connection, _| {
-                    upsert_face_embeddings(connection, &pending_db_faces)
-                });
+            if !pending_db_faces.is_empty()
+                && db_state
+                    .with_manifest(root_path, |connection, _| {
+                        upsert_face_embeddings(connection, &pending_db_faces)
+                    })
+                    .is_err()
+            {
+                failed_cache_writes += pending_db_faces.len();
             }
         }
         if newly_computed_semantics > 0 {
@@ -1495,6 +1524,9 @@ pub fn analyze_library_assistance_with_semantic(
     frames.sort_by(|left, right| left.relative_path.cmp(&right.relative_path));
 
     let mut result = finalize_assistance_results(frames);
+    if let Some(first) = result.first_mut() {
+        first.failed_cache_writes = failed_cache_writes;
+    }
     if let Some(db_state) = db {
         let _ = db_state.with_manifest(root_path, |connection, _| {
             enrich_assistance_with_people(connection, &mut result)

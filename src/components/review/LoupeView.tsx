@@ -120,7 +120,7 @@ type LoupeViewProps = {
   onMarkBurstBest: () => void;
   onRestoreHistory: (entry: DecisionHistoryEntry) => void;
   onColorLabel?: (color: ColorLabel) => void;
-  onSaveNote?: (relativePath: string, note: string) => void;
+  onSaveNote?: (relativePath: string, note: string, immediate?: boolean) => void;
   onSaveKeywords?: (relativePath: string, keywords: string[]) => void;
   codeReplacementTable?: Record<string, string>;
   codeReplacementDelimiter?: string;
@@ -188,7 +188,7 @@ export function LoupeView({
   const [gpuSupported, setGpuSupported] = useState(true);
   const [noteDraft, setNoteDraft] = useState(current.note ?? "");
   const [keywordDraft, setKeywordDraft] = useState("");
-  const noteTimerRef = useRef<number | null>(null);
+  const [compatibleDiagnostics, setCompatibleDiagnostics] = useState(true);
   const overlayCanvasRef = useRef<HTMLCanvasElement>(null);
   const autoResetInspectionRef = useRef(autoResetInspection);
   autoResetInspectionRef.current = autoResetInspection;
@@ -200,15 +200,15 @@ export function LoupeView({
       exposureEv,
       shadowBoost,
       channelMode,
-      showClipping,
-      showFocusPeaking,
+      showClipping: !compatibleDiagnostics && showClipping,
+      showFocusPeaking: !compatibleDiagnostics && showFocusPeaking,
     }),
-    [exposureEv, shadowBoost, channelMode, showClipping, showFocusPeaking],
+    [exposureEv, shadowBoost, channelMode, showClipping, showFocusPeaking, compatibleDiagnostics],
   );
   const gpuActive = isGpuLoupeActive(gpuParams);
   const gradeActive = hasTemporaryGradeAdjustment(gpuParams);
   const useGpuPipeline = gpuActive && gpuSupported;
-  const useCpuFallbackOverlay = !useGpuPipeline && (showClipping || showFocusPeaking);
+  const useCpuFallbackOverlay = (compatibleDiagnostics || !useGpuPipeline) && (showClipping || showFocusPeaking);
   const sampleCacheRef = useRef<{
     key: string;
     maxEdge: number;
@@ -241,19 +241,11 @@ export function LoupeView({
       setShadowBoost(0);
       setChannelMode("rgb");
     }
-    if (noteTimerRef.current !== null) {
-      window.clearTimeout(noteTimerRef.current);
-      noteTimerRef.current = null;
-    }
   }, [current.relativePath]);
 
   useEffect(() => {
     setNoteDraft(current.note ?? "");
   }, [current.relativePath, current.note]);
-
-  useEffect(() => () => {
-    if (noteTimerRef.current !== null) window.clearTimeout(noteTimerRef.current);
-  }, []);
 
   useEffect(() => {
     const stage = stageRef.current;
@@ -637,6 +629,8 @@ export function LoupeView({
           </div>
           {(inspectionExpanded || gradeActive) && (
             <div className="loupe-inspection-body">
+              <label><input type="checkbox" checked={compatibleDiagnostics}
+                onChange={event => setCompatibleDiagnostics(event.target.checked)} /> 警示與峰值相容模式（CPU）</label>
               <label className="loupe-ev-row">
                 <span>
                   暫時曝光 <b>{exposureEv > 0 ? `+${exposureEv.toFixed(2)}` : exposureEv.toFixed(2)} EV</b>
@@ -836,19 +830,11 @@ export function LoupeView({
                       ? expandCodeReplacements(event.target.value, codeReplacementTable, codeReplacementDelimiter).text
                       : event.target.value;
                     setNoteDraft(expanded);
-                    if (noteTimerRef.current !== null) window.clearTimeout(noteTimerRef.current);
-                    noteTimerRef.current = window.setTimeout(() => {
-                      noteTimerRef.current = null;
-                      onSaveNote(current.relativePath, expanded);
-                    }, 500);
+                    onSaveNote(current.relativePath, expanded);
                   }}
                   onBlur={() => {
-                    if (noteTimerRef.current !== null) {
-                      window.clearTimeout(noteTimerRef.current);
-                      noteTimerRef.current = null;
-                    }
                     if (noteDraft.trim() !== (current.note ?? "").trim()) {
-                      onSaveNote(current.relativePath, noteDraft);
+                      onSaveNote(current.relativePath, noteDraft, true);
                     }
                   }}
                 />

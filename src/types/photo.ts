@@ -162,6 +162,7 @@ export type FaceFocusMetric = {
 };
 
 export type AssistanceResult = {
+  failedCacheWrites?: number;
   relativePath: string;
   blurHint: boolean;
   blinkHint?: boolean;
@@ -224,6 +225,7 @@ export type ReviewedSyncResult = {
 };
 export type NativeSyncStatus = {
   hasShortcuts?: boolean;
+  hasFinderTags?: boolean;
   available: boolean;
   pending: number;
   issues: { relativePath: string; decision: string; attempts: number; lastError?: string }[];
@@ -284,6 +286,7 @@ export type CopyPicksResult = {
   failed: string[];
 };
 export type XmpSyncResult = {
+  retryPaths?: string[];
   written: number;
   skipped: number;
   failed: string[];

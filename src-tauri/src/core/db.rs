@@ -110,16 +110,36 @@ impl CachedManifest {
 #[derive(Clone, Default)]
 pub struct DbState {
     access: Arc<Mutex<Option<super::portable::ActiveLibrary>>>,
+    updating: Arc<std::sync::atomic::AtomicBool>,
+    pub(crate) first_scan: bool,
     // A task and its detached workers share a ticket until their last clone exits.
     ticket: Option<Arc<()>>,
     inner: Arc<Mutex<Option<CachedManifest>>>,
     failed_preview_count: Arc<AtomicUsize>,
 }
 
+pub struct UpdatePermit(Arc<std::sync::atomic::AtomicBool>);
+impl Drop for UpdatePermit {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
 impl DbState {
+    pub fn begin_update(&self) -> Result<UpdatePermit, String> {
+        let access = self.access.lock().map_err(|e| e.to_string())?;
+        if access.is_some() || self.updating.swap(true, Ordering::AcqRel) {
+            return Err("請先完成交接並關閉圖庫，再安裝更新".into());
+        }
+        Ok(UpdatePermit(self.updating.clone()))
+    }
+
     pub fn begin_scan(&self, root: &Path) -> Result<Self, String> {
         let mut access = self.access.lock().map_err(|e| e.to_string())?;
-        if access.is_none() {
+        if self.updating.load(Ordering::Acquire) {
+            return Err("正在安裝更新，暫停開啟圖庫".into());
+        }
+        let first_scan = access.is_none();
+        if first_scan {
             self.with_manifest(root, |_, _| Ok(()))?;
             *access = Some(super::portable::ActiveLibrary {
                 root: root.into(),
@@ -128,7 +148,9 @@ impl DbState {
             });
         }
         drop(access);
-        self.task(root)
+        let mut task = self.task(root)?;
+        task.first_scan = first_scan;
+        Ok(task)
     }
 
     pub fn task(&self, root: &Path) -> Result<Self, String> {
@@ -593,6 +615,28 @@ fn open_local_manifest(location: &super::portable::LibraryLocation) -> Result<Co
         migration
             .commit()
             .map_err(|e| format!("無法提交圖庫升級：{e}"))?;
+    }
+    // Additive, backwards-compatible bookkeeping. Older clients can still use v16.
+    add_table_column(
+        &connection,
+        "native_sync_queue",
+        "revision",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
+    connection.execute_batch("
+    CREATE TRIGGER IF NOT EXISTS sync_revision_insert AFTER INSERT ON native_sync_queue
+      BEGIN UPDATE native_sync_queue SET revision=random() WHERE relative_path=NEW.relative_path; END;
+    CREATE TRIGGER IF NOT EXISTS sync_revision_update AFTER UPDATE OF decision,color_label,queued_at ON native_sync_queue
+      BEGIN UPDATE native_sync_queue SET revision=random() WHERE relative_path=NEW.relative_path; END;
+    CREATE TABLE IF NOT EXISTS finder_tracked(photo_id TEXT PRIMARY KEY);
+    CREATE TABLE IF NOT EXISTS proof_items(pack TEXT,item TEXT,photo_id TEXT NOT NULL,digest TEXT NOT NULL,PRIMARY KEY(pack,item));
+    CREATE TABLE IF NOT EXISTS client_replies(pack TEXT,item TEXT,decision TEXT,rating INTEGER,note TEXT,PRIMARY KEY(pack,item));
+    CREATE TABLE IF NOT EXISTS client_reply_undo(batch TEXT NOT NULL,pack TEXT,item TEXT,decision TEXT,rating INTEGER,note TEXT,PRIMARY KEY(pack,item));
+    CREATE TEMP TABLE vector_revision(token INTEGER);
+    INSERT INTO vector_revision VALUES(random());").map_err(|e|e.to_string())?;
+    for action in ["INSERT", "UPDATE", "DELETE"] {
+        connection.execute_batch(&format!("CREATE TEMP TRIGGER embeddings_{action} AFTER {action} ON main.ai_semantic_embeddings
+        BEGIN UPDATE vector_revision SET token=token+1; END;")).map_err(|e|e.to_string())?;
     }
     Ok(connection)
 }
@@ -1240,7 +1284,6 @@ fn decode_embedding_blob(blob: &[u8], dimensions: usize, out: &mut Vec<f32>) -> 
 }
 
 /// Reuse a single row buffer and discard each embedding after scoring.
-#[cfg(test)]
 pub fn visit_semantic_embeddings(
     connection: &Connection,
     signature: &str,

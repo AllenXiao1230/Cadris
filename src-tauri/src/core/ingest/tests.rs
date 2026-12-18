@@ -1532,3 +1532,20 @@ fn recovery_cancels_during_a_single_file_hash() {
     assert_eq!(result.unwrap_err(), "cancelled");
     assert_eq!(calls.get(), 2);
 }
+
+#[test]
+fn manual_eject_rechecks_proofs_and_rejects_changed_mirror() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (scan, mut req) = browse_fixture(tmp.path());
+    req.auto_eject = false;
+    let mirror = tmp.path().join("secondary");
+    req.secondary_destination = Some(mirror.to_string_lossy().into_owned());
+    let plan = build_ingest_plan("test".into(), &scan, req).unwrap();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let job = execute_ingest_plan("recheck".into(), &plan, cancel.clone(), None).unwrap();
+    assert!(job.result.failed_entries.is_empty());
+    super::engine::recheck_eject(&job, "a", &cancel).unwrap();
+    assert!(super::engine::recheck_eject(&job, "a", &AtomicBool::new(true)).is_err());
+    fs::write(mirror.join(&plan.items[0].target_relative), b"changed").unwrap();
+    assert!(super::engine::recheck_eject(&job, "a", &cancel).is_err());
+}

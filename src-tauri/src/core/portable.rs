@@ -231,3 +231,31 @@ fn require_local_volume(path: &Path) -> Result<(), String> {
     }
     Ok(())
 }
+
+/// Compare against the existing baseline; never learn a replacement on delivery.
+pub fn verify_sources<'a>(
+    db: &super::db::DbState,
+    root: &Path,
+    paths: impl IntoIterator<Item = &'a String>,
+) -> Result<(), String> {
+    let digests = db.with_manifest(root, |conn, _| {
+        let mut q = conn
+            .prepare("SELECT digest FROM portable_photos WHERE relative_path=?1")
+            .map_err(|e| e.to_string())?;
+        paths
+            .into_iter()
+            .map(|p| {
+                q.query_row([p], |r| r.get::<_, String>(0))
+                    .map(|d| (p, d))
+                    .map_err(|_| format!("{p} 缺少來源摘要，請先重新掃描"))
+            })
+            .collect::<Result<Vec<_>, _>>()
+    })?;
+    for (path, expected) in digests {
+        let source = super::paths::library_photo_path(root, path)?;
+        if super::paths::file_blake3_hex(&source)? != expected {
+            return Err(format!("{path} 來源已變更，請保留原檔並重新掃描"));
+        }
+    }
+    Ok(())
+}

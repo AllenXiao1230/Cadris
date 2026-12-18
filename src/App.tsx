@@ -1,3 +1,5 @@
+import { DeliveryReport, type DeliveryReportData } from "./components/dialogs/DeliveryReport";
+import { useXmpWrites } from "./hooks/useXmpWrites";
 import {
   lazy,
   Suspense,
@@ -292,6 +294,7 @@ export default function App() {
   } | null>(null);
   const [resumeProblem, setResumeProblem] = useState("");
   const [resumeMode, setResumeMode] = useState<"original" | "next" | null>(null);
+  const [deliveryReport, reportDelivery] = useState<DeliveryReportData | null>(null);
   const [reviewSyncOpen, setReviewSyncOpen] = useState(false);
   const [handoffOpen, setHandoffOpen] = useState(false);
   const [handoffError, setHandoffError] = useState("");
@@ -727,7 +730,7 @@ export default function App() {
   }
 
   async function scan(folder: string) {
-    if (closingRef.current || reviewSyncOpen) return;
+    if (closingRef.current || reviewSyncOpen || installingUpdate) return;
     if (scanInProgressRef.current) {
       setStatus("圖庫正在更新；完成後即可重新整理。");
       return;
@@ -946,6 +949,8 @@ export default function App() {
     setClosing(true);
     setHandoffError("");
     try {
+      await flushNotes();
+      await flushXmp();
       if (secondaryOpen) {
         await tauriApi.closeSecondaryDisplay();
         setSecondaryOpen(false);
@@ -1275,7 +1280,9 @@ export default function App() {
     moveToIndex(nextIndex);
   }, [active, columnCount, galleryRows, gridMode, libraryItems.length, moveToIndex]);
 
+  const { queueXmp, flushXmp, syncInplaceXmp, lastFailure } = useXmpWrites(root, includeNamedPeopleInXmp, notify, reportDelivery);
   const {
+    flushNotes,
     decision,
     rating,
     applyColorLabel,
@@ -1286,6 +1293,7 @@ export default function App() {
     pickComparisonWinner,
     applyAiBatchPlan,
   } = useReviewActions({
+    queueXmp,
     root,
     photos,
     updatePhotos: (...changes) => setLibrary((library) => ({
@@ -1325,12 +1333,13 @@ export default function App() {
     copyPicksResult,
     exportLibrary,
     startCopyPicks,
-    syncInplaceXmp,
+    showFeedback,
     importExternalDecisions,
     chooseExternalEditor,
     revealCurrentPhoto,
     openCurrentInExternalEditor,
   } = useDeliveryTools({
+    report: reportDelivery,
     root,
     current,
     externalEditorPath,
@@ -1934,11 +1943,16 @@ export default function App() {
     }
   }, [checkingUpdate, notify]);
 
-  const installSignedUpdate = useCallback(async () => {
-    if (installingUpdate) return;
+  async function installSignedUpdate() {
+    if (installingUpdate || closingRef.current) return;
+    if (backupBusy || saving || scanning || copyingPicks || analyzingAi || indexingSemantic || clusteringPeople || reviewSyncOpen || deliveryReport) {
+      setUpdateError("還有工作進行中，請等候完成或取消後再安裝。");
+      return;
+    }
     setInstallingUpdate(true);
     setUpdateError(null);
     try {
+      if (root && !await closeForHandoff(false)) throw Error("無法安全關閉圖庫，已取消更新。");
       const msg = await tauriApi.installAppUpdate();
       setUpdateReminder(false);
       notify(msg);
@@ -1949,7 +1963,7 @@ export default function App() {
     } finally {
       setInstallingUpdate(false);
     }
-  }, [installingUpdate, notify]);
+  }
 
   const openReleasePage = useCallback(
     async (url: string) => {
@@ -2021,12 +2035,12 @@ export default function App() {
     },
   });
 
-  const dialogOpen = reviewSyncOpen || handoffOpen || closing || ingest.panel !== null || aiBatchDialogOpen || copyPicksOpen || analyticsOpen ||
+  const dialogOpen = Boolean(deliveryReport) || reviewSyncOpen || handoffOpen || closing || ingest.panel !== null || aiBatchDialogOpen || copyPicksOpen || analyticsOpen ||
     peopleDialogOpen || iptcDialogOpen || proofingPackOpen;
-  const backupBusy = ingest.running || ingest.checkingRecovery || ingest.creatingFolder;
+  const backupBusy = ingest.running || ingest.checkingEject || ingest.checkingRecovery || ingest.creatingFolder;
   const windowCloseRef = useRef<() => Promise<boolean>>(async () => true);
   windowCloseRef.current = async () => {
-    if (reviewSyncOpen || closingRef.current || saving || scanning || backupBusy || copyingPicks) {
+    if (deliveryReport || installingUpdate || reviewSyncOpen || closingRef.current || saving || scanning || backupBusy || copyingPicks) {
       notify("仍有工作進行中，請等候完成或取消後再關閉。");
       return false;
     }
@@ -2049,7 +2063,7 @@ export default function App() {
   }, []);
 
   const showUpdate = updateReminder && updateInfo?.hasUpdate && !settings && !commandPaletteOpen &&
-    !dialogOpen && !backupBusy && !scanning && !saving;
+    !dialogOpen && !backupBusy && !scanning && !saving && !analyzingAi && !indexingSemantic && !clusteringPeople;
   const ingestProgressPercent = useMemo(() => {
     if (!ingest.running || !ingest.progress || ingest.progress.totalBytes <= 0) return null;
     return Math.min(100, Math.round((ingest.progress.copiedBytes / ingest.progress.totalBytes) * 100));
@@ -2062,10 +2076,15 @@ export default function App() {
     label: explorer ? "同步已審項目到檔案總管…" : "同步已審項目到 Finder…",
     keywords: "Finder Windows Explorer 檔案總管 同步 已審 保留 淘汰 星等 色標 捷徑",
     disabled: !root || scanning || saving || closing || backupBusy || copyingPicks ||
-      (reviewed === 0 && !(explorer && syncStatus?.hasShortcuts)),
+      (reviewed === 0 && !(explorer ? syncStatus?.hasShortcuts : syncStatus?.hasFinderTags || syncStatus?.pending)),
     onSelect: () => setReviewSyncOpen(true),
   } : undefined;
   const commandPaletteItems = useCommandPaletteItems({
+    deliveryActions: [
+      { id: "action:client-import", label: "匯入客戶回覆（JSON）…", group: "交付", disabled: !root || scanning || saving, onSelect: () => void importExternalDecisions("json") },
+      { id: "action:client-replies", label: "查看已保存的客戶回覆…", group: "交付", disabled: !root || scanning, onSelect: () => void showFeedback() },
+      ...(lastFailure ? [{ id: "action:xmp-errors", label: "查看 XMP 失敗清單…", group: "交付", onSelect: () => reportDelivery(lastFailure) }] : []),
+    ],
     reviewSync,
     workspace,
     onSwitchWorkspace: (next) => switchWorkspace(next, true),
@@ -2107,7 +2126,7 @@ export default function App() {
     addAiBestToComparison,
     saveSnapshot,
     openCopyPicks,
-    syncInplaceXmp: () => syncInplaceXmp(includeNamedPeopleInXmp),
+    syncInplaceXmp: () => syncInplaceXmp(),
     revealCurrentPhoto,
     openCurrentInExternalEditor,
     exportLibrary,
@@ -2599,7 +2618,7 @@ export default function App() {
             onClearExternalEditor={() => { setExternalEditorPath(""); notify("已恢復系統預設外部編輯器"); }}
             onOpenCopyPicks={openCopyPicks}
             reviewSync={reviewSync}
-            onSyncInplaceXmp={() => void syncInplaceXmp(includeNamedPeopleInXmp)}
+            onSyncInplaceXmp={() => void syncInplaceXmp()}
             onImportDecisions={(source) => void importExternalDecisions(source)}
             onExport={(format) => void exportLibrary(format)}
             semanticModelStatus={semanticModelStatus}
@@ -2740,7 +2759,7 @@ export default function App() {
                 onMarkBurstBest={() => void markBurstBest()}
                 onRestoreHistory={restoreHistory}
                 onColorLabel={(color) => void applyColorLabel(color)}
-                onSaveNote={(relativePath, note) => void savePhotoNote(relativePath, note)}
+                onSaveNote={savePhotoNote}
                 onSaveKeywords={(relativePath, keywords) => void savePhotoKeywords(relativePath, keywords)}
                 codeReplacementTable={codeReplacementTable}
                 codeReplacementDelimiter={codeReplacementDelimiter}
@@ -2971,6 +2990,7 @@ export default function App() {
         </Suspense>
       )}
 
+      {deliveryReport && <DeliveryReport data={deliveryReport} close={() => reportDelivery(null)} />}
       {reviewSyncOpen && root && (
         <ReviewedSyncDialog
           root={root}

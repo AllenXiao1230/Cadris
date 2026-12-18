@@ -8,8 +8,9 @@ use crate::{
     models::{ProofingPackRequest, ProofingPackResult, ThumbnailVariant},
 };
 use fast_image_resize as fir;
-use image::{codecs::jpeg::JpegEncoder, DynamicImage, ImageDecoder, RgbImage};
+use image::{codecs::jpeg::JpegEncoder, DynamicImage, ImageDecoder, ImageEncoder, RgbImage};
 use serde::Serialize;
+use std::io::Write;
 use std::{
     fs,
     io::Cursor,
@@ -31,6 +32,7 @@ struct ProofingItemPayload {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ProofingManifestPayload {
+    pack_id: String,
     title: String,
     watermark: String,
     items: Vec<ProofingItemPayload>,
@@ -234,6 +236,7 @@ fn render_watermarked_jpeg(
     let mut decoder = reader
         .into_decoder()
         .map_err(|error| format!("無法建立解碼器：{error}"))?;
+    let icc = decoder.icc_profile().map_err(|e| e.to_string())?;
     let orientation = decoder
         .orientation()
         .unwrap_or(image::metadata::Orientation::NoTransforms);
@@ -268,12 +271,32 @@ fn render_watermarked_jpeg(
         rgb
     };
 
+    let srgb = moxcms::ColorProfile::new_srgb();
+    if let Some(bytes) = icc {
+        use moxcms::{ColorProfile, Layout, TransformOptions};
+        let profile =
+            ColorProfile::new_from_slice(&bytes).map_err(|e| format!("ICC 無法解析：{e}"))?;
+        let transform = profile
+            .create_transform_8bit(Layout::Rgb, &srgb, Layout::Rgb, TransformOptions::default())
+            .map_err(|e| format!("色彩轉換失敗：{e}"))?;
+        let stride = final_rgb.width() as usize * 3;
+        let mut converted = vec![0; stride];
+        for row in final_rgb.as_mut().chunks_exact_mut(stride) {
+            transform
+                .transform(row, &mut converted)
+                .map_err(|e| e.to_string())?;
+            row.copy_from_slice(&converted);
+        }
+    }
     if !watermark.trim().is_empty() {
         burn_watermark(&mut final_rgb, watermark);
     }
 
     let mut jpeg_bytes = Vec::new();
     let mut encoder = JpegEncoder::new_with_quality(Cursor::new(&mut jpeg_bytes), 82);
+    encoder
+        .set_icc_profile(srgb.encode().map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())?;
     encoder
         .encode_image(&DynamicImage::ImageRgb8(final_rgb))
         .map_err(|error| format!("JPEG 編碼失敗：{error}"))?;
@@ -358,7 +381,7 @@ main{{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap
 </div>
 <script>
 const PACK = {safe_json};
-const STORAGE_KEY = "cadris-proofing:" + PACK.title + ":" + PACK.items.length;
+const STORAGE_KEY = "cadris-proofing:" + PACK.packId;
 let state = {{}};
 try {{ state = JSON.parse(localStorage.getItem(STORAGE_KEY) || "{{}}") || {{}}; }} catch {{ state = {{}}; }}
 let filter = "all";
@@ -525,7 +548,7 @@ document.getElementById("btn-export").onclick = () => {{
     const e = getEntry(item.relativePath);
     return {{ relativePath: item.relativePath, decision: e.decision, rating: e.rating, note: e.note || "" }};
   }}).filter((d) => d.decision !== "unreviewed" || d.rating > 0 || (d.note && d.note.trim()));
-  const payload = {{ tool: "Cadris Client Proofing Pack", title: PACK.title, exportedAt: new Date().toISOString(), decisions }};
+  const payload = {{ tool: "Cadris Client Proofing Pack", packId: PACK.packId, title: PACK.title, exportedAt: new Date().toISOString(), decisions }};
   const blob = new Blob([JSON.stringify(payload, null, 2)], {{ type: "application/json" }});
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
@@ -607,26 +630,24 @@ pub fn export_proofing_pack_impl(
     let mut items = Vec::new();
     let mut skipped = 0usize;
 
-    let images_dir = if mode == "folder" {
-        fs::create_dir_all(&destination)
-            .map_err(|error| format!("無法建立挑片包資料夾：{error}"))?;
-        let dir = destination.join("images");
-        if let Ok(meta) = fs::symlink_metadata(&dir) {
-            if meta.file_type().is_symlink() || !meta.is_dir() {
-                return Err("拒絕寫入符號連結或非資料夾之 images 子目錄".into());
-            }
-        }
-        fs::create_dir_all(&dir).map_err(|error| format!("無法建立圖片子資料夾：{error}"))?;
-        Some(dir)
+    // Always reserve a fresh folder. Only expose its index after all images are complete.
+    let folder = if mode == "folder" {
+        fs::create_dir_all(&destination).map_err(|e| e.to_string())?;
+        let reserved = tempfile::Builder::new()
+            .prefix("Cadris-Proof-")
+            .tempdir_in(&destination)
+            .map_err(|e| e.to_string())?;
+        fs::create_dir(reserved.path().join("images")).map_err(|e| e.to_string())?;
+        Some(reserved)
     } else {
-        if let Some(parent) = destination.parent() {
-            if !parent.as_os_str().is_empty() {
-                fs::create_dir_all(parent)
-                    .map_err(|error| format!("無法建立輸出資料夾：{error}"))?;
-            }
-        }
         None
     };
+    let images_dir = folder.as_ref().map(|f| f.path().join("images"));
+    let pack_id: String = db.with_manifest(root, |conn, _| {
+        conn.query_row("SELECT lower(hex(randomblob(16)))", [], |r| r.get(0))
+            .map_err(|e| e.to_string())
+    })?;
+    let mut mappings = Vec::new();
 
     for rel in &request.relative_paths {
         let Ok(photo_path) = library_photo_path(root, rel) else {
@@ -637,10 +658,22 @@ pub fn export_proofing_pack_impl(
             skipped += 1;
             continue;
         }
-        let Ok(jpeg) = render_watermarked_jpeg(root, rel, max_edge, &watermark, db) else {
-            skipped += 1;
-            continue;
-        };
+        let digest = crate::core::paths::file_blake3_hex(&photo_path)?;
+        let photo_id = db.with_manifest(root, |conn, _| {
+            let (uuid, expected): (String, Option<String>) = conn
+                .query_row(
+                    "SELECT photo_id,digest FROM portable_photos WHERE relative_path=?1",
+                    [rel],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .map_err(|_| format!("{rel} 尚未建立索引，請重新掃描"))?;
+            if expected.as_deref() != Some(&digest) {
+                return Err(format!("{rel} 來源與圖庫摘要不符，請重新掃描"));
+            }
+            Ok(uuid)
+        })?;
+        let jpeg = render_watermarked_jpeg(root, rel, max_edge, &watermark, db)
+            .map_err(|e| format!("{rel}：{e}"))?;
         let id = items.len() + 1;
         let name = photo_path
             .file_name()
@@ -650,20 +683,18 @@ pub fn export_proofing_pack_impl(
         let src = if let Some(ref dir) = images_dir {
             let file_name = format!("{id:04}.jpg");
             let img_path = dir.join(&file_name);
-            if let Ok(meta) = fs::symlink_metadata(&img_path) {
-                if meta.file_type().is_symlink() {
-                    skipped += 1;
-                    continue;
-                }
-            }
-            fs::write(&img_path, &jpeg).map_err(|error| format!("無法寫入挑片縮圖：{error}"))?;
+            let mut file = fs::File::create_new(&img_path).map_err(|e| e.to_string())?;
+            file.write_all(&jpeg)
+                .and_then(|_| file.sync_all())
+                .map_err(|e| format!("無法寫入挑片縮圖：{e}"))?;
             format!("./images/{file_name}")
         } else {
             format!("data:image/jpeg;base64,{}", encode_base64(&jpeg))
         };
+        mappings.push((id.to_string(), photo_id, digest));
         items.push(ProofingItemPayload {
             id,
-            relative_path: rel.clone(),
+            relative_path: id.to_string(),
             name,
             src,
         });
@@ -674,23 +705,37 @@ pub fn export_proofing_pack_impl(
     }
 
     let html = render_proofing_html(&ProofingManifestPayload {
+        pack_id: pack_id.clone(),
         title,
         watermark,
         items,
     })?;
-    let output_path = if mode == "folder" {
-        destination.join("index.html")
-    } else {
-        destination
-    };
-    if let Ok(meta) = fs::symlink_metadata(&output_path) {
-        if meta.file_type().is_symlink() {
-            return Err("拒絕覆寫符號連結 HTML 檔案".into());
+    let output_path = folder
+        .as_ref()
+        .map(|dir| dir.path().join("index.html"))
+        .unwrap_or(destination);
+    let mut draft = tempfile::NamedTempFile::new_in(output_path.parent().ok_or("無效輸出位置")?)
+        .map_err(|e| e.to_string())?;
+    draft
+        .write_all(html.as_bytes())
+        .and_then(|_| draft.as_file().sync_all())
+        .map_err(|e| e.to_string())?;
+    db.with_manifest(root, |conn, _| {
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        for (item, photo_id, digest) in mappings {
+            tx.execute(
+                "INSERT INTO proof_items(pack,item,photo_id,digest) VALUES(?1,?2,?3,?4)",
+                [&pack_id, &item, &photo_id, &digest],
+            )
+            .map_err(|e| e.to_string())?;
         }
+        tx.commit().map_err(|e| e.to_string())
+    })?;
+    crate::core::paths::persist_named_temp_noclobber(draft, &output_path)
+        .map_err(|e| format!("無法發布挑片包，請選擇尚未使用的檔名：{e}"))?;
+    if let Some(folder) = folder {
+        let _ = folder.keep();
     }
-    fs::write(&output_path, html.as_bytes())
-        .map_err(|error| format!("無法寫入挑片包 HTML：{error}"))?;
-
     let exported = request.relative_paths.len().saturating_sub(skipped);
     Ok(ProofingPackResult {
         output_path: output_path.to_string_lossy().into_owned(),
@@ -731,6 +776,16 @@ mod tests {
         img.save(lib_dir.join("shot_01.jpg")).expect("save jpg");
 
         let db = DbState::default();
+        let hash = crate::core::paths::file_blake3_hex(&lib_dir.join("shot_01.jpg")).unwrap();
+        db.with_manifest(&lib_dir, |conn, _| {
+            conn.execute(
+                "INSERT INTO portable_photos VALUES('shot_01.jpg','photo',?1)",
+                [hash],
+            )
+            .unwrap();
+            Ok(())
+        })
+        .unwrap();
         let html_out = dir.join("client-proof.html");
         let single_res = export_proofing_pack_impl(
             &lib_dir,
@@ -751,6 +806,9 @@ mod tests {
         assert!(!html.contains("Wedding </script> Test"));
 
         let folder_out = dir.join("pack-folder");
+        fs::create_dir_all(folder_out.join("images")).unwrap();
+        fs::write(folder_out.join("images/0001.jpg"), b"mine").unwrap();
+        fs::write(folder_out.join("index.html"), b"mine").unwrap();
         let folder_res = export_proofing_pack_impl(
             &lib_dir,
             ProofingPackRequest {
@@ -765,8 +823,17 @@ mod tests {
         )
         .expect("folder export");
         assert_eq!(folder_res.exported, 1);
-        assert!(folder_out.join("index.html").is_file());
-        assert!(folder_out.join("images").join("0001.jpg").is_file());
+        assert_eq!(fs::read(folder_out.join("index.html")).unwrap(), b"mine");
+        assert_eq!(
+            fs::read(folder_out.join("images/0001.jpg")).unwrap(),
+            b"mine"
+        );
+        let index = Path::new(&folder_res.output_path);
+        assert!(index.is_file());
+        let jpeg = fs::read(index.parent().unwrap().join("images/0001.jpg")).unwrap();
+        assert!(crate::core::color::extract_jpeg_icc_profile(&jpeg).is_some());
+        assert!(html.contains("packId"));
+        drop(db);
 
         let _ = fs::remove_dir_all(&dir);
     }

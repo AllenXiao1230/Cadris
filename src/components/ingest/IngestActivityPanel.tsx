@@ -79,6 +79,9 @@ export function IngestActivityPanel({ model }: { model: IngestModel }) {
         <h2>安全退出記憶卡與報表匯出</h2>
       </div>
       <div className="ingest-post-actions">
+        {model.checkingEject && <div role="status">退卡前重新核對來源及副本中…
+          <button className="ingest-mini-btn" onClick={() => void model.cancelIngest()}>取消核對</button>
+        </div>}
         {lastResult.cards.map(({ sourceId, label }) => {
           const safe = lastResult.safeToEjectSources.includes(sourceId);
           const left = lastResult.partialVerifiedSources[sourceId];
@@ -86,17 +89,17 @@ export function IngestActivityPanel({ model }: { model: IngestModel }) {
           if (ejectedIds.includes(sourceId)) return <span key={sourceId}>已退出 {label}</span>;
           if (!present) return null;
           if (!left) return <button key={sourceId} className="ingest-mini-btn backup-safe"
-            disabled={!safe} onClick={() => void model.ejectCard(sourceId)}>
-            {label} · {safe ? "全卡已驗證可安全退卡" : "鎖定退卡"}
+            disabled={!safe || model.checkingEject} onClick={() => void model.ejectCard(sourceId)}>
+            {label} · {safe ? "重新核對全卡後退卡" : "鎖定退卡"}
           </button>;
           return <div key={sourceId}>
-            <button className="ingest-mini-btn backup-warning" onClick={() => setConfirmId(sourceId)}>
+            <button className="ingest-mini-btn backup-warning" disabled={model.checkingEject} onClick={() => setConfirmId(sourceId)}>
               {label} · 退出記憶卡（部分備份：尚有 {left} 檔留於卡內，切勿格式化）
             </button>
             {confirmId === sourceId && <div role="alert">
               <p>{label} 尚有 {left} 檔未備份。退出後請保留原檔，切勿格式化。</p>
               <button className="ingest-mini-btn" onClick={() => setConfirmId("")}>取消</button>
-              <button className="ingest-mini-btn backup-warning" onClick={() => {
+              <button className="ingest-mini-btn backup-warning" disabled={model.checkingEject} onClick={() => {
                 setConfirmId("");
                 void model.ejectCard(sourceId, true);
               }}>確認退出部分備份記憶卡</button>

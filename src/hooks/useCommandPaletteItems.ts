@@ -64,6 +64,7 @@ type UseCommandPaletteItemsOptions = {
   addAiBestToComparison?: () => void;
   saveSnapshot: () => Promise<void>;
   reviewSync?: CommandItem;
+  deliveryActions?: CommandItem[];
   openCopyPicks: () => void;
   syncInplaceXmp: () => Promise<void>;
   revealCurrentPhoto: () => void;
@@ -133,6 +134,7 @@ export function useCommandPaletteItems({
   addAiBestToComparison,
   saveSnapshot,
   reviewSync,
+  deliveryActions,
   openCopyPicks,
   syncInplaceXmp,
   revealCurrentPhoto,
@@ -338,6 +340,7 @@ export function useCommandPaletteItems({
           }]
         : []),
       ...(reviewSync ? [reviewSync] : []),
+      ...(deliveryActions ?? []),
       {
         id: "action:copy-picks",
         group: "交付",
@@ -527,6 +530,7 @@ export function useCommandPaletteItems({
     notify,
     openComparison,
     reviewSync,
+    deliveryActions,
     openCopyPicks,
     openCurrentInExternalEditor,
     openSettings,

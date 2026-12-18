@@ -183,6 +183,8 @@ Cadris 採「前端管理檢視與互動狀態、Rust 負責檔案系統與持�
 | `commands::tools` | `export_decisions` | 匯出全圖庫決定為 CSV、JSON 或 `Cadris XMP/` sidecar |
 | `commands::tools` | `copy_picks_to_folder` | 非破壞複製精選檔至目的地（相同檔安全略過、不同檔自動加序號尾碼） |
 | `commands::tools` | `sync_xmp_sidecars` | 原地安全合併寫入同目錄 `.xmp` Sidecar（保留既有 Lightroom／ACR 調色參數） |
+| `commands::tools` | `client_feedback` | 預覽、確認、讀取與撤銷最近一次客戶回覆匯入，依挑片包、照片識別及摘要比對 |
+| `commands::decisions` | `save_review_batch` | 以單筆交易寫回比較、AI 套用、配對備註或混合復原 |
 | `commands::tools` | `import_external_decisions` | 從同目錄 `.xmp`、macOS Finder 標籤或 JSON 安全匯入既有決定（預設僅補齊未審） |
 | `commands::tools` | `reveal_in_file_manager` | 在 Finder／檔案總管顯示目前照片 |
 | `commands::tools` | `open_in_external_editor` | 以系統預設或指定之外部修圖軟體開啟目前照片 |

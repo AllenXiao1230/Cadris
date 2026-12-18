@@ -52,6 +52,7 @@ test("Explorer sync uses the full library, skips rated-only photos and opens the
   await expect(modal).toContainText("原檔不變");
   await modal.getByText("開始同步").click();
   await expect(modal).toContainText("已同步 2 張");
+  await expect(modal.getByRole("status")).toBeFocused();
   expect(JSON.parse((await page.locator("body").getAttribute("data-sync"))!)).toEqual({ root: "/library", keep: 1, reject: 1 });
   await modal.getByText("開啟捷徑資料夾").click();
   await expect(page.locator("body")).toHaveAttribute("data-folder", "/library");

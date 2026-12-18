@@ -229,6 +229,7 @@ pub struct SyncIssue {
 #[serde(rename_all = "camelCase")]
 pub struct NativeSyncStatus {
     pub has_shortcuts: bool,
+    pub has_finder_tags: bool,
     pub available: bool,
     pub pending: usize,
     pub issues: Vec<SyncIssue>,
@@ -289,6 +290,7 @@ pub struct FaceFocusMetric {
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AssistanceResult {
+    pub failed_cache_writes: usize,
     pub relative_path: String,
     pub blur_hint: bool,
     pub blink_hint: bool,
@@ -400,6 +402,7 @@ pub struct CopyPicksResult {
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct XmpSyncResult {
+    pub retry_paths: Vec<String>,
     pub written: usize,
     pub skipped: usize,
     pub failed: Vec<String>,

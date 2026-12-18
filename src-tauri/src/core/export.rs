@@ -94,6 +94,53 @@ fn decision_priority(decision: &str) -> u8 {
     }
 }
 
+// Same-stem RAW/JPEG share one sidecar. Merge complementary fields,
+// never silently discard divergent free text or copyright metadata.
+fn merge_pair(
+    map: &mut BTreeMap<PathBuf, XmpPayload>,
+    path: PathBuf,
+    mut row: XmpPayload,
+) -> Result<(), String> {
+    let Some(old) = map.get_mut(&path) else {
+        map.insert(path, row);
+        return Ok(());
+    };
+    if (decision_priority(&row.decision), row.rating)
+        > (decision_priority(&old.decision), old.rating)
+    {
+        std::mem::swap(old, &mut row);
+    }
+    if old.note.is_empty() {
+        old.note = row.note;
+    } else if !row.note.is_empty() && old.note != row.note {
+        return Err("備註不同，請先統一配對檔資料".into());
+    }
+    if old.color_label == "none" {
+        old.color_label = row.color_label;
+    } else if row.color_label != "none" && row.color_label != old.color_label {
+        return Err("色標不同，請先統一配對檔資料".into());
+    }
+    for (target, other, key) in [
+        (&mut old.iptc.creator, row.iptc.creator, "作者"),
+        (&mut old.iptc.copyright, row.iptc.copyright, "版權"),
+        (&mut old.iptc.city, row.iptc.city, "城市"),
+        (&mut old.iptc.country, row.iptc.country, "國家"),
+    ] {
+        if target.is_some() && other.is_some() && *target != other {
+            return Err(format!("配對檔的{key}不同，請先確認"));
+        }
+        if target.is_none() {
+            *target = other;
+        }
+    }
+    for kw in row.keywords {
+        if !old.keywords.contains(&kw) {
+            old.keywords.push(kw)
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn csv_cell(value: &str) -> String {
     let first_raw = value.chars().next();
     let first_trimmed = value.trim_start().chars().next();
@@ -989,6 +1036,43 @@ pub fn read_export_rows(
     read_export_rows_with_people(connection, only_paths, false)
 }
 
+/// Include every sibling sharing a sidecar. Use the path index for the common
+/// one-photo auto-save instead of deserializing the entire library.
+pub fn read_xmp_rows(
+    connection: &Connection,
+    selected: Option<&[String]>,
+    include_people: bool,
+) -> Result<Vec<ExportRow>, String> {
+    let Some(selected) = selected else {
+        return read_export_rows_with_people(connection, None, include_people);
+    };
+    let stems: std::collections::HashSet<_> = selected
+        .iter()
+        .filter_map(|path| path.rsplit_once('.').map(|(stem, _)| stem))
+        .collect();
+    let mut query = connection
+        .prepare_cached(
+            "SELECT relative_path FROM library_photos WHERE relative_path>=?1 AND relative_path<?2",
+        )
+        .map_err(|e| e.to_string())?;
+    let mut paths = Vec::new();
+    for stem in stems {
+        // Under SQLite's binary collation, '/' follows '.' immediately.
+        let rows = query
+            .query_map([format!("{stem}."), format!("{stem}/")], |r| {
+                r.get::<_, String>(0)
+            })
+            .map_err(|e| e.to_string())?;
+        for row in rows {
+            let path = row.map_err(|e| e.to_string())?;
+            if path.rsplit_once('.').is_some_and(|(key, _)| key == stem) {
+                paths.push(path);
+            }
+        }
+    }
+    read_export_rows_with_people(connection, Some(&paths), include_people)
+}
+
 pub fn read_export_rows_with_people(
     connection: &Connection,
     only_paths: Option<&[String]>,
@@ -1145,30 +1229,19 @@ pub fn write_export_rows(rows: Vec<ExportRow>, request: ExportRequest) -> Result
                         row.relative_path
                     ));
                 }
-                let replace = sidecars.get(&sidecar).is_none_or(|existing| {
-                    (
-                        decision_priority(&row.decision),
-                        row.rating,
-                        row.keywords.len(),
-                    ) > (
-                        decision_priority(&existing.decision),
-                        existing.rating,
-                        existing.keywords.len(),
-                    )
-                });
-                if replace {
-                    sidecars.insert(
-                        sidecar,
-                        XmpPayload {
-                            decision: row.decision,
-                            rating: row.rating,
-                            color_label: row.color_label,
-                            note: row.note,
-                            keywords: row.keywords,
-                            iptc: row.iptc,
-                        },
-                    );
-                }
+                merge_pair(
+                    &mut sidecars,
+                    sidecar,
+                    XmpPayload {
+                        decision: row.decision,
+                        rating: row.rating,
+                        color_label: row.color_label,
+                        note: row.note,
+                        keywords: row.keywords,
+                        iptc: row.iptc,
+                    },
+                )
+                .map_err(|e| format!("{}：{e}", row.relative_path))?;
             }
             if let Some(parent) = destination.parent() {
                 fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -1206,6 +1279,10 @@ pub fn sync_inplace_xmp_sidecars(
     let mut sidecars = BTreeMap::<PathBuf, XmpPayload>::new();
     let mut skipped = 0_usize;
 
+    let mut inputs = BTreeMap::<PathBuf, Vec<String>>::new();
+    let mut conflicts = BTreeMap::new();
+    let mut retry_paths = Vec::new();
+
     for row in rows {
         let payload = XmpPayload {
             decision: row.decision,
@@ -1230,19 +1307,12 @@ pub fn sync_inplace_xmp_sidecars(
         if !sidecar.starts_with(root) {
             return Err(format!("拒絕同步超出圖庫的路徑：{}", row.relative_path));
         }
-        let replace = sidecars.get(&sidecar).is_none_or(|existing| {
-            (
-                decision_priority(&payload.decision),
-                payload.rating,
-                payload.keywords.len(),
-            ) > (
-                decision_priority(&existing.decision),
-                existing.rating,
-                existing.keywords.len(),
-            )
-        });
-        if replace {
-            sidecars.insert(sidecar, payload);
+        inputs
+            .entry(sidecar.clone())
+            .or_default()
+            .push(row.relative_path);
+        if let Err(e) = merge_pair(&mut sidecars, sidecar.clone(), payload) {
+            conflicts.insert(sidecar, e);
         }
     }
 
@@ -1250,6 +1320,9 @@ pub fn sync_inplace_xmp_sidecars(
     let mut failed = Vec::new();
     for (sidecar, payload) in sidecars {
         let write_attempt: Result<(), String> = (|| {
+            if let Some(error) = conflicts.remove(&sidecar) {
+                return Err(error);
+            }
             let parent = sidecar
                 .parent()
                 .ok_or_else(|| "無效的 XMP 路徑".to_string())?;
@@ -1299,11 +1372,15 @@ pub fn sync_inplace_xmp_sidecars(
         })();
         match write_attempt {
             Ok(()) => written += 1,
-            Err(error) => failed.push(format!("{}: {error}", sidecar.display())),
+            Err(error) => {
+                retry_paths.extend(inputs.remove(&sidecar).unwrap_or_default());
+                failed.push(format!("{}: {error}", sidecar.display()));
+            }
         }
     }
 
     Ok(XmpSyncResult {
+        retry_paths,
         written,
         skipped,
         failed,
@@ -1391,8 +1468,13 @@ pub fn import_external_decisions_impl(
             }
         }
         "finder" => {
+            if !cfg!(target_os = "macos") {
+                return Err("此平台無法讀取 Finder 標籤".into());
+            }
             for row in rows {
-                if only_unreviewed && (row.decision != "unreviewed" || row.color_label != "none") {
+                if only_unreviewed
+                    && (row.decision != "unreviewed" || row.color_label != "none" || row.rating > 0)
+                {
                     skipped += 1;
                     continue;
                 }
@@ -1405,9 +1487,16 @@ pub fn import_external_decisions_impl(
                 }
                 let mut next_decision = row.decision.clone();
                 let mut next_color = row.color_label.clone();
+                let mut stars = row.rating;
                 for tag in tags {
                     let name = tag.split('\n').next().unwrap_or(&tag);
                     match name {
+                        name if name.strip_prefix("Cadris: ").is_some_and(|v| {
+                            (1..=5).contains(&v.chars().count()) && v.chars().all(|c| c == '★')
+                        }) =>
+                        {
+                            stars = name.matches('★').count() as u8
+                        }
                         "Cadris: Keep" => next_decision = "keep".into(),
                         "Cadris: Reject" => next_decision = "reject".into(),
                         "Cadris: Red" | "Red" | "紅色" => next_color = "red".into(),
@@ -1417,11 +1506,14 @@ pub fn import_external_decisions_impl(
                         _ => {}
                     }
                 }
-                if next_decision != row.decision || next_color != row.color_label {
+                if next_decision != row.decision
+                    || next_color != row.color_label
+                    || stars != row.rating
+                {
                     updates.push(ImportedDecisionRow {
                         relative_path: row.relative_path,
                         decision: next_decision,
-                        rating: row.rating,
+                        rating: stars,
                         color_label: next_color,
                         note: row.note,
                         keywords: row.keywords,
@@ -1436,6 +1528,9 @@ pub fn import_external_decisions_impl(
                 .map_err(|error| format!("無法讀取 JSON 檔案：{error}"))?;
             let parsed: serde_json::Value =
                 serde_json::from_str(&raw).map_err(|error| format!("JSON 格式無效：{error}"))?;
+            if parsed.get("tool").and_then(|v| v.as_str()) == Some("Cadris Client Proofing Pack") {
+                return Err("請使用交付選單的客戶回覆預覽，以保留自己的決定。".into());
+            }
             let entries = parsed
                 .get("decisions")
                 .and_then(|value| value.as_array())
@@ -1588,4 +1683,377 @@ pub fn export_library_decisions(
 ) -> Result<(), String> {
     let rows = read_export_rows(connection, None)?;
     write_export_rows(rows, request)
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ReplyValue {
+    decision: String,
+    rating: u8,
+    note: String,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct FeedbackRow {
+    path: String,
+    item: String,
+    decision: String,
+    rating: u8,
+    note: String,
+    previous: Option<ReplyValue>,
+    photographer: Option<ReplyValue>,
+    changed: bool,
+    batch: String,
+}
+#[derive(serde::Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct FeedbackPreview {
+    rows: Vec<FeedbackRow>,
+    unmatched: usize,
+    duplicate: usize,
+    legacy: bool,
+    token: String,
+    undo_batch: Option<String>,
+    undo_count: i64,
+}
+
+pub fn client_feedback(
+    conn: &mut Connection,
+    raw: Option<&str>,
+    confirm: Option<&str>,
+) -> Result<Option<FeedbackPreview>, String> {
+    use rusqlite::OptionalExtension;
+    let mut result = FeedbackPreview::default();
+    let value = |r: &rusqlite::Row<'_>| -> rusqlite::Result<ReplyValue> {
+        Ok(ReplyValue {
+            decision: r.get(0)?,
+            rating: r.get(1)?,
+            note: r.get(2)?,
+        })
+    };
+    let Some(raw) = raw else {
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        if let Some(batch) = confirm {
+            let removed = tx
+                .execute(
+                    "DELETE FROM client_replies WHERE (pack,item) IN
+                 (SELECT pack,item FROM client_reply_undo WHERE batch=?1)",
+                    [batch],
+                )
+                .map_err(|e| e.to_string())?;
+            if removed == 0 {
+                return Err("回覆紀錄已更新，請重新檢視".into());
+            }
+            tx.execute_batch(
+                "INSERT INTO client_replies SELECT pack,item,decision,rating,note
+                FROM client_reply_undo WHERE decision IS NOT NULL;
+                DELETE FROM client_reply_undo;",
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        (result.undo_batch, result.undo_count) = tx
+            .query_row(
+                "SELECT MAX(batch),COUNT(*) FROM client_reply_undo",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .map_err(|e| e.to_string())?;
+        let conn = &tx;
+        let mut stmt=conn.prepare("SELECT p.relative_path,r.item,r.decision,r.rating,r.note,r.pack,d.decision,d.rating,d.note FROM client_replies r
+        JOIN proof_items i USING(pack,item) JOIN portable_photos p ON i.photo_id=p.photo_id AND i.digest=p.digest
+        JOIN library_photos l ON l.relative_path=p.relative_path LEFT JOIN decisions d ON d.relative_path=p.relative_path ORDER BY r.rowid DESC").map_err(|e|e.to_string())?;
+        result.rows = stmt
+            .query_map([], |r| {
+                Ok(FeedbackRow {
+                    path: r.get(0)?,
+                    item: r.get(1)?,
+                    decision: r.get(2)?,
+                    rating: r.get(3)?,
+                    note: r.get(4)?,
+                    batch: r.get(5)?,
+                    previous: None,
+                    changed: false,
+                    photographer: match r.get::<_, Option<String>>(6)? {
+                        Some(decision) => Some(ReplyValue {
+                            decision,
+                            rating: r.get(7)?,
+                            note: r.get(8)?,
+                        }),
+                        None => None,
+                    },
+                })
+            })
+            .map_err(|e| e.to_string())?
+            .collect::<rusqlite::Result<_>>()
+            .map_err(|e| e.to_string())?;
+        drop(stmt);
+        tx.commit().map_err(|e| e.to_string())?;
+        return Ok(Some(result));
+    };
+    let json: serde_json::Value = serde_json::from_str(raw).map_err(|e| e.to_string())?;
+    if json["tool"] != "Cadris Client Proofing Pack" {
+        if confirm.is_some() {
+            return Err("回覆內容已變更".into());
+        }
+        return Ok(None);
+    }
+    let entries = json["decisions"].as_array().ok_or("缺少客戶回覆清單")?;
+    if entries.len() > 2000 {
+        return Err("客戶回覆超出 2000 筆上限".into());
+    }
+    let mut token = blake3::Hasher::new();
+    token.update(raw.as_bytes());
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    let legacy_key = format!("legacy-{}", blake3::hash(raw.as_bytes()).to_hex());
+    result.legacy = json.get("packId").is_none();
+    let pack = if result.legacy {
+        legacy_key.as_str()
+    } else {
+        json["packId"]
+            .as_str()
+            .filter(|id| id.len() == 32 && id.bytes().all(|v| v.is_ascii_hexdigit()))
+            .ok_or("挑片包識別碼無效")?
+    };
+    if !result.legacy
+        && !tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM proof_items WHERE pack=?1)",
+                [pack],
+                |r| r.get::<_, bool>(0),
+            )
+            .map_err(|e| e.to_string())?
+    {
+        return Err("這份回覆不屬於目前圖庫的挑片包，請開啟原圖庫".into());
+    }
+    let mut undo: Option<String> = None;
+    let mut seen = std::collections::HashSet::new();
+    for entry in entries {
+        let Some(item) = entry["relativePath"].as_str() else {
+            result.unmatched += 1;
+            continue;
+        };
+        if !seen.insert(item) {
+            result.duplicate += 1;
+            continue;
+        }
+        let sql = if result.legacy {
+            "SELECT p.relative_path,p.photo_id,p.digest FROM portable_photos p JOIN library_photos USING(relative_path)
+       WHERE p.relative_path=?2 AND p.digest IS NOT NULL AND ?1 IS NOT NULL"
+        } else {
+            "SELECT p.relative_path,p.photo_id,p.digest FROM proof_items i JOIN portable_photos p ON p.photo_id=i.photo_id AND p.digest=i.digest
+       JOIN library_photos l ON p.relative_path=l.relative_path WHERE i.pack=?1 AND i.item=?2"
+        };
+        let matched: Option<(String, String, String)> = tx
+            .query_row(sql, [pack, item], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .optional()
+            .map_err(|e| e.to_string())?;
+        let Some((path, id, digest)) = matched else {
+            result.unmatched += 1;
+            continue;
+        };
+        let decision = entry["decision"]
+            .as_str()
+            .filter(|d| matches!(*d, "keep" | "unreviewed" | "reject"))
+            .ok_or("回覆旗標無效")?;
+        let rating = entry["rating"]
+            .as_u64()
+            .filter(|r| *r <= 5)
+            .ok_or("回覆星等無效")? as u8;
+        let note: String = entry["note"]
+            .as_str()
+            .unwrap_or("")
+            .chars()
+            .filter(|c| !c.is_control() || *c == '\n')
+            .take(MAX_NOTE_CHARS)
+            .collect();
+        token.update(id.as_bytes());
+        token.update(digest.as_bytes());
+        token.update(path.as_bytes());
+        let previous = tx
+            .query_row(
+                "SELECT decision,rating,note FROM client_replies WHERE pack=?1 AND item=?2",
+                [pack, item],
+                value,
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        let photographer = tx
+            .query_row(
+                "SELECT decision,rating,note FROM decisions WHERE relative_path=?1",
+                [&path],
+                value,
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        let changed = previous
+            .as_ref()
+            .is_none_or(|v| v.decision != decision || v.rating != rating || v.note != note);
+        token.update(&serde_json::to_vec(&previous).map_err(|e| e.to_string())?);
+        if confirm.is_some() && changed {
+            if undo.is_none() {
+                tx.execute("DELETE FROM client_reply_undo", [])
+                    .map_err(|e| e.to_string())?;
+                undo = Some(
+                    tx.query_row("SELECT lower(hex(randomblob(16)))", [], |r| r.get(0))
+                        .map_err(|e| e.to_string())?,
+                );
+            }
+            tx.execute(
+                "INSERT INTO client_reply_undo SELECT ?1,?2,?3,r.decision,r.rating,r.note
+              FROM (SELECT 1) LEFT JOIN client_replies r ON r.pack=?2 AND r.item=?3",
+                params![undo, pack, item],
+            )
+            .map_err(|e| e.to_string())?;
+            if result.legacy {
+                tx.execute(
+                    "INSERT OR IGNORE INTO proof_items VALUES(?1,?2,?3,?4)",
+                    [pack, item, &id, &digest],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+            tx.execute("INSERT INTO client_replies VALUES(?1,?2,?3,?4,?5)
+          ON CONFLICT(pack,item) DO UPDATE SET decision=excluded.decision,rating=excluded.rating,note=excluded.note",
+          params![pack,item,decision,rating,note]).map_err(|e|e.to_string())?;
+        }
+        result.rows.push(FeedbackRow {
+            path,
+            item: item.into(),
+            decision: decision.into(),
+            rating,
+            note,
+            previous,
+            photographer,
+            changed,
+            batch: pack.to_string(),
+        });
+    }
+    result.token = token.finalize().to_hex().to_string();
+    if confirm.is_some_and(|c| c != result.token) {
+        return Err("回覆或圖庫已變更，請重新預覽".into());
+    }
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(Some(result))
+}
+
+pub fn read_reply_file(path: &Path) -> Result<String, String> {
+    read_bounded_regular_file(path, MAX_JSON_IMPORT_BYTES)
+}
+
+#[cfg(test)]
+mod delivery_tests {
+    use super::*;
+    #[test]
+    fn customer_reply_is_idempotent_bound_to_pack_and_independent_of_decisions() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut db = crate::core::db::open_manifest(tmp.path()).unwrap();
+        db.execute_batch("INSERT INTO library_photos(relative_path,name,extension,size,modified_at,indexed_at)
+      VALUES('a.jpg','a','jpg',3,1,1);
+      INSERT INTO portable_photos VALUES('a.jpg','id','digest');
+      INSERT INTO decisions(relative_path,decision,rating,note,updated_at) VALUES('a.jpg','keep',4,'mine',1);
+      INSERT INTO proof_items VALUES('0123456789abcdef0123456789abcdef','1','id','digest');").unwrap();
+        let raw = r#"{"tool":"Cadris Client Proofing Pack","packId":"0123456789abcdef0123456789abcdef","decisions":[{"relativePath":"1","decision":"keep","rating":5,"note":"client"},{"relativePath":"1"},{"relativePath":"2"}]}"#;
+        let preview = client_feedback(&mut db, Some(raw), None).unwrap().unwrap();
+        assert_eq!(
+            (preview.rows.len(), preview.duplicate, preview.unmatched),
+            (1, 1, 1)
+        );
+        assert!(client_feedback(
+            &mut db,
+            Some(&raw.replace("client", "later")),
+            Some(&preview.token)
+        )
+        .is_err());
+        assert!(client_feedback(&mut db, None, None)
+            .unwrap()
+            .unwrap()
+            .rows
+            .is_empty());
+        client_feedback(&mut db, Some(raw), Some(&preview.token)).unwrap();
+        let again = client_feedback(&mut db, Some(raw), None).unwrap().unwrap();
+        assert!(!again.rows[0].changed);
+        client_feedback(&mut db, Some(raw), Some(&again.token)).unwrap();
+        let first = client_feedback(&mut db, None, None).unwrap().unwrap();
+        assert_eq!(first.rows[0].photographer.as_ref().unwrap().rating, 4);
+        let updated = raw.replace("client", "later");
+        let delta = client_feedback(&mut db, Some(&updated), None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(delta.rows[0].previous.as_ref().unwrap().note, "client");
+        client_feedback(&mut db, Some(&updated), Some(&delta.token)).unwrap();
+        assert!(client_feedback(&mut db, None, first.undo_batch.as_deref()).is_err());
+        let latest = client_feedback(&mut db, None, None).unwrap().unwrap();
+        assert_eq!(latest.rows[0].note, "later");
+        client_feedback(&mut db, None, latest.undo_batch.as_deref()).unwrap();
+        let saved = client_feedback(&mut db, None, None).unwrap().unwrap();
+        assert_eq!(saved.rows.len(), 1);
+        assert_eq!(saved.rows[0].note, "client");
+        assert_eq!(saved.rows[0].rating, 5);
+        let ours: (u8, String) = db
+            .query_row("SELECT rating,note FROM decisions", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+        assert_eq!(ours, (4, "mine".into()));
+        assert!(client_feedback(&mut db, Some(&raw.replace("abcdef", "123456")), None).is_err());
+        let legacy = r#"{"tool":"Cadris Client Proofing Pack","decisions":[{"relativePath":"a.jpg","decision":"keep","rating":3}]}"#;
+        assert!(
+            client_feedback(&mut db, Some(legacy), None)
+                .unwrap()
+                .unwrap()
+                .legacy
+        );
+    }
+    #[test]
+    fn targeted_xmp_reads_only_the_shared_stem() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = crate::core::db::open_manifest(tmp.path()).unwrap();
+        for name in [
+            "相片/a.1.JPG",
+            "相片/a.1.RAW",
+            "相片/a.1.copy.jpg",
+            "相片/a.12.jpg",
+            "a.1.jpg",
+        ] {
+            db.execute("INSERT INTO library_photos(relative_path,name,extension,size,modified_at,indexed_at)
+            VALUES(?1,'a','jpg',3,1,1)",[name]).unwrap();
+        }
+        let rows = read_xmp_rows(&db, Some(&["相片/a.1.JPG".into()]), false).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[1].relative_path, "相片/a.1.RAW");
+    }
+    #[test]
+    fn sidecar_pair_retains_complementary_fields_and_blocks_conflicting_notes() {
+        let mut files = BTreeMap::new();
+        let path = PathBuf::from("a.xmp");
+        let first = XmpPayload {
+            rating: 5,
+            decision: "keep".into(),
+            color_label: "none".into(),
+            keywords: vec!["A".into()],
+            ..Default::default()
+        };
+        let second = XmpPayload {
+            rating: 0,
+            decision: "unreviewed".into(),
+            note: "cover".into(),
+            color_label: "blue".into(),
+            keywords: vec!["B".into()],
+            ..Default::default()
+        };
+        merge_pair(&mut files, path.clone(), first).unwrap();
+        merge_pair(&mut files, path.clone(), second.clone()).unwrap();
+        assert_eq!(files[&path].color_label, "blue");
+        assert_eq!(files[&path].note, "cover");
+        assert_eq!(files[&path].keywords, ["A", "B"]);
+        assert!(merge_pair(
+            &mut files,
+            path,
+            XmpPayload {
+                note: "different".into(),
+                ..second
+            }
+        )
+        .is_err());
+    }
 }

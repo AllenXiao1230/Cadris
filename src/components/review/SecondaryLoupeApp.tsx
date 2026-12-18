@@ -1,3 +1,4 @@
+import { pixelDensity } from "../../lib/loupe";
 import { CachedPhotoImage } from "../common/CachedPhotoImage";
 import { listen } from "@tauri-apps/api/event";
 import { useEffect, useState } from "react";
@@ -80,6 +81,18 @@ export function SecondaryLoupeApp() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
+  const [nativeSize, setNativeSize] = useState<{width: number; height: number}>();
+  const [density, setDensity] = useState(pixelDensity);
+  useEffect(() => {
+    const update = () => setDensity(pixelDensity());
+    const query = window.matchMedia?.("(resolution: " + density + "dppx)");
+    query?.addEventListener("change", update);
+    window.addEventListener("resize", update);
+    return () => {
+      query?.removeEventListener("change", update);
+      window.removeEventListener("resize", update);
+    };
+  }, [density]);
   const hasPhoto = Boolean(state?.name && state.relativePath && state.root);
 
   return (
@@ -102,6 +115,8 @@ export function SecondaryLoupeApp() {
             rawCacheOnly={state.cacheOnly}
             alt={state.name ?? "預覽照片"}
             className="secondary-image"
+            onLoad={({ currentTarget: img }) => setNativeSize({ width: img.naturalWidth, height: img.naturalHeight })}
+            style={zoomMode === "1:1" && nativeSize ? { width: nativeSize.width / density, height: nativeSize.height / density } : undefined}
             draggable={false}
           />
         ) : (

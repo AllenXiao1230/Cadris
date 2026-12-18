@@ -53,6 +53,15 @@ import type {
   IngestVolume,
 } from "../types/ingest";
 
+type ReplyValue = { decision: Decision; rating: number; note: string };
+export type FeedbackPreview = {
+  rows: (ReplyValue & { path: string; item: string; batch: string; previous?: ReplyValue;
+    changed: boolean; photographer?: ReplyValue })[];
+  undoBatch?: string;
+  undoCount: number;
+  token: string; unmatched: number; duplicate: number; legacy: boolean;
+};
+
 export const tauriApi = {
   scanLibrary: (root: string, profile: PreviewProfile) =>
     invoke<Photo[]>("scan_library", { root, profile }),
@@ -72,6 +81,8 @@ export const tauriApi = {
   computeRawHistogram: (root: string, relativePath: string) =>
     invoke<RawHistogramData>("compute_raw_histogram", { root, relativePath }),
 
+  saveReviewBatch: (root: string, edits: {relativePath: string; decision?: Decision; rating?: number; colorLabel?: ColorLabel; note?: string}[]) =>
+    invoke<BatchDecisionSaveResult>("save_review_batch", { root, edits }),
   saveDecisionsBatch: (root: string, relativePaths: string[], decision: Decision) =>
     invoke<BatchDecisionSaveResult>("save_decisions_batch", { root, relativePaths, decision }),
   saveRatingsBatch: (root: string, relativePaths: string[], rating: number) =>
@@ -147,6 +158,8 @@ export const tauriApi = {
       relativePaths: relativePaths ?? null,
       includeNamedPeople: includeNamedPeople ?? false,
     }),
+  clientFeedback: (root: string, jsonPath: string | null = null, confirm: string | null = null) =>
+    invoke<FeedbackPreview | null>("client_feedback", { root, jsonPath, confirm }),
   importExternalDecisions: (params: {
     root: string;
     source: "xmp" | "finder" | "json";

@@ -2626,3 +2626,8 @@ dd { margin: 0; color: var(--ink); overflow-wrap: anywhere; }
 .resume-session-actions { flex-wrap: wrap; flex-shrink: 1; }
 .resume-session-banner span[role="alert"] { color: var(--warning); }
 .resume-conditions { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; max-width: min(48vw, 540px); }
+
+.reviewed-sync-dialog .client-replies { max-height: 38vh; overflow: auto; padding-inline-start: 24px; }
+.client-replies li { padding-block: 8px; border-bottom: 1px solid var(--border); }
+.client-replies li div { white-space: pre-wrap; color: var(--muted); }
+.reviewed-sync-dialog [role="status"]:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }

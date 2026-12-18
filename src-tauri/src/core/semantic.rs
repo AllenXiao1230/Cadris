@@ -343,12 +343,17 @@ fn union_sets(parent: &mut [usize], a: usize, b: usize) {
     }
 }
 
+struct CachedIndex {
+    token: i64,
+    index: Arc<LibraryVectorIndex>,
+}
+
 #[derive(Clone)]
 pub struct SemanticState {
     models_dir: PathBuf,
     loaded: Arc<Mutex<Option<Arc<LoadedSemanticModels>>>>,
     download_lock: Arc<Mutex<()>>,
-    vector_cache: Arc<Mutex<Option<Arc<LibraryVectorIndex>>>>,
+    vector_cache: Arc<Mutex<Option<CachedIndex>>>,
 }
 
 impl SemanticState {
@@ -364,7 +369,7 @@ impl SemanticState {
     pub fn invalidate_vector_cache(&self, root: Option<&Path>) {
         if let Ok(mut guard) = self.vector_cache.lock() {
             let should_clear = match (guard.as_ref(), root) {
-                (Some(cached), Some(target)) => cached.root == target,
+                (Some(cached), Some(target)) => cached.index.root == target,
                 (Some(_), None) => true,
                 (None, _) => false,
             };
@@ -379,26 +384,35 @@ impl SemanticState {
         root: &Path,
         db: &DbState,
     ) -> Result<Arc<LibraryVectorIndex>, String> {
-        if let Ok(guard) = self.vector_cache.lock() {
-            if let Some(cached) = guard.as_ref() {
-                if cached.root == root {
-                    return Ok(cached.clone());
-                }
+        // Check and publish under the same manifest lock as index mutations.
+        db.with_manifest(root, |connection, _| {
+            let token: i64 = connection
+                .query_row("SELECT token FROM vector_revision", [], |r| r.get(0))
+                .map_err(|e| e.to_string())?;
+            let mut cache = self.vector_cache.lock().map_err(|_| "語意快取無法使用")?;
+            if let Some(hit) = cache
+                .as_ref()
+                .filter(|hit| hit.index.root == root && hit.token == token)
+            {
+                return Ok(hit.index.clone());
             }
-        }
-        let (paths, matrix) = db.with_manifest(root, |connection, _| {
-            load_semantic_embeddings(connection, SEMANTIC_MODEL_SIGNATURE, SIGLIP2_EMBEDDING_DIM)
-        })?;
-        let index = Arc::new(LibraryVectorIndex::from_rows(
-            root.to_path_buf(),
-            SIGLIP2_EMBEDDING_DIM,
-            paths,
-            matrix,
-        ));
-        if let Ok(mut guard) = self.vector_cache.lock() {
-            *guard = Some(index.clone());
-        }
-        Ok(index)
+            let (paths, matrix) = load_semantic_embeddings(
+                connection,
+                SEMANTIC_MODEL_SIGNATURE,
+                SIGLIP2_EMBEDDING_DIM,
+            )?;
+            let index = Arc::new(LibraryVectorIndex::from_rows(
+                root.to_path_buf(),
+                SIGLIP2_EMBEDDING_DIM,
+                paths,
+                matrix,
+            ));
+            *cache = Some(CachedIndex {
+                token,
+                index: index.clone(),
+            });
+            Ok(index)
+        })
     }
 
     fn model_path(&self, spec: SemanticSpec) -> PathBuf {
@@ -1077,6 +1091,45 @@ pub fn index_library_semantics(
     })
 }
 
+// Libraries larger than the in-memory matrix are searched in bounded space.
+// Periodically retain only the current top k. All valid rows still participate.
+fn rank_streamed(
+    conn: &rusqlite::Connection,
+    query: &[f32],
+    limit: usize,
+    floor: f32,
+    exclude: Option<&str>,
+) -> Result<Vec<SemanticSearchMatch>, String> {
+    let limit = limit.clamp(1, 500);
+    let mut hits = Vec::with_capacity(2 * limit);
+    let order = |a: &SemanticSearchMatch, b: &SemanticSearchMatch| {
+        b.score
+            .total_cmp(&a.score)
+            .then_with(|| a.relative_path.cmp(&b.relative_path))
+    };
+    super::db::visit_semantic_embeddings(
+        conn,
+        SEMANTIC_MODEL_SIGNATURE,
+        query.len(),
+        |path, v| {
+            let score = dot_product(query, v);
+            if score.is_finite() && score >= floor && exclude != Some(path.as_str()) {
+                hits.push(SemanticSearchMatch {
+                    relative_path: path,
+                    score,
+                });
+                if hits.len() >= 2 * limit {
+                    hits.select_nth_unstable_by(limit, order);
+                    hits.truncate(limit);
+                }
+            }
+        },
+    )?;
+    hits.sort_unstable_by(order);
+    hits.truncate(limit);
+    Ok(hits)
+}
+
 pub fn search_library_semantics(
     root: &Path,
     query: &str,
@@ -1090,6 +1143,11 @@ pub fn search_library_semantics(
     }
     let models = semantic_state.load_models()?;
     let query_vec = models.embed_text(trimmed)?;
+    if library_semantic_index_count(root, db)? > super::db::MAX_VECTOR_INDEX_ENTRIES {
+        return db.with_manifest(root, |conn, _| {
+            rank_streamed(conn, &query_vec, limit, SIGLIP2_MIN_TEXT_SCORE, None)
+        });
+    }
     let index = semantic_state.load_vector_index(root, db)?;
     Ok(index.rank_query(&query_vec, limit, SIGLIP2_MIN_TEXT_SCORE, None))
 }
@@ -1102,13 +1160,35 @@ pub fn find_similar_library_photos(
     semantic_state: &SemanticState,
     db: &DbState,
 ) -> Result<Vec<SemanticSearchMatch>, String> {
-    let index = semantic_state.load_vector_index(root, db)?;
     let raw_floor = min_similarity.unwrap_or(0.55);
     let floor = if raw_floor.is_finite() {
         raw_floor.clamp(0.0, 0.99)
     } else {
         0.55
     };
+    if library_semantic_index_count(root, db)? > super::db::MAX_VECTOR_INDEX_ENTRIES {
+        return db.with_manifest(root, |conn, _| {
+            let mut query = None;
+            super::db::visit_semantic_embeddings(
+                conn,
+                SEMANTIC_MODEL_SIGNATURE,
+                SIGLIP2_EMBEDDING_DIM,
+                |path, v| {
+                    if path == target_relative_path {
+                        query = Some(v.to_vec())
+                    }
+                },
+            )?;
+            rank_streamed(
+                conn,
+                &query.ok_or("此照片尚未建立語意向量")?,
+                limit,
+                floor,
+                Some(target_relative_path),
+            )
+        });
+    }
+    let index = semantic_state.load_vector_index(root, db)?;
     index
         .find_similar(target_relative_path, limit, floor)
         .ok_or_else(|| "此照片尚未建立語意向量，請先執行語意索引".into())
@@ -1241,4 +1321,51 @@ pub fn library_legacy_semantic_index_count(root: &Path, db: &DbState) -> Result<
     db.with_manifest(root, |connection, _| {
         count_legacy_semantic_embeddings(connection, SEMANTIC_MODEL_SIGNATURE)
     })
+}
+
+#[test]
+fn vector_cache_observes_deletion_and_same_path_reopen() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let state = SemanticState::new(root.join("models"));
+    let db = DbState::default();
+    let task = db.begin_scan(root).unwrap();
+    task.with_manifest(root, |conn, _| {
+        conn.execute(
+            "INSERT INTO ai_semantic_embeddings VALUES('before.jpg',1,1,?1,?2,1)",
+            rusqlite::params![
+                SEMANTIC_MODEL_SIGNATURE,
+                vec![1u8; SIGLIP2_EMBEDDING_DIM * 2]
+            ],
+        )
+        .unwrap();
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(state.load_vector_index(root, &task).unwrap().paths.len(), 1);
+    task.with_manifest(root, |conn, _| {
+        conn.execute("DELETE FROM ai_semantic_embeddings", [])
+            .unwrap();
+        Ok(())
+    })
+    .unwrap();
+    let empty = state.load_vector_index(root, &task).unwrap();
+    assert!(empty.is_empty());
+    drop(task);
+    db.close_library(root, || Ok(())).unwrap();
+    let next = db.begin_scan(root).unwrap();
+    assert!(!Arc::ptr_eq(
+        &empty,
+        &state.load_vector_index(root, &next).unwrap()
+    ));
+}
+
+#[test]
+fn semantic_stream_search_includes_the_last_row_beyond_matrix_limit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let conn = crate::core::db::open_manifest(tmp.path()).unwrap();
+    conn.execute("WITH RECURSIVE rows(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM rows WHERE i<100001)
+ INSERT INTO ai_semantic_embeddings SELECT printf('%06d.jpg',i),1,1,?1,CASE WHEN i=100001 THEN X'003c0000' ELSE X'0000003c' END,1 FROM rows",[SEMANTIC_MODEL_SIGNATURE]).unwrap();
+    let hits = rank_streamed(&conn, &[1.0, 0.0], 1, 0., None).unwrap();
+    assert_eq!(hits[0].relative_path, "100001.jpg");
 }

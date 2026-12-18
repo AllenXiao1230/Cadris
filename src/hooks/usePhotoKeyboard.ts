@@ -1,4 +1,4 @@
-import { useEffect, useRef, type Dispatch, type SetStateAction } from "react";
+import { useLayoutEffect, useRef, type Dispatch, type SetStateAction } from "react";
 import { shortcutGroups } from "../lib/constants";
 import { normalizeShortcut, shortcutLabel } from "../lib/format";
 import type { ColorLabel, Decision, ShortcutAction, ShortcutMap, View, Workspace } from "../types/photo";
@@ -51,7 +51,7 @@ export function usePhotoKeyboard(initialOptions: UsePhotoKeyboardOptions) {
   const optionsRef = useRef(initialOptions);
   optionsRef.current = initialOptions;
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const key = (event: KeyboardEvent) => {
       if (event.isComposing || event.key === "Process") return;
       const options = optionsRef.current;

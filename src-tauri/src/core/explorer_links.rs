@@ -83,7 +83,7 @@ fn shortcut_name(entry: &Entry, target: &Path) -> String {
     format!("{display} · {stars} · {color} · {}.lnk", &key[..12])
 }
 
-fn write_link(target: &Path, link: &Path) -> Result<String, String> {
+fn prepare_link(target: &Path, link: &Path) -> Result<(tempfile::TempPath, String), String> {
     let tmp = tempfile::Builder::new()
         .prefix(".cadris-")
         .suffix(".lnk")
@@ -106,9 +106,7 @@ fn write_link(target: &Path, link: &Path) -> Result<String, String> {
     };
     create().map_err(|e| format!("無法建立捷徑：{e}"))?;
     let digest = file_blake3_hex(&tmp)?;
-    tmp.persist_noclobber(link)
-        .map_err(|e| format!("未覆寫既有檔案：{}", e.error))?;
-    Ok(digest)
+    Ok((tmp, digest))
 }
 
 fn load_links(db: &DbState, root: &Path) -> Result<Links, String> {
@@ -184,7 +182,9 @@ pub(super) fn publish(
             if owned(&link, old.as_ref())? {
                 return Ok(());
             }
-            let hash = write_link(&target, &link)?;
+            let (tmp, hash) = prepare_link(&target, &link)?;
+            // Journal the expected digest first. Missing links are safe to retry.
+
             db.with_manifest(root, |conn, _| {
                 conn.execute(
                     "INSERT OR REPLACE INTO explorer_links(folder,name,digest) VALUES(?1,?2,?3)",
@@ -192,7 +192,9 @@ pub(super) fn publish(
                 )
                 .map_err(|e| e.to_string())?;
                 Ok(())
-            })
+            })?;
+            crate::core::paths::persist_temp_path_noclobber(tmp, &link)
+                .map_err(|e| format!("未覆寫既有檔案：{e}"))
         };
         match sync() {
             Ok(()) => result.synced += 1,
@@ -278,6 +280,7 @@ mod tests {
             let path = root.join(&relative);
             fs::write(&path, b"raw").unwrap();
             items.push(Entry {
+                digest: Some(file_blake3_hex(&path).unwrap()),
                 relative,
                 decision: "keep".into(),
                 rating: 5,

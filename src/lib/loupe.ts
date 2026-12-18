@@ -1,13 +1,13 @@
 import { LOUPE_MAX_ACTUAL_SCALE, LOUPE_MAX_SCALE, LOUPE_MIN_SCALE } from "./constants";
-import { isMacPlatform } from "./format";
+export const pixelDensity = () => window.devicePixelRatio || 1;
 
 export function measureLoupe(stage: HTMLElement, image: HTMLImageElement) {
   const { clientWidth: width, clientHeight: height } = stage;
   const { naturalWidth, naturalHeight } = image;
   if (!width || !height || !naturalWidth || !naturalHeight) return null;
 
-  // macOS uses points for layout. At 1:1 each source pixel occupies one backing pixel.
-  const density = isMacPlatform() ? window.devicePixelRatio || 1 : 1;
+  // At 1:1 each source pixel occupies one backing pixel.
+  const density = pixelDensity();
   const nativeWidth = naturalWidth / density;
   const nativeHeight = naturalHeight / density;
   const fit = Math.min(width / nativeWidth, height / nativeHeight, 1);

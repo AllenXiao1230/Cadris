@@ -9,7 +9,7 @@ import {
 import { moveRadioFocus } from "../../lib/radioKeys";
 import type { Dispatch, SetStateAction } from "react";
 import { shortcutGroups, themeLabels } from "../../lib/constants";
-import { formatStorageBytes, shortcutLabel } from "../../lib/format";
+import { formatStorageBytes, shortcutLabel, isMacPlatform } from "../../lib/format";
 import type {
   AiDownloadProgress,
   AiModelStatus,
@@ -497,6 +497,8 @@ export function SettingsPage({
           {root && semanticModelStatus?.allInstalled && (
             <p className="settings-note">
               目前圖庫 SigLIP 2 語意向量快取：{semanticIndexedCount} / {totalPhotosCount} 張
+              {semanticIndexedCount > 100000 && "。文字搜尋與找相似會逐筆比對全部向量，堆疊及標籤建議只涵蓋路徑排序前 100,000 張。"}
+              {semanticIndexedCount > 12000 && "。相似堆疊使用近似比對，每張檢查後續 512 張。"}
             </p>
           )}
           {root && semanticLegacyCount > 0 && (
@@ -787,9 +789,9 @@ export function SettingsPage({
                 <button type="button" onClick={() => onImportDecisions("xmp")}>
                   從同目錄 .xmp 匯入
                 </button>
-                <button type="button" onClick={() => onImportDecisions("finder")}>
+                {isMacPlatform() && syncStatus?.available && <button type="button" onClick={() => onImportDecisions("finder")}>
                   從 Finder 標籤匯入
-                </button>
+                </button>}
                 <button type="button" onClick={() => onImportDecisions("json")}>
                   從 JSON 匯入
                 </button>

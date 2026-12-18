@@ -23,6 +23,9 @@ struct Entry {
     color: String,
     size: u64,
     modified: u64,
+    digest: Option<String>,
+    #[cfg(target_os = "macos")]
+    revision: Option<i64>,
 }
 
 #[cfg(any(windows, target_os = "macos", test))]
@@ -30,13 +33,15 @@ fn reviewed(db: &DbState, root: &Path, keep: usize, reject: usize) -> Result<Vec
     db.with_manifest(root, |conn, _| {
         let mut stmt = conn
             .prepare(
-                "SELECT p.relative_path, d.decision,d.rating,d.color_label,p.size,p.modified_at
+                "SELECT p.relative_path, d.decision,d.rating,d.color_label,p.size,p.modified_at,i.digest,q.revision
             FROM library_photos p JOIN decisions d USING(relative_path)
-            WHERE d.decision IN ('keep','reject') ORDER BY p.relative_path",
+            LEFT JOIN portable_photos i USING(relative_path)
+            LEFT JOIN native_sync_queue q USING(relative_path)
+            WHERE d.decision IN ('keep','reject') OR (?1 AND i.photo_id IN (SELECT photo_id FROM finder_tracked)) ORDER BY p.relative_path",
             )
             .map_err(|e| e.to_string())?;
         let entries = stmt
-            .query_map([], |r| {
+            .query_map([cfg!(target_os="macos")], |r| {
                 Ok(Entry {
                     relative: r.get(0)?,
                     decision: r.get(1)?,
@@ -44,12 +49,15 @@ fn reviewed(db: &DbState, root: &Path, keep: usize, reject: usize) -> Result<Vec
                     color: r.get(3)?,
                     size: r.get::<_, i64>(4)? as u64,
                     modified: r.get::<_, i64>(5)? as u64,
+                    digest:r.get(6)?,
+                    #[cfg(target_os="macos")]
+                    revision:r.get(7)?,
                 })
             })
             .map_err(|e| e.to_string())?
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| e.to_string())?;
-        if entries.len() != keep.saturating_add(reject)
+        if entries.iter().filter(|r|r.decision=="reject").count()!=reject
             || entries.iter().filter(|r| r.decision == "keep").count() != keep
         {
             return Err("審片數量已變更，請重新整理圖庫後再同步。".into());
@@ -65,6 +73,10 @@ impl Entry {
         let meta = path.metadata().map_err(|e| e.to_string())?;
         if self.size != meta.len() || self.modified != modified_at(&meta) {
             return Err("檔案已變更，請重新整理圖庫".into());
+        }
+        let expected = self.digest.as_ref().ok_or("缺少來源摘要，請重新掃描")?;
+        if crate::core::paths::file_blake3_hex(&path)? != *expected {
+            return Err("來源摘要不符，請確認原檔".into());
         }
         Ok(path)
     }
@@ -117,7 +129,11 @@ pub fn deliver(
                 )
             }) {
                 Ok(_) => {
-                    result.synced += 1;
+                    if item.decision == "unreviewed" {
+                        result.removed += 1;
+                    } else {
+                        result.synced += 1;
+                    }
                     completed.push(item)
                 }
                 Err(error) => result.failure(&item.relative, error),
@@ -129,12 +145,18 @@ pub fn deliver(
                 let mut remove = transaction
                     .prepare(
                         "DELETE FROM native_sync_queue
-                     WHERE relative_path=?1 AND decision=?2 AND color_label=?3",
+                     WHERE relative_path=?1 AND revision=?2",
                     )
                     .map_err(|e| e.to_string())?;
                 for item in completed {
+                    let sql = if item.decision == "unreviewed" {
+                        "DELETE FROM finder_tracked WHERE photo_id IN (SELECT photo_id FROM portable_photos WHERE relative_path=?1)"
+                    } else {
+                        "INSERT OR IGNORE INTO finder_tracked SELECT photo_id FROM portable_photos WHERE relative_path=?1"
+                    };
+                    transaction.execute(sql,[&item.relative]).map_err(|e|e.to_string())?;
                     remove
-                        .execute([item.relative, item.decision, item.color])
+                        .execute(rusqlite::params![item.relative,item.revision])
                         .map_err(|e| e.to_string())?;
                 }
             }
@@ -166,6 +188,7 @@ mod tests {
                 "INSERT INTO library_photos(relative_path,name,extension,size,modified_at,indexed_at)
                  VALUES('one.jpg','one','jpg',3,?1,1)", [time],
             ).unwrap();
+            conn.execute("INSERT INTO portable_photos VALUES('one.jpg','one',?1)",[crate::core::paths::file_blake3_hex(&path)?]).unwrap();
             conn.execute_batch(
                 "INSERT INTO decisions(relative_path,decision,rating,color_label,updated_at)
                  VALUES('one.jpg','keep',3,'yellow',1);
@@ -227,8 +250,16 @@ mod tests {
         assert_eq!(entries.len(), 514);
         assert_eq!(entries[0].rating, 5);
         assert_eq!(entries[0].color, "blue");
-        let photo = entries.iter().find(|p| p.decision == "reject").unwrap();
+
+        let mut photo = entries
+            .into_iter()
+            .find(|p| p.decision == "reject")
+            .unwrap();
+        photo.digest = Some(crate::core::paths::file_blake3_hex(&path).unwrap());
         assert!(photo.source(root).is_ok());
+        std::fs::write(&path, b"def").unwrap();
+        photo.modified = modified_at(&path.metadata().unwrap());
+        assert!(photo.source(root).is_err());
         std::fs::write(&path, b"changed").unwrap();
         assert!(photo.source(root).is_err());
     }
