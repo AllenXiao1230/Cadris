@@ -1,3 +1,4 @@
+import {branchWarning,type HandoffStatus} from "./lib/continuity";
 import { DeliveryReport, type DeliveryReportData } from "./components/dialogs/DeliveryReport";
 import { useXmpWrites } from "./hooks/useXmpWrites";
 import {
@@ -298,6 +299,10 @@ export default function App() {
   const [resumeMode, setResumeMode] = useState<"original" | "next" | null>(null);
   const [deliveryReport, reportDelivery] = useState<DeliveryReportData | null>(null);
   const [reviewSyncOpen, setReviewSyncOpen] = useState(false);
+  const [handoffInfo,setHandoffInfo] = useState<HandoffStatus>();
+  const [reopening,setReopening] = useState(false);
+  const [branch,setBranch] = useState("");
+  const [deferChoice,setDeferChoice] = useState<{resolve:(approved:boolean)=>void}>();
   const [handoffOpen, setHandoffOpen] = useState(false);
   const [handoffError, setHandoffError] = useState("");
   const [closing, setClosing] = useState(false);
@@ -818,6 +823,21 @@ export default function App() {
         refreshPeople(folder),
       ]);
       if (!isCurrentScan()) return;
+      if (changedLibrary) {
+        const info = await tauriApi.handoffStatus(folder,autoSyncXmp).catch(()=>null);
+        if(!isCurrentScan()) return;
+        if(info){
+          const warning=branchWarning(folder,info);
+          if(!warning) branchWarning(folder,info,true);
+          if(warning || info.wasDirty || info.xmp.length || info.bulk || info.deliveries || info.finder || info.closedAt){
+            setBranch(warning);
+            setHandoffError("");
+            setHandoffInfo(info);
+            setReopening(true);
+            setHandoffOpen(true);
+          }
+        }
+      }
       if (changedLibrary && tools?.session && data.length) {
         const session = tools.session;
         const saved = session.photoId
@@ -953,13 +973,31 @@ export default function App() {
     try {
       await flushNotes();
       await flushXmp();
+      const info = await tauriApi.handoffStatus(root);
+      if (!info.bulk && pendingCount() > info.xmp.reduce((n,x)=>n+x.paths.length,0))
+        throw Error("XMP 待辦尚未完整保存，請在交付選單重新同步。");
+      if (info.bulk || info.xmp.length || info.finder || info.deliveries) {
+        const unchanged=showResult && handoffInfo && JSON.stringify(handoffInfo)===JSON.stringify(info);
+        if(!unchanged){
+          setHandoffInfo(info);
+          setReopening(false);
+          setHandoffOpen(true);
+          setHandoffError("仍有待辦，請檢查後選擇是否稍後處理。");
+          const approved=await new Promise<boolean>(resolve=>setDeferChoice({resolve}));
+          setDeferChoice(undefined);
+          if(!approved){setHandoffOpen(false);return false;}
+          if(JSON.stringify(await tauriApi.handoffStatus(root))!==JSON.stringify(info))
+            throw Error("待辦已變更，請重新檢查。");
+        }
+      }
       if (secondaryOpen) {
         await tauriApi.closeSecondaryDisplay();
         setSecondaryOpen(false);
       }
       await sessionQueue.current.catch(() => {});
       if (!resumeOffer && !reviewSession?.pausedAt) await updateSession("handoff", true, alias);
-      await tauriApi.closeLibrary(root);
+      await tauriApi.closeLibrary(root,alias);
+      branchWarning(root,{...info,revision:info.revision+1},true);
       libraryGenerationRef.current++;
       sessionSeqRef.current++;
       clearThumbnailCache();
@@ -1282,9 +1320,9 @@ export default function App() {
     moveToIndex(nextIndex);
   }, [active, columnCount, galleryRows, gridMode, libraryItems.length, moveToIndex]);
 
-  const { queueXmp, flushXmp, syncInplaceXmp, lastFailure } = useXmpWrites(root, includeNamedPeopleInXmp, notify, reportDelivery);
+  const { queueXmp, flushXmp, pendingCount, syncInplaceXmp, lastFailure } = useXmpWrites(root, includeNamedPeopleInXmp, notify, reportDelivery,autoSyncXmp,!scanning);
   const {
-    flushNotes,
+    flushNotes, draftCount,
     decision,
     rating,
     applyColorLabel,
@@ -2437,7 +2475,10 @@ export default function App() {
         } : undefined}
         onChooseFolder={() => void choose()}
         onRefreshLibrary={() => void scan(root)}
-        onHandoff={() => { setHandoffError(""); setHandoffOpen(true); }}
+        onHandoff={() => {
+          setHandoffError(""); setHandoffInfo(undefined);setBranch("");setReopening(false);setHandoffOpen(true);
+          void tauriApi.handoffStatus(root).then(setHandoffInfo).catch(e=>setHandoffError(String(e)));
+        }}
         handoffDisabled={saving || scanning || closing || backupBusy || copyingPicks || analyzingAi || indexingSemantic || clusteringPeople}
         onOpenCommandPalette={() => setCommandPaletteOpen(true)}
         onOpenSettings={settings ? closeSettings : openSettings}
@@ -3009,7 +3050,7 @@ export default function App() {
             semanticReady={Boolean(semanticModelStatus?.allInstalled) && semanticIndexedCount > 0}
             onApplyIptcBatch={applyIptcBatch}
             onApplyAutoTags={applyAutoTags}
-            onSyncXmp={syncInplaceXmp}
+            onSyncXmp={()=>syncInplaceXmp()}
             showToast={notify}
             onClose={() => setIptcDialogOpen(false)}
           />
@@ -3027,9 +3068,17 @@ export default function App() {
           onClose={() => setReviewSyncOpen(false)}
         />
       )}
-      {handoffOpen && <HandoffDialog busy={closing} error={handoffError}
-        pending={!!resumeOffer} paused={!!reviewSession?.pausedAt} onClose={() => setHandoffOpen(false)}
-        onConfirm={alias => void closeForHandoff(true, alias)} />}
+      {handoffOpen && <HandoffDialog deciding={!!deferChoice} busy={closing && !deferChoice} error={handoffError} info={handoffInfo} root={root} drafts={draftCount()}
+        reopening={reopening} branch={branch} explorer={explorer}
+        onReview={()=>{setHandoffOpen(false);setReviewSyncOpen(true);}}
+        onDelivery={()=>{setHandoffOpen(false);setClientMode("history");}}
+        onRetry={()=>{setHandoffOpen(false);void syncInplaceXmp(handoffInfo?.bulk ? undefined : handoffInfo?.xmp.flatMap(x=>x.paths));}}
+        pending={!!resumeOffer} paused={!!reviewSession?.pausedAt} onClose={() => deferChoice?deferChoice.resolve(false):setHandoffOpen(false)}
+        onConfirm={alias => {
+          if(deferChoice) deferChoice.resolve(true);
+          else if(reopening && handoffInfo){branchWarning(root,handoffInfo,true);setHandoffOpen(false);}
+          else void closeForHandoff(true, alias);
+        }} />}
 
       {showUpdate && updateInfo && (
         <UpdateAvailableDialog info={updateInfo} error={updateError} installing={installingUpdate}

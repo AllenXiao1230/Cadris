@@ -134,10 +134,17 @@ pub fn mark_open(db: &Connection) -> Result<(), String> {
 }
 
 pub fn checkpoint(db: &Connection) -> Result<(), String> {
-    db.execute_batch(
-        "PRAGMA synchronous=FULL; UPDATE portable_library SET dirty=0, revision=revision+1;",
+    let write_error = |e: rusqlite::Error| format!("無法寫回圖庫，請勿拔除磁碟：{e}");
+    db.execute_batch("PRAGMA synchronous=FULL")
+        .map_err(write_error)?;
+    let tx = db.unchecked_transaction().map_err(write_error)?;
+    tx.execute_batch(
+        "UPDATE portable_library SET dirty=0, revision=revision+1;
+         INSERT OR REPLACE INTO handoff_receipts
+         SELECT revision,device,unixepoch() FROM portable_library CROSS JOIN session_options;",
     )
-    .map_err(|e| format!("無法寫回圖庫，請勿拔除磁碟：{e}"))?;
+    .map_err(write_error)?;
+    tx.commit().map_err(write_error)?;
     match db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
         r.get::<_, i64>(0)
     }) {

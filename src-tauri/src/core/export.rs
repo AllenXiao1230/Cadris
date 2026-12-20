@@ -51,6 +51,7 @@ fn verify_safe_target_file(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+#[derive(serde::Serialize)]
 pub struct ExportRow {
     pub relative_path: String,
     pub name: String,
@@ -1270,10 +1271,19 @@ pub fn write_export_rows(rows: Vec<ExportRow>, request: ExportRequest) -> Result
 
 /// Safely writes or merges sibling `<stem>.xmp` sidecar files directly inside the photo library.
 /// Never touches original RAW/JPEG bytes; writes atomically via `.xmp.tmp` + rename.
+#[cfg(test)]
 pub fn sync_inplace_xmp_sidecars(
     root: &Path,
     rows: Vec<ExportRow>,
     include_cleared: bool,
+) -> Result<XmpSyncResult, String> {
+    sync_checked(root, rows, include_cleared, None)
+}
+pub fn sync_checked(
+    root: &Path,
+    rows: Vec<ExportRow>,
+    include_cleared: bool,
+    expected: Option<&str>,
 ) -> Result<XmpSyncResult, String> {
     let canonical_root = fs::canonicalize(root).map_err(|_| "找不到目前圖庫資料夾".to_string())?;
     let mut sidecars = BTreeMap::<PathBuf, XmpPayload>::new();
@@ -1319,6 +1329,7 @@ pub fn sync_inplace_xmp_sidecars(
     let mut written = 0_usize;
     let mut failed = Vec::new();
     for (sidecar, payload) in sidecars {
+        let mut unchanged = false;
         let write_attempt: Result<(), String> = (|| {
             if let Some(error) = conflicts.remove(&sidecar) {
                 return Err(error);
@@ -1348,11 +1359,24 @@ pub fn sync_inplace_xmp_sidecars(
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
                 Err(e) => return Err(format!("無法檢查 XMP：{e}")),
             };
+            if let Some(hash) = expected {
+                let current = existing.as_ref().map_or_else(
+                    || "missing".to_string(),
+                    |raw| blake3::hash(raw.as_bytes()).to_hex().to_string(),
+                );
+                if hash != current {
+                    return Err("XMP 在預覽後已變更".into());
+                }
+            }
             let merged = match &existing {
                 Some(raw) => merge_existing_xmp_xml(raw, &payload)?
                     .ok_or("既有 XMP 缺少可合併的描述，已保留原檔")?,
                 None => build_fresh_xmp_payload(&payload),
             };
+            if expected.is_some() && existing.as_deref() == Some(merged.as_str()) {
+                unchanged = true;
+                return Ok(());
+            }
             let mut temp = tempfile::NamedTempFile::new_in(&canonical_parent)
                 .map_err(|e| format!("建立暫存 XMP 失敗：{e}"))?;
             temp.write_all(merged.as_bytes())
@@ -1371,6 +1395,7 @@ pub fn sync_inplace_xmp_sidecars(
             Ok(())
         })();
         match write_attempt {
+            Ok(()) if unchanged => skipped += 1,
             Ok(()) => written += 1,
             Err(error) => {
                 retry_paths.extend(inputs.remove(&sidecar).unwrap_or_default());

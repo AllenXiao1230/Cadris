@@ -172,6 +172,7 @@ Cadris 採「前端管理檢視與互動狀態、Rust 負責檔案系統與持�
 | `commands::decisions` | `restore_history_entry` | 還原單筆決策歷程並同步更新歷程與標籤佇列 |
 | `commands::decisions` | `burst_best_frames` | 讀取圖庫內已標記的連拍最佳照片 |
 | `commands::decisions` | `save_burst_best_frame` | 儲存特定連拍組的最佳照片 |
+| `commands::library` | `handoff_status` | 查詢本次開庫前狀態、交接紀錄、審片進度與跨機待辦，設定本次自動寫入意圖 |
 | `commands::library` | `close_library` | 以 root 關閉圖庫，等待背景工作、寫回 WAL、停止監看並釋放寫入鎖 |
 | `commands::sessions` | `resume_review_session` | 讀取最新審片工作階段 |
 | `commands::sessions` | `update_review_session` | 儲存、暫停或繼續工作階段進度 |
@@ -190,6 +191,7 @@ Cadris 採「前端管理檢視與互動狀態、Rust 負責檔案系統與持�
 | `commands::tools` | `import_external_decisions` | 從同目錄 `.xmp`、macOS Finder 標籤或 JSON 安全匯入既有決定（預設僅補齊未審） |
 | `commands::tools` | `reveal_in_file_manager` | 在 Finder／檔案總管顯示目前照片 |
 | `commands::tools` | `open_in_external_editor` | 以系統預設或指定之外部修圖軟體開啟目前照片 |
+| `commands::tools` | `preview_reviewed_items` | 唯讀核對目前裝置的捷徑或 Finder 標籤，產生確認時須重新驗證的差異摘要 |
 | `commands::tools` | `sync_reviewed_items` | 核對保留與淘汰數量後，依平台建立捷徑或合併 Finder 標籤，回傳成功、移除、失敗數與前 100 筆問題 |
 | `commands::tools` | `open_reviewed_folder` | 在 Windows 檔案總管開啟目前圖庫下的「Cadris 已審」 |
 | `commands::tools` | `native_sync_status` | 查詢原生標籤同步可用性、待同步數與前 100 筆錯誤 |
@@ -219,6 +221,9 @@ Cadris 採「前端管理檢視與互動狀態、Rust 負責檔案系統與持�
 | `commands::ingest` | `compare_clock_sync_shots` | 比較兩張參考照的拍攝時間 |
 | `commands::ingest` | `start_ingest_job` | 以有效的 planId 啟動備份 |
 | `commands::ingest` | `list_pending_ingests` | 讀取本機未結案批次摘要，損壞的批次顯示錯誤 |
+| `commands::ingest` | `list_backup_history` | 列出本機已完成備份，與待恢復快照分離 |
+| `commands::ingest` | `export_backup_checklist` | 匯出移除來源、絕對路徑和裝置身分的唯讀核對清單 |
+| `commands::ingest` | `check_backup_copies` | 唯讀回讀核對、建立預覽，確認後重新核對並排他補缺 |
 | `commands::ingest` | `preview_ingest_recovery` | 按 jobId 核對原裝置、來源、容量與主副碟內容，回傳各檔狀態和 token |
 | `commands::ingest` | `resume_ingest_job` | 重建計畫並核對 jobId 與 token，僅補缺檔，強制回讀且停用自動退卡 |
 | `commands::ingest` | `forget_pending_ingest` | 移除指定 jobId 在本機的快照與進度紀錄 |
@@ -312,3 +317,10 @@ Cadris 採「前端管理檢視與互動狀態、Rust 負責檔案系統與持�
 | Rust 靜態與單元測試 | `cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test` | SQLite Schema v16（含色彩空間、AF／MakerNotes、離線 GPS 座標／地點、IPTC 關鍵字、AI 快取、`f16` 語意與人臉向量、VIP 人物聚類）、HTTP `206 Range` 影片串流、離線 GPS 反向地理編碼、浮水印客戶挑片包（XSS 安全跳脫與單檔／目錄封裝）、路徑與符號連結安全、快取修剪、`original-v3` JPEG 95＋ICC、純 Rust `jxl-oxide` 與 `rawler` 真 RAW 感測器直方圖、多卡雙備份 BLAKE3／配對保護與 `watcher.rs` 寫入穩定性檢查、四大家 MakerNotes 與旋轉校正、Canon CR3／RAF／TIFF 預覽、macOS `ImageIO`、Windows WIC、`quick-xml` 完整 IPTC XMP 合併、Copy Picks、ONNX 推論與 MIDI 訊息解析 |
 | CI 與三平台發行統一管線 | `.github/workflows/ci.yml` | 單一工作流程僅於 `master` push、pull request 與手動觸發執行（不重複監聽 tag push），自動檢查三檔版本一致性與遠端標籤，通過前端、Rust、相依套件稽核與 macOS WebKit Retina 檢查；偵測到新版本號時於同一輪直接產出 macOS（`.dmg`／`.app.tar.gz`）、Windows（`.msi`／NSIS `.exe`）、Linux（`ubuntu-24.04` `.AppImage`／`.deb`）、條件式簽章 `latest.json` 與 `SHA256SUMS.txt`，並自動建立標籤與公開 GitHub Release |
 | 發行前實機驗收 | 見 [release-smoke-test.md](release-smoke-test.md) | 實體 macOS／Windows 封裝程式與真實 JPEG / HEIC / RAW 測試圖庫驗證 |
+
+## v1.9.0 交接與副本證據
+
+- 圖庫沿用 schema 16。開庫時在連線內記住先前的 dirty 和既有 Finder 佇列修訂。關閉時把交接裝置別名和時間寫到對應修訂，讀取只採用吻合的修訂。圖庫識別和本機掛載身分分開比較，外部狀態需在本機重查。
+- `handoff.rs` 以決定交易內的暫存觸發器建立持久 XMP 待辦，重試時依來源身分、附件路徑、摘要及修訂核對。配對合併沿用 `export.rs`。Finder 和檔案總管的預覽及確認共用 `review_delivery.rs`。清單摘要用於偵測變化，不作為發行者簽章。
+- `ingest/history.rs` 將本機完成清單與未完成日誌分開保存。核對來源可以是本機清單、已開啟圖庫中的精選交付或外部唯讀清單。後者捨棄傳入的磁碟繫結，只能讀取本次明確選取的目的地。補缺採用單次確認，重新計算內容、可用空間及裝置身分，寫入暫存檔、驗證、排他發布並回讀。
+- NAS 擴充沿用 `LibraryLocation.media` 與 `state` 的分離，清單內的相對目標經 `choose`、`root_path` 與 `browse::resolve` 解析。本版只有本機圖庫後端。未來唯讀媒體的裝置繫結須由本機解析，不能用共享路徑取代正式資料庫。離線需回報未檢查，不能轉成缺檔或觸發補傳。

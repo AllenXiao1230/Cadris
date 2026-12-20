@@ -1,3 +1,4 @@
+import { CopyAuditDialog } from "./CopyAuditDialog";
 import { DeliveryProgress } from "./DeliveryProgress";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { open, save } from "@tauri-apps/plugin-dialog";
@@ -33,6 +34,7 @@ function Answer({ value }: { value: Reply | null }) {
 export function ClientDelivery({ root, photos, mode, onClose, onChange }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [view, setView] = useState<Comparison>();
+  const [audit,setAudit]=useState<DeliveryBatch>();
   const [batches, setBatches] = useState<DeliveryBatch[]>([]);
   const [filter, setFilter] = useState<ReplyFilter>("all");
   const [query, setQuery] = useState("");
@@ -202,6 +204,7 @@ export function ClientDelivery({ root, photos, mode, onClose, onChange }: Props)
           {!!b.issues.length && <details><summary>問題清單（{b.issues.length}）</summary>
             <ul>{b.issues.map((v, i) => <li key={i}>{v}</li>)}</ul></details>}
           <div className="cd-line">
+            {b.state==="done" && b.kind==="copy" && <button disabled={busy} onClick={()=>setAudit(b)}>復查副本</button>}
             {b.output && <button disabled={busy} onClick={() => void perform(() => tauriApi.openDeliveryFolder(root, b.id))}>開啟資料夾</button>}
             {(b.problem || !!b.issues.length) && <button disabled={busy} onClick={() => void perform(async () => {
               await navigator.clipboard.writeText([b.problem, ...b.issues].filter(Boolean).join("\n"));
@@ -216,5 +219,6 @@ export function ClientDelivery({ root, photos, mode, onClose, onChange }: Props)
     {running ? <DeliveryProgress root={root} /> : busy && <div className="cd-notice" role="status">處理中…</div>}
     {problem && <div className="cd-notice cd-problem" role="alert">{problem}</div>}
     {message && <div className="cd-notice" role="status">{message}</div>}
+    {audit && <CopyAuditDialog library={root} delivery={audit} onClose={()=>setAudit(undefined)}/>}
   </dialog>;
 }

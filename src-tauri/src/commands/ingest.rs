@@ -372,3 +372,75 @@ pub async fn list_ingest_planned_files(
     })
     .await
 }
+
+use crate::core::ingest::history::{self, Audit, Check, Record};
+use tauri::Emitter;
+#[tauri::command]
+pub async fn list_backup_history(app: AppHandle) -> Result<Vec<Record>, String> {
+    run_blocking(move || recovery_store(&app)?.records()).await
+}
+#[tauri::command]
+pub async fn export_backup_checklist(
+    app: AppHandle,
+    id: String,
+    destination: String,
+) -> Result<(), String> {
+    run_blocking(move || {
+        recovery_store(&app)?.export_checklist(&id, std::path::Path::new(&destination))
+    })
+    .await
+}
+#[tauri::command]
+pub async fn check_backup_copies(
+    app: AppHandle,
+    request: Check,
+    token: Option<String>,
+) -> Result<Audit, String> {
+    run_blocking(move || {
+        let state = app.state::<IngestState>();
+        let active = state.begin_active_job()?;
+        let lease = state.next_token("checking");
+        let prior = state
+            .audit_token
+            .lock()
+            .map_err(|_| "無法核對預覽")?
+            .replace(lease.clone());
+        if token.is_some() && (token != prior || token.as_deref().is_none_or(|v| !v.contains(':')))
+        {
+            return Err("計畫已過期，請重新復查".into());
+        }
+        let store = recovery_store(&app)?;
+        let _lock = store.lock()?;
+        let task = request
+            .library
+            .as_ref()
+            .map(|root| {
+                app.state::<crate::core::db::DbState>()
+                    .task(std::path::Path::new(root))
+            })
+            .transpose()?;
+        let confirm = token
+            .as_deref()
+            .and_then(|v| v.split_once(':').map(|(_, hash)| hash));
+        let mut result = history::audit(
+            &store,
+            task.as_ref(),
+            &request,
+            confirm,
+            &active.cancel,
+            |progress| {
+                let _ = app.emit("cadris://copy-audit", progress);
+            },
+        )?;
+        if !result.token.is_empty() {
+            result.token = format!("{}:{}", state.next_token("audit"), result.token);
+            let mut permit = state.audit_token.lock().map_err(|_| "無法保留預覽")?;
+            if permit.as_ref() != Some(&lease) {
+                return Err("已重新掃描或取消，請重新復查".into());
+            }
+            *permit = Some(result.token.clone());
+        }
+        Ok(result)
+    })
+    .await
+}

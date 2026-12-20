@@ -76,12 +76,12 @@ fn merged_tags(
 }
 
 #[cfg(target_os = "macos")]
-pub(super) fn write_finder_tags(
+pub(super) fn finder_diff(
     path: &Path,
     decision: &str,
     color_label: &str,
     rating: Option<u8>,
-) -> Result<bool, String> {
+) -> Result<(Vec<String>, Vec<String>), String> {
     const ATTRIBUTE: &str = "com.apple.metadata:_kMDItemUserTags";
     let existing = match xattr::get(path, ATTRIBUTE)
         .map_err(|error| format!("無法讀取 Finder 標籤：{error}"))?
@@ -89,10 +89,23 @@ pub(super) fn write_finder_tags(
         Some(bytes) => plist::from_bytes::<Vec<String>>(&bytes).map_err(|error| {
             format!("既有的 Finder 標籤格式無法解析，為避免覆蓋已中止寫入：{error}")
         })?,
-        None if decision == "unreviewed" && color_label == "none" => return Ok(true),
         None => Vec::new(),
     };
-    let tags = merged_tags(existing, decision, color_label, rating);
+    let tags = merged_tags(existing.clone(), decision, color_label, rating);
+    Ok((existing, tags))
+}
+#[cfg(target_os = "macos")]
+pub(super) fn write_finder_tags(
+    path: &Path,
+    decision: &str,
+    color_label: &str,
+    rating: Option<u8>,
+) -> Result<bool, String> {
+    const ATTRIBUTE: &str = "com.apple.metadata:_kMDItemUserTags";
+    let (existing, tags) = finder_diff(path, decision, color_label, rating)?;
+    if tags == existing {
+        return Ok(true);
+    }
     if tags.is_empty() {
         match xattr::remove(path, ATTRIBUTE) {
             Ok(()) => {}
@@ -162,21 +175,24 @@ fn select_sync_batch(
             "SELECT q.relative_path,COALESCE(d.decision,q.decision),COALESCE(d.color_label,q.color_label,'none'),
              q.revision,COALESCE(d.rating,0),p.digest FROM native_sync_queue q
              LEFT JOIN decisions d USING(relative_path) LEFT JOIN portable_photos p USING(relative_path)
-             WHERE attempts < ?2
+             WHERE attempts < ?2 AND (?3 OR NOT EXISTS(SELECT 1 FROM inherited_finder h WHERE h.relative_path=q.relative_path AND h.revision=q.revision))
              ORDER BY attempts ASC, queued_at ASC LIMIT ?1",
         )
         .map_err(|error| format!("無法讀取 Finder 標籤同步佇列：{error}"))?;
     let rows = statement
-        .query_map(params![limit as i64, max_attempts], |row| {
-            Ok(PendingTag {
-                relative: row.get(0)?,
-                decision: row.get(1)?,
-                color: row.get(2)?,
-                revision: row.get(3)?,
-                rating: row.get(4)?,
-                digest: row.get(5)?,
-            })
-        })
+        .query_map(
+            params![limit as i64, max_attempts, include_exhausted],
+            |row| {
+                Ok(PendingTag {
+                    relative: row.get(0)?,
+                    decision: row.get(1)?,
+                    color: row.get(2)?,
+                    revision: row.get(3)?,
+                    rating: row.get(4)?,
+                    digest: row.get(5)?,
+                })
+            },
+        )
         .map_err(|error| format!("無法讀取 Finder 標籤同步佇列：{error}"))?
         .collect::<Result<Vec<_>, _>>()
         .map_err(|error| format!("無法讀取 Finder 標籤同步佇列：{error}"))?;
@@ -435,6 +451,26 @@ fn stale_finder_completion_preserves_new_queue_entry() {
     )
     .unwrap();
     assert_eq!(left, 1);
+    assert_eq!(
+        select_sync_batch(&db, 1, false).unwrap()[0].decision,
+        "reject"
+    );
+}
+
+#[test]
+fn reopening_preserves_native_work_until_explicit_retry_or_new_decision() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = crate::core::db::open_manifest(tmp.path()).unwrap();
+    db.execute_batch(
+        "INSERT INTO native_sync_queue(relative_path,decision,queued_at) VALUES('a.jpg','keep',1)",
+    )
+    .unwrap();
+    drop(db);
+    let db = crate::core::db::open_manifest(tmp.path()).unwrap();
+    assert!(select_sync_batch(&db, 1, false).unwrap().is_empty());
+    assert_eq!(select_sync_batch(&db, 1, true).unwrap().len(), 1);
+    db.execute_batch("UPDATE native_sync_queue SET decision='reject' WHERE relative_path='a.jpg'")
+        .unwrap();
     assert_eq!(
         select_sync_batch(&db, 1, false).unwrap()[0].decision,
         "reject"

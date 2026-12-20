@@ -16,6 +16,7 @@ pub struct DeliveryResult {
 }
 
 #[cfg(any(windows, target_os = "macos", test))]
+#[derive(Serialize)]
 struct Entry {
     relative: String,
     decision: String,
@@ -96,11 +97,95 @@ impl DeliveryResult {
 #[path = "explorer_links.rs"]
 pub mod explorer;
 
+#[derive(Serialize)]
+struct Diff {
+    path: String,
+    action: &'static str,
+    detail: String,
+}
+#[derive(Serialize)]
+pub struct Preview {
+    pub token: String,
+    rows: Vec<Diff>,
+}
+
+pub fn preview(db: &DbState, root: &Path, keep: usize, reject: usize) -> Result<Preview, String> {
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = (db, root, keep, reject);
+        Ok(Preview {
+            token: String::new(),
+            rows: vec![Diff {
+                path: String::new(),
+                action: "不可用",
+                detail: "需在對應裝置檢查".into(),
+            }],
+        })
+    }
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        let entries = reviewed(db, root, keep, reject)?;
+        inspect(db, root, &entries)
+    }
+}
+#[cfg(any(windows, target_os = "macos"))]
+fn inspect(db: &DbState, root: &Path, entries: &[Entry]) -> Result<Preview, String> {
+    #[cfg(windows)]
+    let rows = explorer::differences(db, root, entries)?;
+    #[cfg(target_os = "macos")]
+    let rows: Vec<_> = entries
+        .iter()
+        .map(|e| {
+            let pair = e
+                .source(root)
+                .and_then(|p| super::sync::finder_diff(&p, &e.decision, &e.color, Some(e.rating)));
+            let (action, detail) = match pair {
+                Err(error) => ("不可用", error),
+                Ok((a, b)) => {
+                    let tags = |v: Vec<String>| {
+                        v.into_iter()
+                            .filter(|v| v.starts_with("Cadris: "))
+                            .map(|v| v.replace('\n', "/"))
+                            .collect::<Vec<_>>()
+                            .join("、")
+                    };
+                    let (old, new) = (tags(a), tags(b));
+                    (
+                        if old == new {
+                            "無需更新"
+                        } else if old.is_empty() {
+                            "新增"
+                        } else if new.is_empty() {
+                            "移除"
+                        } else {
+                            "變更"
+                        },
+                        format!("{old} → {new}"),
+                    )
+                }
+            };
+            Diff {
+                path: e.relative.clone(),
+                action,
+                detail,
+            }
+        })
+        .collect();
+    let _ = db;
+    let data = serde_json::to_vec(&(entries, &rows, crate::core::paths::directory_id(root)?))
+        .map_err(|e| e.to_string())?;
+    Ok(Preview {
+        token: blake3::hash(&data).to_hex().to_string(),
+        rows,
+    })
+}
+
 pub fn deliver(
     db: &DbState,
     root: &Path,
     keep: usize,
     reject: usize,
+    token: &str,
 ) -> Result<DeliveryResult, String> {
     #[cfg(any(windows, target_os = "macos"))]
     static DELIVERY: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -110,6 +195,12 @@ pub fn deliver(
     let _guard = super::sync::lock_native_writer()?;
     #[cfg(any(windows, target_os = "macos"))]
     let entries = reviewed(db, root, keep, reject)?;
+    #[cfg(any(windows, target_os = "macos"))]
+    let checked = inspect(db, root, &entries)?;
+    #[cfg(any(windows, target_os = "macos"))]
+    if checked.token != token {
+        return Err("差異已變更，請重新預覽".into());
+    }
     #[cfg(windows)]
     {
         explorer::publish(db, root, &entries)
@@ -118,8 +209,16 @@ pub fn deliver(
     {
         let mut result = DeliveryResult::default();
         let mut completed = Vec::new();
-        for item in entries {
+        for (item, diff) in entries.into_iter().zip(checked.rows) {
             db.with_manifest(root, |_, _| Ok(()))?;
+            if diff.action == "無需更新" {
+                completed.push(item);
+                continue;
+            }
+            if diff.action == "不可用" {
+                result.failure(&item.relative, diff.detail);
+                continue;
+            }
             match item.source(root).and_then(|path| {
                 super::sync::write_finder_tags(
                     &path,
@@ -166,7 +265,7 @@ pub fn deliver(
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     {
-        let _ = (db, root, keep, reject);
+        let _ = (db, root, keep, reject, token);
         Err("已審項目同步目前支援 Windows 和 macOS。".into())
     }
 }
@@ -197,7 +296,7 @@ mod tests {
             ).unwrap();
             Ok(())
         }).unwrap();
-        let result = deliver(&db, root, 1, 0).unwrap();
+        let result = deliver(&db, root, 1, 0, &preview(&db, root, 1, 0).unwrap().token).unwrap();
         assert_eq!(result.synced, 1, "{:?}", result.issues);
         let status = db
             .with_manifest(root, |conn, _| {
@@ -218,8 +317,16 @@ mod tests {
                 ["Cadris: Keep\n2", "Cadris: Yellow\n5", "Cadris: ★★★"]
             );
         }
+        let second = preview(&db, root, 1, 0).unwrap();
+        assert_eq!(deliver(&db, root, 1, 0, &second.token).unwrap().synced, 0);
         std::fs::write(&path, b"changed").unwrap();
-        assert_eq!(deliver(&db, root, 1, 0).unwrap().failed, 1);
+        assert!(deliver(&db, root, 1, 0, &second.token).is_err());
+        assert_eq!(
+            deliver(&db, root, 1, 0, &preview(&db, root, 1, 0).unwrap().token)
+                .unwrap()
+                .failed,
+            1
+        );
     }
 
     #[test]

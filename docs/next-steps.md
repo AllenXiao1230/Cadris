@@ -1,6 +1,14 @@
 # Cadris 下一步規劃
 
-> v1.6.0 已實作第一階段，後續方向為 [Windows 與 MacBook 共用外接 SSD 審片，後續擴充 NAS](portable-review-plan.md)。以下保留 v1.4.1 至 v1.5.0 的原始規劃。
+## v1.9.0 後續驗收
+
+1. 依[實機驗收清單](release-smoke-test.md)交叉測試 Windows、MacBook、exFAT SSD 和讀卡機。核對[四階段規劃](v1.9.0-portable-handoff.md)與[本版行為](release-notes/v1.9.0.md)，分開記錄封裝程式和自動測試結果。
+2. 對比 SSD 換掛載點、同名資料夾、複製分支、第三方改寫 XMP、手動變更捷徑與 Finder 標籤，優先處理影響資料完整性的問題。
+3. 依[可攜式圖庫規劃](portable-review-plan.md)試作 NAS 唯讀媒體，保留 SSD 作為唯一正式審片狀態位置。獨立驗證網路延遲、離線和重連，不將 SQLite WAL 搬到共享路徑。
+
+---
+
+## 歷史規劃　v1.4.1 至 v1.5.0
 
 2026-12-17 · 原始規劃 · 基準 [v1.4.1](https://github.com/AllenXiao1230/Cadris/releases/tag/v1.4.1)
 

@@ -6,6 +6,7 @@ pub mod db;
 pub mod export;
 pub mod faces;
 pub mod geo;
+pub mod handoff;
 pub(crate) mod image_budget;
 pub mod ingest;
 pub mod makernotes;

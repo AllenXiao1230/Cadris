@@ -994,6 +994,41 @@ fn run_dual_card_stress(restart: bool) {
             job.result.warnings
         );
     }
+    if restart {
+        use super::history::{audit, Check};
+        let a = Instant::now();
+        let req = Check {
+            id: "ingest-full".into(),
+            role: "secondary".into(),
+            source: "replica".into(),
+            ..Default::default()
+        };
+        let flag = AtomicBool::new(false);
+        let run = |key: Option<&str>| audit(&store, None, &req, key, &flag, |_| {}).unwrap();
+        assert_eq!(run(None).verified, 10000);
+        let stamp = || {
+            root.join("main")
+                .join(&plan.items[0].target_relative)
+                .metadata()
+                .unwrap()
+                .modified()
+                .unwrap()
+        };
+        let start_time = stamp();
+        for item in &plan.items[..2] {
+            fs::remove_file(root.join("mirror").join(&item.target_relative)).unwrap();
+        }
+        let diff = run(None);
+        assert_eq!((diff.verified, diff.repairable), (9998, 2));
+        let after = run(Some(&diff.token));
+        assert_eq!((after.repaired, after.verified), (2, 10000));
+        assert_eq!(stamp(), start_time);
+        eprintln!(
+            "mirror verification {:?}, wrote {} bytes",
+            a.elapsed(),
+            diff.required
+        );
+    }
     eprintln!(
         "full write and ReadBack {:?}, failed {}",
         start.elapsed(),
@@ -1339,8 +1374,10 @@ fn recovery_finishes_unlogged_writes_and_retains_broken_records() {
     assert_eq!(done.result.verified_files, 3);
     assert_eq!(done.result.destinations[0].copied_bytes, 0);
     assert!(store.list().unwrap().is_empty());
+    assert!(store.begin(id, &plan).is_err());
+    let id = "ingest-3";
     drop(store.begin(id, &plan).unwrap());
-    let file = dir.join("ingest-2.pending");
+    let file = dir.join("ingest-3.pending");
     let mut snapshot: serde_json::Value =
         serde_json::from_slice(&fs::read(&file).unwrap()[32..]).unwrap();
     snapshot["version"] = serde_json::json!(999);
@@ -1548,4 +1585,133 @@ fn manual_eject_rechecks_proofs_and_rejects_changed_mirror() {
     assert!(super::engine::recheck_eject(&job, "a", &AtomicBool::new(true)).is_err());
     fs::write(mirror.join(&plan.items[0].target_relative), b"changed").unwrap();
     assert!(super::engine::recheck_eject(&job, "a", &cancel).is_err());
+}
+
+#[test]
+fn handoff_archive_restores_only_verified_missing_files() {
+    use super::{
+        history::{audit, Check},
+        recovery::Store,
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("stores");
+    let id = "ingest-archived";
+    let plan = recovery_fixture(temp.path());
+    let store = Store::open(dir.clone()).unwrap();
+    let tracked = store.begin(id, &plan).unwrap();
+    let pending = dir.join(format!("{id}.pending"));
+    let snapshot = fs::read(&pending).unwrap();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let mut job = execute_ingest_plan(id.into(), &tracked, cancel.clone(), None).unwrap();
+    store.finish(&mut job);
+    assert!(!pending.exists());
+    fs::write(&pending, &snapshot).unwrap();
+    assert!(store.preview(id, &cancel).is_err());
+    assert!(
+        store.list().unwrap().is_empty(),
+        "{:?}",
+        job.result.warnings
+    );
+    let second = temp.path().join("second");
+    fs::create_dir(&second).unwrap();
+    let later = store
+        .begin("ingest-later", &recovery_fixture(&second))
+        .unwrap();
+    let mut other =
+        execute_ingest_plan("ingest-later".into(), &later, cancel.clone(), None).unwrap();
+    store.finish(&mut other);
+    drop(store);
+    let store = Store::open(dir).unwrap();
+    assert_eq!(store.records().unwrap().len(), 2);
+    let primary = plan.primary_root.join(&plan.items[0].target_relative);
+    let before = primary.metadata().unwrap().modified().unwrap();
+    let mirror = plan.secondary_root.as_ref().unwrap();
+    let req = Check {
+        id: id.into(),
+        role: "secondary".into(),
+        source: "replica".into(),
+        ..Default::default()
+    };
+    let run = |r: &Check, key: Option<&str>| audit(&store, None, r, key, &cancel, |_| {});
+    let first = run(&req, None).unwrap();
+    assert_eq!((first.verified, first.excluded), (3, 1));
+    for item in &plan.items[..2] {
+        fs::remove_file(mirror.join(&item.target_relative)).unwrap();
+    }
+    let conflict = mirror.join(&plan.items[2].target_relative);
+    let mut bytes = fs::read(&conflict).unwrap();
+    let mid = bytes.len() / 2;
+    bytes[mid] ^= 1;
+    let stamp = conflict.metadata().unwrap().modified().unwrap();
+    fs::write(&conflict, &bytes).unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&conflict)
+        .unwrap()
+        .set_modified(stamp)
+        .unwrap();
+    let p = run(&req, None).unwrap();
+    assert_eq!((p.repairable, p.missing, p.conflicts), (2, 2, 1));
+    let offline = temp.path().join("offline");
+    fs::rename(mirror, &offline).unwrap();
+    fs::create_dir(mirror).unwrap();
+    assert!(run(&req, Some(&p.token)).is_err());
+    assert_eq!(run(&req, None).unwrap().repairable, 0);
+    fs::remove_dir(mirror).unwrap();
+    fs::rename(offline, mirror).unwrap();
+    let path = mirror.join(&plan.items[0].target_relative);
+    fs::write(&path, b"late").unwrap();
+    assert!(run(&req, Some(&p.token)).is_err());
+    assert_eq!(fs::read(&path).unwrap(), b"late");
+    fs::remove_file(path).unwrap();
+    let exported = temp.path().join("audit.cadris-check");
+    store.export_checklist(id, &exported).unwrap();
+    assert!(!fs::read_to_string(&exported)
+        .unwrap()
+        .contains("source_relative"));
+    let contents = fs::read_to_string(&exported).unwrap();
+    let (_, json) = contents.split_once('\n').unwrap();
+    let redacted: serde_json::Value = serde_json::from_str(json).unwrap();
+    assert_eq!(redacted["sources"], serde_json::json!([]));
+    assert!(redacted.get("selection").is_none());
+    for target in redacted["targets"].as_array().unwrap() {
+        assert_eq!(target["root"], "");
+        assert!(target["identity"].is_null());
+        assert!(target["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|item| item.get("source").is_none() && item.get("other").is_none()));
+    }
+    let mut ext = Check {
+        imported: Some(exported.to_string_lossy().into_owned()),
+        secondary: mirror.to_string_lossy().into_owned(),
+        ..req.clone()
+    };
+    assert!(run(&ext, None).is_err());
+    ext.source.clear();
+    assert_eq!(run(&ext, None).unwrap().missing, 2);
+    let p = run(&req, None).unwrap();
+    let done = run(&req, Some(&p.token)).unwrap();
+    assert_eq!((done.verified, done.repaired, done.conflicts), (2, 2, 1));
+    assert_eq!(primary.metadata().unwrap().modified().unwrap(), before);
+    assert_eq!(fs::read(conflict).unwrap(), bytes);
+    assert_eq!(run(&req, None).unwrap().repairable, 0);
+    let other_req = Check {
+        id: "ingest-later".into(),
+        ..req.clone()
+    };
+    assert_eq!(run(&other_req, None).unwrap().verified, 3);
+    let fresh = temp.path().join("fresh");
+    let new = Check {
+        secondary: fresh.to_string_lossy().into_owned(),
+        new_copy: true,
+        ..req.clone()
+    };
+    assert_eq!(run(&new, None).unwrap().unchecked, 3);
+    fs::create_dir(fresh).unwrap();
+    let p = run(&new, None).unwrap();
+    assert_eq!(run(&new, Some(&p.token)).unwrap().repaired, 3);
+    cancel.store(true, std::sync::atomic::Ordering::Release);
+    assert_eq!(run(&req, None).unwrap().unchecked, 3);
 }

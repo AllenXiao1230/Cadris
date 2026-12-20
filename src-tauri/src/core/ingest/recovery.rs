@@ -209,7 +209,7 @@ fn roots(plan: &BuiltIngestPlan) -> Result<Vec<DirectoryId>> {
 }
 
 pub struct Store {
-    dir: PathBuf,
+    pub(super) dir: PathBuf,
 }
 fn valid_id(id: &str) -> bool {
     id.starts_with("ingest-")
@@ -237,7 +237,7 @@ impl Store {
             .map_err(|e| format!("無法取得備份鎖，請檢查其他視窗：{e}"))?;
         Ok(file)
     }
-    fn file(&self, id: &str) -> Result<PathBuf> {
+    pub(super) fn file(&self, id: &str) -> Result<PathBuf> {
         if !valid_id(id) {
             return Err("無效的批次識別碼".into());
         }
@@ -248,6 +248,13 @@ impl Store {
     }
     pub fn begin(&self, id: &str, plan: &BuiltIngestPlan) -> Result<BuiltIngestPlan> {
         let target = self.file(id)?;
+        if target
+            .with_extension("completed")
+            .try_exists()
+            .map_err(io)?
+        {
+            return Err("批次已完成".into());
+        }
         if plan.items.is_empty() || plan.summary.spaces.iter().any(|s| !s.sufficient) {
             return Err("無可執行的備份計畫".into());
         }
@@ -343,6 +350,9 @@ impl Store {
             else {
                 continue;
             };
+            if self.archive(id).is_ok() {
+                continue;
+            }
             jobs.push(match self.read(id) {
                 Ok((s, _)) => PendingJob {
                     job_id: id.into(),
@@ -390,6 +400,12 @@ impl Store {
         }
         fs::remove_file(path).map_err(io)
     }
+    fn archive_complete(&self, id: &str) -> Result<()> {
+        let (s, _) = self.read(id)?;
+        let archive = super::history::Archive::capture(id, s.created_at, &s.roots, &s.plan)?;
+        archive.persist(&self.file(id)?.with_extension("completed"))?;
+        self.forget(id)
+    }
     pub fn finish(&self, job: &mut CompletedJobRecord) {
         let result = &mut job.result;
         if !result.cancelled
@@ -397,7 +413,7 @@ impl Store {
             && result.warnings.is_empty()
             && result.copied_files == result.total_files
         {
-            if let Err(e) = self.forget(&result.job_id) {
+            if let Err(e) = self.archive_complete(&result.job_id) {
                 result.warnings.push(e);
                 result.safe_to_eject_sources.clear();
                 result.partial_verified_sources.clear();
@@ -414,6 +430,9 @@ impl Store {
     }
 
     fn rebuild(&self, id: &str, cancel: &AtomicBool) -> Result<(BuiltIngestPlan, RecoveryPreview)> {
+        if self.archive(id).is_ok() {
+            return Err("此批次已完成，請至歷史批次復查".into());
+        }
         check_cancel(cancel)?;
         let hash_cancelable = |path: &Path| file_blake3_hex_checked(path, || check_cancel(cancel));
         let (s, hash) = self.read(id)?;

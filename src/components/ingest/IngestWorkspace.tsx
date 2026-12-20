@@ -1,3 +1,4 @@
+import { CopyAuditDialog } from "../dialogs/CopyAuditDialog";
 import type { IngestModel } from "../../hooks/useIngest";
 import { useDialogFocus } from "../../hooks/useDialogFocus";
 import { formatStorageBytes } from "../../lib/format";
@@ -135,6 +136,7 @@ export function IngestWorkspace({ model: m, onSwitchToCull }: { model: IngestMod
             m.planning ? "正在計算備份範圍…" : "選擇來源與主目的地以開始備份"}
         </span>
       </div>}
+      {!running && <button disabled={m.creatingFolder} aria-haspopup="dialog" onClick={()=>m.setPanel("history")}>歷史批次</button>}
       {!running && <button disabled={m.creatingFolder} aria-haspopup="dialog"
         className={m.pending.length || m.pendingError ? "recovery-trigger" : undefined}
         onClick={() => { m.backToPending(); void m.refreshPending(); m.setPanel("recovery"); }}>
@@ -146,6 +148,6 @@ export function IngestWorkspace({ model: m, onSwitchToCull }: { model: IngestMod
           開始備份{plan && "（" + plan.toCopyCount + " 檔）"}
         </button>}
     </footer>
-    {m.panel && <Drawer model={m} />}
+    {m.panel==="history" ? <CopyAuditDialog onBusy={m.setCheckingRecovery} onClose={()=>m.setPanel(null)}/> : m.panel && <Drawer model={m} />}
   </section>;
 }

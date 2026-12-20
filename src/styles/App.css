@@ -2726,3 +2726,38 @@ fieldset.proofing-form-grid { padding: 0; margin: 0; border: 0; min-width: 0; }
 
 .cd-progress { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; padding: 12px 18px; color: var(--muted); }
 .cd-progress progress { flex: 1 1 100px; accent-color: var(--accent); min-width: 80px; }
+
+.handoff-dialog, .copy-audit { overflow-wrap: anywhere; width: min(570px, 94vw); }
+.handoff-dialog section, .copy-audit section { border-top: 1px solid var(--border); padding-block: 12px; }
+.handoff-dialog section p, .copy-audit p { margin-block: 6px; }
+.handoff-dialog section > button { margin-inline-start: 12px; }
+.handoff-dialog ul, .copy-audit ul { padding-inline-start: 18px; max-height: 23vh; overflow: auto; }
+.handoff-dialog summary { cursor: pointer; color: var(--accent); }
+.copy-audit { width: min(820px, 94vw); font-size: 14px; }
+.copy-audit fieldset { border: 0; margin: 10px 0; padding: 0; min-width: 0; }
+.audit-path { display:grid; grid-template-columns: auto minmax(0,1fr) auto; align-items:center; gap:12px; padding:8px 0; border-top:1px solid var(--border); }
+.audit-path span, .copy-audit li div { color: var(--muted); }
+.audit-line { display:flex; flex-wrap:wrap; align-items:center; gap:10px; margin-block:8px; }
+.audit-line select { padding:6px; max-width:min(300px,60vw); background:var(--field); color:var(--ink); border:1px solid var(--border); border-radius:6px; }
+.copy-audit li { padding-block: 5px; line-height:1.5; }
+.copy-audit h4 { margin: 0; font-size: 15px; }
+.copy-audit button:disabled { opacity: .6; }
+.handoff-dialog .dialog-actions, .copy-audit .dialog-actions { flex-wrap:wrap; }
+
+.copy-audit :is(.audit-path,.audit-line) button:not(.primary), .handoff-dialog section > button {
+  border: 1px solid var(--border); border-radius: 999px; font-weight: 600; background: var(--control);
+  color: var(--ink); cursor: pointer; padding: 7px 12px;
+}
+.copy-audit .dialog-actions, .handoff-dialog > div > .dialog-actions, .reviewed-sync-dialog > div > .dialog-actions {
+  position: sticky; bottom: 0; padding-block: 10px; margin-bottom: -12px;
+  background: color-mix(in srgb, var(--app-background) 91%, var(--ink));
+}
+.copy-audit, .handoff-dialog, .reviewed-sync-dialog { scroll-padding-block-end: 70px; }
+
+.copy-audit button.primary,
+.copy-audit button.primary:hover:not(:disabled) {
+  appearance: none;
+  background: var(--accent);
+  color: var(--on-accent);
+  border-color: var(--border-strong);
+}

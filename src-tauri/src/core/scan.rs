@@ -8,7 +8,6 @@ use crate::{
         geo::{parse_exif_gps, reverse_geocode_offline},
         makernotes::parse_makernotes,
         paths::{collect_photo_candidates, worker_count},
-        sync::flush_native_sync_queue_detached,
         thumbnails::{
             build_thumbnail, foreground_thumbnails_active, has_cached_thumbnail,
             warmup_worker_count,
@@ -927,7 +926,6 @@ pub fn scan_library_worker(
             read_decision_extras(connection)?,
         ))
     })?;
-    let _ = flush_native_sync_queue_detached(&db, &root, 64, false);
 
     let mut photos = Vec::with_capacity(candidates.len());
     for candidate in &candidates {

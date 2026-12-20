@@ -419,6 +419,7 @@ export function useReviewActions({
     rating,
     applyColorLabel,
     savePhotoNote,
+    draftCount: () => drafts.current.size,
     flushNotes,
     markBurstBest,
     restoreHistory,

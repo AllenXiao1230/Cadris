@@ -3,10 +3,7 @@ use crate::{
     core::{
         db::DbState,
         delivery,
-        export::{
-            import_external_decisions_impl, read_export_rows, read_xmp_rows,
-            sync_inplace_xmp_sidecars, write_export_rows,
-        },
+        export::{import_external_decisions_impl, read_export_rows, write_export_rows},
         midi::MidiState,
         paths::{cache_directory, library_photo_path},
         proofing::export_proofing_pack_impl,
@@ -248,30 +245,13 @@ pub async fn sync_xmp_sidecars(
     include_named_people: Option<bool>,
 ) -> Result<XmpSyncResult, String> {
     let db = db.task(std::path::Path::new(&root))?;
-    let include_people = include_named_people.unwrap_or(false);
     run_blocking(move || {
-        let root_path = PathBuf::from(&root);
-        static XMP_WRITER: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        let _writer = XMP_WRITER.lock().map_err(|_| "XMP 寫入狀態無法使用")?;
-        let rows = db.with_manifest(&root_path, |connection, _| {
-            read_xmp_rows(connection, relative_paths.as_deref(), include_people)
-        })?;
-        crate::core::portable::verify_sources(
+        crate::core::handoff::sync(
             &db,
-            &root_path,
-            rows.iter()
-                .filter(|r| {
-                    relative_paths.is_some()
-                        || r.decision != "unreviewed"
-                        || r.rating > 0
-                        || r.color_label != "none"
-                        || !r.note.is_empty()
-                        || !r.keywords.is_empty()
-                        || r.iptc != crate::models::PhotoIptc::default()
-                })
-                .map(|r| &r.relative_path),
-        )?;
-        sync_inplace_xmp_sidecars(&root_path, rows, relative_paths.is_some())
+            std::path::Path::new(&root),
+            relative_paths.as_deref(),
+            include_named_people.unwrap_or(false),
+        )
     })
     .await
 }
@@ -427,15 +407,29 @@ pub async fn open_in_external_editor(
 }
 
 #[tauri::command]
+pub async fn preview_reviewed_items(
+    db: State<'_, DbState>,
+    root: String,
+    keep: usize,
+    reject: usize,
+) -> Result<crate::core::review_delivery::Preview, String> {
+    let db = db.task(Path::new(&root))?;
+    run_blocking(move || crate::core::review_delivery::preview(&db, Path::new(&root), keep, reject))
+        .await
+}
+#[tauri::command]
 pub async fn sync_reviewed_items(
+    token: String,
     db: State<'_, DbState>,
     root: String,
     keep: usize,
     reject: usize,
 ) -> Result<crate::core::review_delivery::DeliveryResult, String> {
     let db = db.task(Path::new(&root))?;
-    run_blocking(move || crate::core::review_delivery::deliver(&db, Path::new(&root), keep, reject))
-        .await
+    run_blocking(move || {
+        crate::core::review_delivery::deliver(&db, Path::new(&root), keep, reject, &token)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -502,7 +496,7 @@ pub async fn repair_native_sync(
                 connection
                     .execute(
                         "INSERT INTO native_sync_queue(relative_path, decision, color_label, queued_at, attempts, last_error)
-                         SELECT relative_path, decision, color_label, unixepoch(), 0, NULL FROM decisions
+                         SELECT relative_path, decision, color_label, unixepoch(), 0, NULL FROM decisions WHERE true
                          ON CONFLICT(relative_path) DO UPDATE SET decision = excluded.decision, color_label = excluded.color_label, queued_at = excluded.queued_at, attempts = 0, last_error = NULL",
                         [],
                     )

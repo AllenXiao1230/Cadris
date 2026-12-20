@@ -1,6 +1,7 @@
 pub mod browse;
 pub mod datetime;
 pub mod engine;
+pub mod history;
 pub mod planner;
 pub mod recovery;
 #[cfg(test)]
@@ -31,6 +32,7 @@ impl Drop for ActiveJob<'_> {
 
 #[derive(Default)]
 pub struct IngestState {
+    pub(crate) audit_token: Mutex<Option<String>>,
     next_id: AtomicU64,
     pub(crate) listing: Mutex<Option<browse::ListingAccess>>,
     pub(crate) grid_cache: Mutex<Option<browse::GridCache>>,
@@ -51,6 +53,9 @@ impl IngestState {
     }
 
     pub fn reserve_scan(&self) -> String {
+        if let Ok(mut guard) = self.audit_token.lock() {
+            guard.take();
+        }
         let token = self.next_token("scan");
         if let Ok(mut slot) = self.latest_scan.lock() {
             *slot = (token.clone(), None);
@@ -114,6 +119,9 @@ impl IngestState {
     }
 
     pub fn cancel_active_job(&self) -> bool {
+        if let Ok(mut token) = self.audit_token.lock() {
+            token.take();
+        }
         if let Ok(guard) = self.active_cancel.lock() {
             if let Some(flag) = guard.as_ref() {
                 flag.store(true, Ordering::Relaxed);

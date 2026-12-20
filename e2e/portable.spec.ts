@@ -40,7 +40,7 @@ test.beforeEach(async ({ page }) => {
       if (name === "close_library") {
         if (document.body.dataset.fail === "yes") throw Error("磁碟忙碌");
         document.body.dataset.closed = "yes";
-        return;
+        return invoke(name,args);
       }
       return invoke(name, args);
     };

@@ -76,6 +76,34 @@ fn retry_rebinds_drive_and_refuses_an_incomplete_or_altered_destination() {
         ("done", 2, 4)
     );
     assert!(done.issues.is_empty());
+    use crate::core::ingest::{
+        history::{audit, Check},
+        recovery::Store,
+    };
+    let store = Store::open(temp.path().join("history")).unwrap();
+    let req = Check {
+        id: done.id,
+        role: "primary".into(),
+        library: Some(moved.to_string_lossy().into_owned()),
+        source: "original".into(),
+        ..Default::default()
+    };
+    let run = |key: Option<&str>| {
+        audit(
+            &store,
+            Some(&db),
+            &req,
+            key,
+            &std::sync::atomic::AtomicBool::new(false),
+            |_| {},
+        )
+        .unwrap()
+    };
+    assert_eq!(run(None).verified, 2);
+    fs::remove_file(dest.join("b.jpg")).unwrap();
+    let preview = run(None);
+    assert_eq!(run(Some(&preview.token)).repaired, 1);
+    assert_eq!(fs::read(dest.join("b.jpg")).unwrap(), b);
 }
 
 #[test]

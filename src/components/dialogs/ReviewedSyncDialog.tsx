@@ -1,3 +1,4 @@
+import type {SyncPreview} from "../../lib/continuity";
 import { useLayoutEffect, useRef, useState } from "react";
 import { tauriApi } from "../../lib/tauriApi";
 import type { NativeSyncStatus, ReviewedSyncResult } from "../../types/photo";
@@ -16,6 +17,18 @@ export function ReviewedSyncDialog({ root, keep, reject, explorer, onStatus, onC
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<ReviewedSyncResult>();
   const [error, setError] = useState("");
+  const [preview,setPreview] = useState<SyncPreview>();
+  const [refresh,setRefresh] = useState(0);
+  const [page,setPage] = useState(0);
+  useLayoutEffect(() => {
+    let active=true;
+    setPreview(undefined);
+    setPage(0);
+    void tauriApi.previewReviewedItems(root,keep,reject).then(value=>{
+      if(active) setPreview(value);
+    }).catch(reason=>{if(active) setError(String(reason));});
+    return () => {active=false;};
+  },[root,keep,reject,refresh]);
   const cleanup = keep + reject === 0;
   const summary = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -30,15 +43,18 @@ export function ReviewedSyncDialog({ root, keep, reject, explorer, onStatus, onC
 
   async function sync() {
     if (busy) return;
+    if(!preview?.token){setError("");setRefresh(n=>n+1);return;}
     setBusy(true);
     setError("");
     setResult(undefined);
     try {
-      const next = await tauriApi.syncReviewedItems(root, keep, reject);
+      const next = await tauriApi.syncReviewedItems(root, keep, reject,preview.token);
       const status = await tauriApi.nativeSyncStatus(root).catch(() => null);
       if (status) onStatus(status);
       setResult(next);
+      if(next.failed) setRefresh(n=>n+1);
     } catch (cause) {
+      setPreview(undefined);
       setError(String(cause));
     } finally {
       setBusy(false);
@@ -74,6 +90,16 @@ export function ReviewedSyncDialog({ root, keep, reject, explorer, onStatus, onC
             <p>重新同步會移除已過期的捷徑，保留手動修改的捷徑。</p>
           </> : <p>將旗標、星等和色標寫入原檔的 Finder 標籤，保留其他標籤和影像內容。</p>}
         </>}
+        {!busy && !preview && !error && <p>正在讀取目前裝置的同步狀態…</p>}
+        {preview && !busy && (!result || result.failed>0) && <>
+          <strong>本次差異</strong>
+          <p>{["新增","變更","移除","無需更新","衝突","不可用"].map(action=>action+" "+preview.rows.filter(r=>r.action===action).length).join(" · ")}</p>
+          <ul aria-label="同步差異">{preview.rows.slice(page*50,page*50+50).map((row,i)=>
+            <li key={i}><strong>{row.action}</strong> {row.path} · {row.detail}</li>)}</ul>
+          {preview.rows.length>50 && <div className="dialog-actions">
+            <button disabled={!page} onClick={()=>setPage(page-1)}>上一頁</button>
+            <button disabled={(page+1)*50>=preview.rows.length} onClick={()=>setPage(page+1)}>下一頁</button></div>}
+        </>}
         <div role="status" ref={summary} tabIndex={-1}>
           {error && <p role="alert" className="ingest-danger-text">{error}</p>}
           {busy && <p>核對來源並同步中，請保持圖庫連線…</p>}
@@ -93,8 +119,8 @@ export function ReviewedSyncDialog({ root, keep, reject, explorer, onStatus, onC
           <button disabled={busy} onClick={onClose}>{result ? "關閉" : "取消"}</button>
           {explorer && result && <button onClick={() => void openFolder()}>開啟捷徑資料夾</button>}
           {(!result || result.failed > 0) && (
-            <button disabled={busy} className="primary" onClick={() => void sync()}>
-              {busy ? "同步中…" : result || error ? "重試" : cleanup ? (explorer ? "清除舊捷徑" : "清除舊旗標") : "開始同步"}
+            <button disabled={busy || (!preview?.token && !error)} className="primary" onClick={() => void sync()}>
+              {busy ? "同步中…" : error && !preview ? "重新預覽" : result || error ? "重試" : cleanup ? (explorer ? "清除舊捷徑" : "清除舊旗標") : "開始同步"}
             </button>
           )}
         </div>

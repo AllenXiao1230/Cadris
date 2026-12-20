@@ -8,6 +8,7 @@ export async function installCadrisTauriMock(page: Page) {
       { path: `${root}/two.RAF`, relativePath: "two.RAF", name: "two.RAF", extension: "RAF", size: 1000, modifiedAt: 1, camera: "FUJIFILM X-T5", lens: "XF 35mm F1.4", decision: "unreviewed", rating: 0 },
       { path: `${root}/three.JPG`, relativePath: "three.JPG", name: "three.JPG", extension: "JPG", size: 1000, modifiedAt: 1, camera: "Sony A7IV", lens: "FE 85mm F1.8", colorSpace: "Adobe RGB", decision: "unreviewed", rating: 0 },
     ];
+    let revision = 1;
     let callbackId = 0;
     const callbacks = new Map<number, (event: { event: string; payload: unknown }) => void>();
     const eventListeners = new Map<string, number[]>();
@@ -122,10 +123,14 @@ export async function installCadrisTauriMock(page: Page) {
         if (command === "update_review_session") { state.sessionWrites.push(Boolean(args?.paused)); return { id: "session", reviewedCount: 0, totalCount: photos.length, pausedAt: args?.paused ? 1 : undefined }; }
         if (command === "save_ratings_batch") { state.ratingWrites.push({ paths: args?.relativePaths ?? [], rating: args?.rating ?? 0 }); return undefined; }
         if (command === "save_color_labels_batch" || command === "save_photo_note") return undefined;
+        if (command === "handoff_status") return {libraryId:"library-id", mount:"disk", revision, wasDirty:false, device:"",closedAt:null,reviewed:2,total:3,finder:0,shortcuts:0,deliveries:0,bulk:null,xmp:[]};
+        if (command === "preview_reviewed_items") return {token:"preview",rows:[]};
+        if (command === "list_backup_history") return [];
         if (command === "sync_xmp_sidecars") return { written: 1, skipped: 2, failed: [] };
         if (command === "copy_picks_to_folder") return { copied: 1, skipped: 0, renamed: 0, failed: [] };
         if (command === "import_external_decisions") return { imported: 1, skipped: 0 };
-        if (command === "close_library" || command === "watch_library") return undefined;
+        if (command === "close_library") { revision++; return undefined; }
+        if (command === "watch_library") return undefined;
         if (command === "plugin:event|listen") {
           const event = args?.event ?? "";
           const handler = args?.handler;

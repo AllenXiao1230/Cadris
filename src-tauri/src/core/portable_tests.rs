@@ -150,7 +150,7 @@ fn ssd_failed_close_does_not_release_writer_and_bad_session_rolls_back() {
 fn ssd_v15_backup_is_consistent_and_upgrade_is_repeatable() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    open_manifest(root).unwrap().execute_batch("DROP TABLE portable_resume; DROP TABLE portable_library;
+    open_manifest(root).unwrap().execute_batch("DROP TRIGGER temp.queue_xmp_INSERT; DROP TRIGGER temp.queue_xmp_UPDATE; DROP TABLE portable_resume; DROP TABLE portable_library;
         DROP TABLE portable_photos; PRAGMA user_version=15;
         INSERT INTO decisions(relative_path,decision,rating,updated_at) VALUES('old.jpg','keep',4,1)").unwrap();
     for _ in 0..2 {

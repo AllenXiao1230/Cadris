@@ -88,7 +88,7 @@ export function useIngest({
   const [activeDestRole, setActiveDestRole] = useState<DestinationRole>("primary");
   const [destCwd, setDestCwd] = useState("");
   const [viewStyle, setViewStyle] = useState<"list" | "grid">("list");
-  const [panel, setPanel] = useState<"rules" | "results" | "recovery" | null>(null);
+  const [panel, setPanel] = useState<"rules" | "results" | "recovery" | "history" | null>(null);
   const [pending, setPending] = useState<PendingIngest[]>([]);
   const [pendingError, setPendingError] = useState("");
   const [recovering, setRecovering] = useState<PendingIngest | null>(null);
@@ -659,7 +659,7 @@ export function useIngest({
     scanResult,
     planning,
     planSummary: running && !lastResult && !resumed ? preview?.summary ?? null : planSummary,
-    pending, pendingError, refreshPending, recovering, checkingRecovery, recovery, recoveryError,
+    pending, pendingError, refreshPending, recovering, checkingRecovery, setCheckingRecovery, recovery, recoveryError,
     inspectJob, resumeJob, forgetJob, resumed,
     backToPending: () => { setRecovery(null); setRecovering(null); setRecoveryError(""); },
     creatingFolder, setCreatingFolder, refreshPlan: () => setPlanRevision(n => n + 1),

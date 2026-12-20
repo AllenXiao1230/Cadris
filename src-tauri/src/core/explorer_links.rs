@@ -151,6 +151,114 @@ fn group_dir(base: &Path, group: &str) -> Result<PathBuf, String> {
     ensure_destination_parent(base, Path::new(group))
 }
 
+fn validate_name(name: &str) -> Result<(), String> {
+    let valid_suffix = name
+        .strip_suffix(".lnk")
+        .and_then(|s| s.rsplit_once(" · "))
+        .is_some_and(|(_, key)| key.len() == 12 && key.bytes().all(|b| b.is_ascii_hexdigit()));
+    if !valid_suffix || name.contains(['/', '\\', ':', '\0']) {
+        return Err("捷徑名稱無效".into());
+    }
+    Ok(())
+}
+
+pub(super) fn differences(
+    db: &DbState,
+    root: &Path,
+    entries: &[Entry],
+) -> Result<Vec<super::Diff>, String> {
+    use super::Diff;
+    let mut previous = load_links(db, root)?;
+    let mut rows = Vec::new();
+    let inspect = |group: &str, name: &str, known: Option<&String>| -> Result<bool, String> {
+        if !matches!(group, KEEP | REJECT) {
+            return Err("無效捷徑分類".into());
+        }
+        validate_name(name)?;
+        let mut path = root.canonicalize().map_err(|e| e.to_string())?;
+        for part in [DIRECTORY, group] {
+            path.push(part);
+            match path.symlink_metadata() {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+                Ok(meta)
+                    if meta.file_type().is_dir()
+                        && path.canonicalize().is_ok_and(|p| p == path) => {}
+                _ => return Err("無法核對捷徑資料夾".into()),
+            }
+        }
+        owned(&path.join(name), known)
+    };
+    let mut additions = BTreeMap::new();
+    let mut incomplete = false;
+    for item in entries {
+        let target = match item.source(root) {
+            Ok(v) => v,
+            Err(detail) => {
+                incomplete = true;
+                rows.push(Diff {
+                    path: item.relative.clone(),
+                    action: "不可用",
+                    detail,
+                });
+                continue;
+            }
+        };
+        let group = if item.decision == "keep" {
+            KEEP
+        } else {
+            REJECT
+        };
+        let name = shortcut_name(item, &target);
+        let old = previous.remove(&(group.to_owned(), name.clone()));
+        let mut detail = format!("{group}/{name}");
+        let action = match inspect(group, &name, old.as_ref()) {
+            Ok(true) => "無需更新",
+            Ok(false) => {
+                if let Some((_, key)) = name.rsplit_once(" · ") {
+                    additions.insert(key.to_string(), rows.len());
+                }
+                "新增"
+            }
+            Err(e) => {
+                incomplete = true;
+                detail.push_str(&e);
+                "衝突"
+            }
+        };
+        rows.push(Diff {
+            path: item.relative.clone(),
+            action,
+            detail,
+        });
+    }
+    for ((group, name), hash) in previous {
+        let path = format!("{group}/{name}");
+        let (action, detail) = match inspect(&group, &name, Some(&hash)) {
+            Err(e) => ("衝突", e),
+            Ok(false) => ("無需更新", "舊捷徑已不存在".into()),
+            Ok(true) if incomplete => ("不可用", "部分項目無法核對，暫不清除".into()),
+            Ok(true) => {
+                if let Some(index) = name
+                    .rsplit_once(" · ")
+                    .and_then(|(_, k)| additions.remove(k))
+                {
+                    let row = &mut rows[index];
+                    row.action = "變更";
+                    row.detail = format!("{path} → {}", row.detail);
+                    continue;
+                }
+                ("移除", "舊捷徑".into())
+            }
+        };
+        rows.push(Diff {
+            path,
+            action,
+            detail,
+        });
+    }
+    Ok(rows)
+}
+
 pub(super) fn publish(
     db: &DbState,
     root: &Path,
@@ -169,7 +277,7 @@ pub(super) fn publish(
     for item in entries {
         // Check the active manifest identity before writing to a removable drive.
         db.with_manifest(root, |_, _| Ok(()))?;
-        let mut sync = || -> Result<(), String> {
+        let mut sync = || -> Result<bool, String> {
             let target = item.source(root)?;
             let group = if item.decision == "keep" {
                 KEEP
@@ -180,7 +288,7 @@ pub(super) fn publish(
             let old = previous.remove(&(group.to_owned(), name.clone()));
             let link = group_dir(&base, group)?.join(&name);
             if owned(&link, old.as_ref())? {
-                return Ok(());
+                return Ok(false);
             }
             let (tmp, hash) = prepare_link(&target, &link)?;
             // Journal the expected digest first. Missing links are safe to retry.
@@ -194,10 +302,12 @@ pub(super) fn publish(
                 Ok(())
             })?;
             crate::core::paths::persist_temp_path_noclobber(tmp, &link)
+                .map(|_| true)
                 .map_err(|e| format!("未覆寫既有檔案：{e}"))
         };
         match sync() {
-            Ok(()) => result.synced += 1,
+            Ok(true) => result.synced += 1,
+            Ok(false) => {}
             Err(e) => result.failure(&item.relative, e),
         }
     }
@@ -208,15 +318,7 @@ pub(super) fn publish(
     for ((group, name), hash) in previous {
         db.with_manifest(root, |_, _| Ok(()))?;
         let cleanup = || -> Result<bool, String> {
-            let valid_suffix = name
-                .strip_suffix(".lnk")
-                .and_then(|s| s.rsplit_once(" · "))
-                .is_some_and(|(_, key)| {
-                    key.len() == 12 && key.bytes().all(|b| b.is_ascii_hexdigit())
-                });
-            if !valid_suffix || name.contains(['/', '\\', ':', '\0']) {
-                return Err("捷徑名稱無效".into());
-            }
+            validate_name(&name)?;
             let path = group_dir(&base, &group)?.join(&name);
             let exists = owned(&path, Some(&hash))?;
             if exists {
@@ -300,7 +402,7 @@ mod tests {
             assert!(link.to_string_lossy().contains("5星 · 紅色"));
             assert_eq!(target(&link), path);
         }
-        assert_eq!(publish(&db, root, &items).unwrap().synced, 2);
+        assert_eq!(publish(&db, root, &items).unwrap().synced, 0);
         assert_eq!(fs::read_dir(&keep).unwrap().count(), 2);
         // A missing target should leave even the obsolete shortcuts untouched.
         let original = items[0].relative.clone();
@@ -315,7 +417,7 @@ mod tests {
         items[0].rating = 1;
         items[0].color = "purple".into();
         let result = publish(&db, root, &items).unwrap();
-        assert_eq!((result.synced, result.removed), (2, 1));
+        assert_eq!((result.synced, result.removed), (1, 1));
         let path = items[0].source(root).unwrap();
         let edited = reject.join(shortcut_name(&items[0], &path));
         assert!(edited.to_string_lossy().contains("1星 · 紫色"));

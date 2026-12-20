@@ -648,6 +648,7 @@ fn open_local_manifest(location: &super::portable::LibraryLocation) -> Result<Co
         connection.execute_batch(&format!("CREATE TEMP TRIGGER embeddings_{action} AFTER {action} ON main.ai_semantic_embeddings
         BEGIN UPDATE vector_revision SET token=token+1; END;")).map_err(|e|e.to_string())?;
     }
+    super::handoff::init(&connection)?;
     Ok(connection)
 }
 

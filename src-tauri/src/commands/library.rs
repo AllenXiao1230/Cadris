@@ -503,10 +503,38 @@ pub async fn compute_raw_histogram(
 }
 
 #[tauri::command]
-pub async fn close_library(root: String, app: tauri::AppHandle) -> Result<(), String> {
+pub async fn handoff_status(
+    db: tauri::State<'_, DbState>,
+    root: String,
+    auto_xmp: Option<bool>,
+) -> Result<crate::core::handoff::Status, String> {
+    let task = db.task(Path::new(&root))?;
+    run_blocking(move || crate::core::handoff::status(&task, Path::new(&root), auto_xmp)).await
+}
+#[tauri::command]
+pub async fn close_library(
+    root: String,
+    device: Option<String>,
+    app: tauri::AppHandle,
+) -> Result<(), String> {
     use tauri::Manager;
     run_blocking(move || {
         let db = app.state::<DbState>();
+        if let Some(label) = device {
+            let root = Path::new(&root);
+            db.task(root)?.with_manifest(root, |c, _| {
+                c.execute(
+                    "UPDATE session_options SET device=?1",
+                    [label
+                        .chars()
+                        .filter(|ch| !ch.is_control())
+                        .take(32)
+                        .collect::<String>()],
+                )
+                .map_err(|e| e.to_string())?;
+                Ok(())
+            })?;
+        }
         db.close_library(Path::new(&root), || {
             app.state::<LibraryWatchState>().stop()?;
             crate::core::protocol::clear_preview_sources(&app.state::<PreviewState>());

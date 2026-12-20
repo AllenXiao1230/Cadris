@@ -1,3 +1,4 @@
+import type {HandoffStatus,SyncPreview,ArchiveRecord,CheckRequest,CopyAudit} from "./continuity";
 import type { Comparison, AdoptRequest, AdoptChange, DeliveryBatch } from "./clientDelivery";
 import { invoke } from "@tauri-apps/api/core";
 import type {
@@ -66,7 +67,8 @@ export type FeedbackPreview = {
 export const tauriApi = {
   scanLibrary: (root: string, profile: PreviewProfile) =>
     invoke<Photo[]>("scan_library", { root, profile }),
-  closeLibrary: (root: string) => invoke<void>("close_library", { root }),
+  handoffStatus: (root: string, autoXmp?: boolean) => invoke<HandoffStatus>("handoff_status", {root, autoXmp}),
+  closeLibrary: (root: string, device?:string) => invoke<void>("close_library", { root, device }),
   watchLibrary: (root: string) =>
     invoke<void>("watch_library", { root }),
   searchLibrary: (root: string, query: string) =>
@@ -182,8 +184,9 @@ export const tauriApi = {
     invoke<void>("reveal_in_file_manager", { root, relativePath }),
   openInExternalEditor: (root: string, relativePath: string, editorPath?: string | null) =>
     invoke<void>("open_in_external_editor", { root, relativePath, editorPath: editorPath || null }),
-  syncReviewedItems: (root: string, keep: number, reject: number) =>
-    invoke<ReviewedSyncResult>("sync_reviewed_items", { root, keep, reject }),
+  previewReviewedItems: (root:string,keep:number,reject:number) => invoke<SyncPreview>("preview_reviewed_items",{root,keep,reject}),
+  syncReviewedItems: (root: string, keep: number, reject: number, token:string) =>
+    invoke<ReviewedSyncResult>("sync_reviewed_items", { root, keep, reject, token }),
   openReviewedFolder: (root: string) => invoke<void>("open_reviewed_folder", { root }),
   nativeSyncStatus: (root: string) =>
     invoke<NativeSyncStatus>("native_sync_status", { root }),
@@ -294,6 +297,9 @@ export const tauriApi = {
   compareClockSyncShots: (fileA: string, fileB: string) =>
     invoke<ClockSyncCompareResult>("compare_clock_sync_shots", { fileA, fileB }),
   listPendingIngests: () => invoke<PendingIngest[]>("list_pending_ingests"),
+  listBackupHistory: () => invoke<ArchiveRecord[]>("list_backup_history"),
+  exportBackupChecklist: (id:string,destination:string) => invoke<void>("export_backup_checklist",{id,destination}),
+  checkBackupCopies: (request:CheckRequest,token?:string) => invoke<CopyAudit>("check_backup_copies",{request,token}),
   previewIngestRecovery: (jobId: string) => invoke<RecoveryPreview>("preview_ingest_recovery", { jobId }),
   resumeIngestJob: (jobId: string, token: string) => invoke<IngestJobResult>("resume_ingest_job", { jobId, token }),
   forgetPendingIngest: (jobId: string) => invoke<void>("forget_pending_ingest", { jobId }),
