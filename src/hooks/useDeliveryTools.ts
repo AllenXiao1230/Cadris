@@ -105,8 +105,9 @@ export function useDeliveryTools({
         if (libraryGenerationRef.current !== libGen) return;
         setCopyPicksResult(result);
         const summary = `已複製 ${result.copied} 個檔案${result.skipped ? `、略過 ${result.skipped} 個相同檔` : ""}${result.renamed ? `、自動改名 ${result.renamed} 個` : ""}`;
-        setStatus(summary);
-        notify(summary);
+        const status = result.failed.length ? summary + "，另有 " + result.failed.length + " 個檔案失敗，可從交付紀錄補傳。" : summary;
+        setStatus(status);
+        notify(status);
       } catch (error) {
         if (libraryGenerationRef.current === libGen) {
           const message = typeof error === "string" ? error : "無法複製精選照片至指定資料夾。";

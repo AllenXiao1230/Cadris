@@ -1,3 +1,4 @@
+import { DeliveryProgress } from "./DeliveryProgress";
 import { useMemo, useState } from "react";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { useDialogFocus } from "../../hooks/useDialogFocus";
@@ -29,7 +30,6 @@ export function ProofingPackDialog({
   onNotify,
   onClose,
 }: ProofingPackDialogProps) {
-  const dialogRef = useDialogFocus(open, onClose);
   const defaultTitle = useMemo(() => {
     const clean = root.replace(/[\\/]+$/, "");
     const name = clean.split(/[\\/]/).pop();
@@ -72,6 +72,7 @@ export function ProofingPackDialog({
   const effectiveMode: "single-html" | "folder" =
     modeOverride === "auto" ? recommendedMode : modeOverride;
 
+  const dialogRef = useDialogFocus(open, exporting ? undefined : onClose);
   const invalidWatermark = /[^A-Za-z0-9 .·\/:©-]/.test(watermarkText) || watermarkText.length > 48;
 
   async function handleExport() {
@@ -146,7 +147,7 @@ export function ProofingPackDialog({
           </button>
         </div>
         <div className="modal-body">
-          <div className="proofing-form-grid">
+          <fieldset disabled={exporting} className="proofing-form-grid">
             <label>
               匯出範圍
               <select value={scope} onChange={(event) => setScope(event.target.value as ScopeOption)}>
@@ -201,7 +202,7 @@ export function ProofingPackDialog({
                 <option value="folder">資料夾套件（建立獨立子資料夾）</option>
               </select>
             </label>
-          </div>
+          </fieldset>
 
           {error && <p className="proofing-status error" role="alert">{error}</p>}
           {result && (
@@ -211,6 +212,8 @@ export function ProofingPackDialog({
             </p>
           )}
 
+          <p className="modal-subtitle">暫停或中斷後，可從「交付 → 交付紀錄與續傳」繼續製作或重新輸出。</p>
+          {exporting && <DeliveryProgress root={root} />}
           <div className="modal-actions">
             <button type="button" disabled={exporting} onClick={onClose}>
               關閉

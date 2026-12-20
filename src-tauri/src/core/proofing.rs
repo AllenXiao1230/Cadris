@@ -18,7 +18,6 @@ use std::{
 };
 
 const MAX_PROOFING_PHOTOS: usize = 2_000;
-const SINGLE_HTML_RECOMMENDED_LIMIT: usize = 150;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -376,7 +375,7 @@ main{{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap
   <div class="lb-foot">
     <button type="button" id="lb-keep">精選 (Z)</button>
     <div class="stars" id="lb-stars"></div>
-    <input type="text" id="lb-note" class="note-input" placeholder="輸入修圖或挑選備註…">
+    <input type="text" id="lb-note" maxlength="2048" class="note-input" placeholder="輸入修圖或挑選備註…">
   </div>
 </div>
 <script>
@@ -469,6 +468,7 @@ function renderGrid() {{
     note.type = "text";
     note.className = "note-input";
     note.placeholder = "留言備註…";
+    note.maxLength = 2048;
     note.value = e.note || "";
     note.oninput = () => setEntry(item.relativePath, {{ note: note.value }});
     meta.appendChild(nm);
@@ -547,7 +547,7 @@ document.getElementById("btn-export").onclick = () => {{
   const decisions = PACK.items.map((item) => {{
     const e = getEntry(item.relativePath);
     return {{ relativePath: item.relativePath, decision: e.decision, rating: e.rating, note: e.note || "" }};
-  }}).filter((d) => d.decision !== "unreviewed" || d.rating > 0 || (d.note && d.note.trim()));
+  }}); // A second response must also represent deselections and cleared notes.
   const payload = {{ tool: "Cadris Client Proofing Pack", packId: PACK.packId, title: PACK.title, exportedAt: new Date().toISOString(), decisions }};
   const blob = new Blob([JSON.stringify(payload, null, 2)], {{ type: "application/json" }});
   const url = URL.createObjectURL(blob);
@@ -571,15 +571,71 @@ pub fn export_proofing_pack_impl(
     request: ProofingPackRequest,
     db: &DbState,
 ) -> Result<ProofingPackResult, String> {
-    if request.relative_paths.is_empty() {
-        return Err("請至少選取 1 張照片匯出挑片包".into());
+    super::delivery::proof(db, root, request)
+}
+
+fn preview(
+    batch: &super::delivery::Batch<'_>,
+    item: &super::delivery::Item,
+    dir: &Path,
+    edge: u32,
+    watermark: &str,
+) -> Result<(Vec<u8>, PathBuf), String> {
+    batch.source(item)?;
+    let cache_path = |digest: &str| dir.join(format!("{}-{}-{digest}.jpg", batch.id, item.seq));
+    if let Some(hash) = item
+        .checkpoint
+        .as_deref()
+        .filter(|s| s.len() == 64 && s.bytes().all(|v| v.is_ascii_hexdigit()))
+    {
+        let path = cache_path(hash);
+        if path
+            .symlink_metadata()
+            .is_ok_and(|m| m.file_type().is_file() && m.len() <= 16 * 1024 * 1024)
+        {
+            if let Ok(bytes) = fs::read(&path) {
+                if blake3::hash(&bytes).to_hex().as_str() == hash {
+                    batch.record(item, "ready", None, None, None)?;
+                    return Ok((bytes, path));
+                }
+            }
+        }
     }
-    if request.relative_paths.len() > MAX_PROOFING_PHOTOS {
-        return Err(format!(
-            "單次挑片包最多支援 {MAX_PROOFING_PHOTOS} 張照片，請分批匯出"
-        ));
+    let bytes = render_watermarked_jpeg(batch.root, &item.path, edge, watermark, batch.db)?;
+    let digest = blake3::hash(&bytes).to_hex().to_string();
+    let path = cache_path(&digest);
+    let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
+    tmp.write_all(&bytes)
+        .and_then(|_| tmp.as_file().sync_all())
+        .map_err(|e| e.to_string())?;
+    // Only cache files in the private state directory may be replaced.
+    tmp.persist(&path).map_err(|e| e.to_string())?;
+    batch.record(item, "ready", None, Some(&digest), None)?;
+    Ok((bytes, path))
+}
+
+pub(super) fn render_batch(
+    batch: &super::delivery::Batch<'_>,
+) -> Result<ProofingPackResult, String> {
+    let root = batch.root;
+    let db = batch.db;
+    let super::delivery::Options::Proof {
+        mode,
+        title,
+        watermark,
+        edge,
+    } = &batch.options
+    else {
+        return Err("不是挑片包".into());
+    };
+    if batch.items.len() > MAX_PROOFING_PHOTOS
+        || !matches!(mode.as_str(), "folder" | "single-html")
+        || batch.id.len() != 32
+        || !batch.id.bytes().all(|v| v.is_ascii_hexdigit())
+    {
+        return Err("挑片包設定無效".into());
     }
-    let trimmed_dest = request.destination.trim();
+    let trimmed_dest = batch.destination.trim();
     if trimmed_dest.is_empty() || trimmed_dest.contains('\0') {
         return Err("請選擇有效的挑片包輸出位置".into());
     }
@@ -596,13 +652,8 @@ pub fn export_proofing_pack_impl(
         }
     }
 
-    let max_edge = request.max_edge.clamp(640, 1920);
-    let mode = match request.mode.as_str() {
-        "folder" => "folder",
-        "single-html" => "single-html",
-        _ if request.relative_paths.len() > SINGLE_HTML_RECOMMENDED_LIMIT => "folder",
-        _ => "single-html",
-    };
+    let max_edge = (*edge).clamp(640, 1920);
+    let mode = mode.as_str();
     if mode == "single-html" {
         let ext = destination
             .extension()
@@ -613,12 +664,12 @@ pub fn export_proofing_pack_impl(
         }
     }
 
-    let title = if request.title.trim().is_empty() {
+    let title = if title.trim().is_empty() {
         "Cadris 客戶挑片包".to_string()
     } else {
-        request.title.trim().chars().take(120).collect()
+        title.trim().chars().take(120).collect()
     };
-    let watermark = request.watermark_text.trim().to_ascii_uppercase();
+    let watermark = watermark.trim().to_ascii_uppercase();
     if watermark.chars().count() > 48
         || watermark
             .chars()
@@ -627,6 +678,7 @@ pub fn export_proofing_pack_impl(
         return Err("浮水印限 48 字，請使用英文字母、數字、空格及 - . · / : ©".into());
     }
 
+    batch.bind()?;
     let mut items = Vec::new();
     let mut skipped = 0usize;
 
@@ -643,43 +695,37 @@ pub fn export_proofing_pack_impl(
         None
     };
     let images_dir = folder.as_ref().map(|f| f.path().join("images"));
-    let pack_id: String = db.with_manifest(root, |conn, _| {
-        conn.query_row("SELECT lower(hex(randomblob(16)))", [], |r| r.get(0))
-            .map_err(|e| e.to_string())
-    })?;
+    let pack_id = batch.id.clone();
     let mut mappings = Vec::new();
-
-    for rel in &request.relative_paths {
-        let Ok(photo_path) = library_photo_path(root, rel) else {
+    let location = &batch.location;
+    let state =
+        super::paths::ensure_destination_parent(&location.state, Path::new("delivery-previews"))?;
+    let mut cached = Vec::new();
+    let mut failures = 0;
+    for item in &batch.items {
+        batch.check()?;
+        if image_extension(Path::new(&item.original)).is_some_and(|ext| is_video_extension(&ext)) {
             skipped += 1;
-            continue;
-        };
-        if image_extension(&photo_path).is_some_and(|ext| is_video_extension(&ext)) {
-            skipped += 1;
+            batch.record(item, "done", None, None, None)?;
             continue;
         }
-        let digest = crate::core::paths::file_blake3_hex(&photo_path)?;
-        let photo_id = db.with_manifest(root, |conn, _| {
-            let (uuid, expected): (String, Option<String>) = conn
-                .query_row(
-                    "SELECT photo_id,digest FROM portable_photos WHERE relative_path=?1",
-                    [rel],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
-                .map_err(|_| format!("{rel} 尚未建立索引，請重新掃描"))?;
-            if expected.as_deref() != Some(&digest) {
-                return Err(format!("{rel} 來源與圖庫摘要不符，請重新掃描"));
+        let (jpeg, path) = match preview(batch, item, &state, max_edge, &watermark) {
+            Ok(v) => v,
+            Err(e) => {
+                batch.record(item, "failed", None, None, Some(&e))?;
+                failures += 1;
+                continue;
             }
-            Ok(uuid)
-        })?;
-        let jpeg = render_watermarked_jpeg(root, rel, max_edge, &watermark, db)
-            .map_err(|e| format!("{rel}：{e}"))?;
-        let id = items.len() + 1;
-        let name = photo_path
+        };
+        cached.push(path);
+        let id = item.seq as usize;
+        let name = Path::new(&item.original)
             .file_name()
             .and_then(|v| v.to_str())
-            .unwrap_or(rel)
-            .to_string();
+            .ok_or("無效檔名")?
+            .to_owned();
+        let photo_id = item.id.clone();
+        let digest = item.digest.clone();
         let src = if let Some(ref dir) = images_dir {
             let file_name = format!("{id:04}.jpg");
             let img_path = dir.join(&file_name);
@@ -700,6 +746,12 @@ pub fn export_proofing_pack_impl(
         });
     }
 
+    batch.check()?;
+    if failures > 0 {
+        return Err(format!(
+            "{failures} 張照片未完成。已保留進度，請從交付紀錄重試。"
+        ));
+    }
     if items.is_empty() {
         return Err("沒有可匯出的有效照片（影片會自動略過）".into());
     }
@@ -720,11 +772,12 @@ pub fn export_proofing_pack_impl(
         .write_all(html.as_bytes())
         .and_then(|_| draft.as_file().sync_all())
         .map_err(|e| e.to_string())?;
+    batch.check()?;
     db.with_manifest(root, |conn, _| {
         let tx = conn.transaction().map_err(|e| e.to_string())?;
         for (item, photo_id, digest) in mappings {
             tx.execute(
-                "INSERT INTO proof_items(pack,item,photo_id,digest) VALUES(?1,?2,?3,?4)",
+                "INSERT OR IGNORE INTO proof_items(pack,item,photo_id,digest) VALUES(?1,?2,?3,?4)",
                 [&pack_id, &item, &photo_id, &digest],
             )
             .map_err(|e| e.to_string())?;
@@ -736,7 +789,12 @@ pub fn export_proofing_pack_impl(
     if let Some(folder) = folder {
         let _ = folder.keep();
     }
-    let exported = request.relative_paths.len().saturating_sub(skipped);
+    if batch.check().is_ok() {
+        for path in cached {
+            let _ = fs::remove_file(path);
+        }
+    }
+    let exported = batch.items.len().saturating_sub(skipped);
     Ok(ProofingPackResult {
         output_path: output_path.to_string_lossy().into_owned(),
         exported,
@@ -833,6 +891,31 @@ mod tests {
         let jpeg = fs::read(index.parent().unwrap().join("images/0001.jpg")).unwrap();
         assert!(crate::core::color::extract_jpeg_icc_profile(&jpeg).is_some());
         assert!(html.contains("packId"));
+        assert!(!html.contains("filter((d) => d.decision"));
+        let comment = |choice: &str| {
+            let pack = html
+                .split("\"packId\":\"")
+                .nth(1)
+                .unwrap()
+                .split('"')
+                .next()
+                .unwrap();
+            serde_json::json!({"tool":"Cadris Client Proofing Pack","packId":pack,
+                "decisions":[{"relativePath":"1","decision":choice,"rating":0,"note":""}]})
+            .to_string()
+        };
+        db.with_manifest(&lib_dir,|c,_|{
+           c.execute("INSERT INTO library_photos(relative_path,name,extension,size,modified_at,indexed_at) VALUES('shot_01.jpg','shot_01','jpg',1,1,1)",[]).unwrap();
+           for choice in ["keep","unreviewed"]{
+             let raw=comment(choice);
+             let preview=crate::core::export::client_feedback(c,Some(&raw),None)?.unwrap();
+             let confirm=serde_json::to_value(&preview).unwrap();
+             crate::core::export::client_feedback(c,Some(&raw),confirm["token"].as_str())?;
+             let view=crate::core::replies::comparison(c,None)?;
+             assert_eq!(serde_json::to_value(view).unwrap()["rows"][0]["client"]["decision"],choice);
+           }
+           Ok(())
+        }).unwrap();
         drop(db);
 
         let _ = fs::remove_dir_all(&dir);

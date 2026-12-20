@@ -1,3 +1,4 @@
+import type { Comparison, AdoptRequest, AdoptChange, DeliveryBatch } from "./clientDelivery";
 import { invoke } from "@tauri-apps/api/core";
 import type {
   AiModelStatus,
@@ -158,6 +159,17 @@ export const tauriApi = {
       relativePaths: relativePaths ?? null,
       includeNamedPeople: includeNamedPeople ?? false,
     }),
+  clientComparison: (root: string, pack: string | null) =>
+    invoke<Comparison>("client_comparison", { root, pack }),
+  adoptReplies: (root: string, request: AdoptRequest) =>
+    invoke<AdoptChange[]>("adopt_replies", { root, request }),
+  deliveryProgress: (root: string) =>
+    invoke<{ total: number; ready: number; failed: number }>("delivery_progress", { root }),
+  deliveryHistory: (root: string) => invoke<DeliveryBatch[]>("delivery_history", { root }),
+  resumeDelivery: (root: string, id: string, destination: string, reissue: boolean) =>
+    invoke<string>("resume_delivery", { root, id, destination, reissue }),
+  pauseDelivery: (root: string) => invoke<void>("pause_delivery", { root }),
+  openDeliveryFolder: (root: string, id: string) => invoke<void>("open_delivery_folder", { root, id }),
   clientFeedback: (root: string, jsonPath: string | null = null, confirm: string | null = null) =>
     invoke<FeedbackPreview | null>("client_feedback", { root, jsonPath, confirm }),
   importExternalDecisions: (params: {

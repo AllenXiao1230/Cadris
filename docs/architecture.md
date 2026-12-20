@@ -183,6 +183,8 @@ Cadris 採「前端管理檢視與互動狀態、Rust 負責檔案系統與持�
 | `commands::tools` | `export_decisions` | 匯出全圖庫決定為 CSV、JSON 或 `Cadris XMP/` sidecar |
 | `commands::tools` | `copy_picks_to_folder` | 非破壞複製精選檔至目的地（相同檔安全略過、不同檔自動加序號尾碼） |
 | `commands::tools` | `sync_xmp_sidecars` | 原地安全合併寫入同目錄 `.xmp` Sidecar（保留既有 Lightroom／ACR 調色參數） |
+| `commands::tools` | `client_comparison`、`adopt_replies` | 按挑片包比較，核對快照後採用或復原 |
+| `commands::tools` | `delivery_history`、`delivery_progress`、`resume_delivery`、`pause_delivery`、`open_delivery_folder` | 讀取交付紀錄、重綁輸出位置、重試或重新輸出、暫停及開啟既有目錄 |
 | `commands::tools` | `client_feedback` | 預覽、確認、讀取與撤銷最近一次客戶回覆匯入，依挑片包、照片識別及摘要比對 |
 | `commands::decisions` | `save_review_batch` | 以單筆交易寫回比較、AI 套用、配對備註或混合復原 |
 | `commands::tools` | `import_external_decisions` | 從同目錄 `.xmp`、macOS Finder 標籤或 JSON 安全匯入既有決定（預設僅補齊未審） |
@@ -283,6 +285,13 @@ Cadris 採「前端管理檢視與互動狀態、Rust 負責檔案系統與持�
 - `portable_library` 保存圖庫 ID、交接修訂及未正常關閉標記。`portable_photos` 為各相對路徑分配隨機照片 ID，另記錄可取得的完整 BLAKE3。無變動檔案沿用索引。遇到改名或移動，取樣只用來尋找候選，唯一候選且有舊完整雜湊可核對才自動移轉。從舊版帶入的取樣紀錄不足時需人工確認。
 - `update_review_session` 可附帶 device 和 workspace。後端在同一筆交易中保存工作階段、當前照片 ID 和帶版本的顯示設定至 `portable_resume`。讀取時以照片 ID 反查路徑。一般設定使用本機顯示名稱，不自動讀取主機名稱或帳號。暫停或尚未選擇接續方式時不以首頁位置覆蓋原紀錄。
 - 資料庫升級前透過 SQLite 備份介面在相同資料目錄保存一致性副本。開啟圖庫持有 `review.lock` 的作業系統鎖，正常交接前停止接收新任務並等待背景工作、預覽讀取與縮圖完成。檢查圖庫目錄身分、執行 WAL checkpoint、停止檔案監看、釋放預覽授權及關閉連線。失敗需重試，成功也須另由作業系統退出磁碟。
+
+## 客戶交付與重試
+
+- `core/delivery.rs` 將精選複製與挑片包的選取快照寫入 `delivery_batches` 和 `delivery_items`。以圖庫內照片識別碼、摘要及相對路徑為準，每次寫入都從使用者本次指定的位置開始。批次只有單一執行者，未結案工作顯示為已中斷。
+- `core/proofing.rs` 將預覽暫存在狀態目錄的 `delivery-previews`，完成後清除本次使用的快取。重新開啟先檢查原檔和預覽摘要。另存批次建立新的挑片包身分，舊包的回覆仍能對應。
+- `core/replies.rs` 根據 `proof_items` 和 `client_replies` 比對，交易前後核對預覽版本。採用透過 `write_edits` 共用審片歷程及 Finder 排程，`adoption_undo` 只保存每包最後一次採用的前後值。復原匯入與復原採用分開操作。
+- [v1.8.0 設計與驗收](v1.8.0-client-delivery.md)說明換機、恢復與未來 NAS 的儲存邊界。
 
 ## 資料庫與圖庫安全性
 

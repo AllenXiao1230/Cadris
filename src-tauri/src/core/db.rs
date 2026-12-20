@@ -112,6 +112,7 @@ pub struct DbState {
     access: Arc<Mutex<Option<super::portable::ActiveLibrary>>>,
     updating: Arc<std::sync::atomic::AtomicBool>,
     pub(crate) first_scan: bool,
+    pub(crate) delivery: super::delivery::Worker,
     // A task and its detached workers share a ticket until their last clone exits.
     ticket: Option<Arc<()>>,
     inner: Arc<Mutex<Option<CachedManifest>>>,
@@ -632,6 +633,15 @@ fn open_local_manifest(location: &super::portable::LibraryLocation) -> Result<Co
     CREATE TABLE IF NOT EXISTS proof_items(pack TEXT,item TEXT,photo_id TEXT NOT NULL,digest TEXT NOT NULL,PRIMARY KEY(pack,item));
     CREATE TABLE IF NOT EXISTS client_replies(pack TEXT,item TEXT,decision TEXT,rating INTEGER,note TEXT,PRIMARY KEY(pack,item));
     CREATE TABLE IF NOT EXISTS client_reply_undo(batch TEXT NOT NULL,pack TEXT,item TEXT,decision TEXT,rating INTEGER,note TEXT,PRIMARY KEY(pack,item));
+    CREATE TABLE IF NOT EXISTS adoption_undo(pack TEXT PRIMARY KEY, revision TEXT NOT NULL, changes TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS delivery_batches(
+        id TEXT PRIMARY KEY, kind TEXT NOT NULL, title TEXT NOT NULL, options TEXT NOT NULL,
+        destination TEXT NOT NULL, output TEXT, state TEXT NOT NULL, problem TEXT,
+        started INTEGER NOT NULL, updated INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 1);
+    CREATE TABLE IF NOT EXISTS delivery_items(
+        batch TEXT NOT NULL, seq INTEGER NOT NULL, photo_id TEXT NOT NULL, digest TEXT NOT NULL,
+        original TEXT NOT NULL, group_key TEXT NOT NULL, target TEXT, checkpoint TEXT, state TEXT NOT NULL, problem TEXT,
+        PRIMARY KEY(batch,seq), UNIQUE(batch,photo_id));
     CREATE TEMP TABLE vector_revision(token INTEGER);
     INSERT INTO vector_revision VALUES(random());").map_err(|e|e.to_string())?;
     for action in ["INSERT", "UPDATE", "DELETE"] {

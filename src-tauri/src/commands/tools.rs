@@ -1,8 +1,8 @@
 use crate::{
     commands::run_blocking,
     core::{
-        copy_picks::copy_picks_impl,
         db::DbState,
+        delivery,
         export::{
             import_external_decisions_impl, read_export_rows, read_xmp_rows,
             sync_inplace_xmp_sidecars, write_export_rows,
@@ -11,6 +11,7 @@ use crate::{
         paths::{cache_directory, library_photo_path},
         proofing::export_proofing_pack_impl,
         protocol::{clear_preview_sources, evict_preview_paths, PreviewState},
+        replies,
         secondary::{
             close_secondary_window, is_secondary_window_open, open_secondary_window,
             sync_secondary_window, SecondaryDisplayManager,
@@ -236,11 +237,7 @@ pub async fn copy_picks_to_folder(
     request: CopyPicksRequest,
 ) -> Result<CopyPicksResult, String> {
     let task = db.task(Path::new(&root))?;
-    run_blocking(move || {
-        crate::core::portable::verify_sources(&task, Path::new(&root), &request.relative_paths)?;
-        copy_picks_impl(Path::new(&root), request, Some(&app))
-    })
-    .await
+    run_blocking(move || delivery::copy(&task, Path::new(&root), request, Some(&app))).await
 }
 
 #[tauri::command]
@@ -719,4 +716,115 @@ pub async fn client_feedback(
         })
     })
     .await
+}
+
+#[tauri::command]
+pub async fn client_comparison(
+    db: State<'_, DbState>,
+    root: String,
+    pack: Option<String>,
+) -> Result<replies::Comparison, String> {
+    let db = db.task(Path::new(&root))?;
+    run_blocking(move || {
+        db.with_manifest(Path::new(&root), |c, _| {
+            replies::comparison(c, pack.as_deref())
+        })
+    })
+    .await
+}
+#[tauri::command]
+pub async fn adopt_replies(
+    db: State<'_, DbState>,
+    root: String,
+    request: replies::Request,
+) -> Result<Vec<replies::Change>, String> {
+    let db = db.task(Path::new(&root))?;
+    run_blocking(move || replies::apply(&db, Path::new(&root), &request)).await
+}
+#[tauri::command]
+pub async fn delivery_history(
+    db: State<'_, DbState>,
+    root: String,
+) -> Result<Vec<delivery::Summary>, String> {
+    let db = db.task(Path::new(&root))?;
+    run_blocking(move || delivery::history(&db, Path::new(&root))).await
+}
+#[tauri::command]
+pub async fn resume_delivery(
+    db: State<'_, DbState>,
+    app: AppHandle,
+    root: String,
+    id: String,
+    destination: String,
+    reissue: bool,
+) -> Result<String, String> {
+    let db = db.task(Path::new(&root))?;
+    run_blocking(move || {
+        delivery::retry(&db, Path::new(&root), id, destination, reissue, Some(&app))
+    })
+    .await
+}
+#[tauri::command]
+pub fn pause_delivery(db: State<'_, DbState>, root: String) -> Result<(), String> {
+    db.task(Path::new(&root))?.delivery.pause()
+}
+#[tauri::command]
+pub async fn open_delivery_folder(
+    db: State<'_, DbState>,
+    root: String,
+    id: String,
+) -> Result<(), String> {
+    let db = db.task(Path::new(&root))?;
+    run_blocking(move || {
+        let (kind, path): (String, String) = db.with_manifest(Path::new(&root), |c, _| {
+            c.query_row(
+                "SELECT kind,output FROM delivery_batches WHERE id=?1 AND output IS NOT NULL",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .map_err(|_| "找不到完成的交付位置".to_string())
+        })?;
+        let mut folder = PathBuf::from(path);
+        if kind != "copy" {
+            folder.pop();
+        }
+        if !folder.is_absolute()
+            || !folder
+                .symlink_metadata()
+                .is_ok_and(|m| m.file_type().is_dir())
+        {
+            return Err("輸出位置離線或已變更，請連接原磁碟".into());
+        }
+        #[cfg(windows)]
+        {
+            windows_shell_open(windows_display_path(&folder).as_os_str())
+        }
+        #[cfg(not(windows))]
+        {
+            let program = if cfg!(target_os = "macos") {
+                "/usr/bin/open"
+            } else {
+                "xdg-open"
+            };
+            if !Command::new(program)
+                .arg(folder)
+                .status()
+                .map_err(|e| e.to_string())?
+                .success()
+            {
+                return Err("無法開啟交付資料夾".into());
+            }
+            Ok(())
+        }
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn delivery_progress(
+    db: State<'_, DbState>,
+    root: String,
+) -> Result<delivery::Progress, String> {
+    let db = db.task(Path::new(&root))?;
+    run_blocking(move || delivery::progress(&db, Path::new(&root))).await
 }

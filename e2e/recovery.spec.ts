@@ -33,6 +33,7 @@ test("offline launch is quiet and unsigned clients get a download link on the ne
   await expect(page.getByRole("dialog", { name: "有新版本可用" })).toHaveCount(0);
   await page.evaluate(() => localStorage.setItem("mock-update", "unsigned"));
   await page.reload();
+  await expect(page.locator("body")).toHaveAttribute("data-update-checks", "1", { timeout: 15000 });
   const modal = page.getByRole("dialog", { name: "有新版本可用" });
   await expect(modal.getByRole("button", { name: "前往下載" })).toBeVisible();
   await expect(modal.getByRole("button", { name: "立即更新" })).toHaveCount(0);

@@ -116,6 +116,7 @@ const AiBatchApplyDialog = lazy(() =>
     default: module.AiBatchApplyDialog,
   })),
 );
+const ClientDelivery = lazy(() => import("./components/dialogs/ClientDelivery").then(module => ({ default: module.ClientDelivery })));
 const CopyPicksDialog = lazy(() =>
   import("./components/dialogs/CopyPicksDialog").then((module) => ({
     default: module.CopyPicksDialog,
@@ -281,6 +282,7 @@ export default function App() {
   const [analyticsOpen, setAnalyticsOpen] = useState(false);
   const [peopleDialogOpen, setPeopleDialogOpen] = useState(false);
   const [iptcDialogOpen, setIptcDialogOpen] = useState(false);
+  const [clientMode, setClientMode] = useState<"compare" | "history" | null>(null);
   const [proofingPackOpen, setProofingPackOpen] = useState(false);
   const [recordingHardwareAction, setRecordingHardwareAction] = useState<HardwareAction | null>(null);
   const [secondaryOpen, setSecondaryOpen] = useState(false);
@@ -730,7 +732,7 @@ export default function App() {
   }
 
   async function scan(folder: string) {
-    if (closingRef.current || reviewSyncOpen || installingUpdate) return;
+    if (closingRef.current || clientMode || proofingPackOpen || copyingPicks || reviewSyncOpen || installingUpdate) return;
     if (scanInProgressRef.current) {
       setStatus("圖庫正在更新；完成後即可重新整理。");
       return;
@@ -944,7 +946,7 @@ export default function App() {
   }, [current?.relativePath, filter, photos.length, reviewSession?.id, reviewSession?.pausedAt, reviewed, root, stats.all, portableView, resumeOffer]);
 
   async function closeForHandoff(showResult: boolean, alias = deviceLabel()) {
-    if (!root || reviewSyncOpen || closingRef.current || saving || scanning || backupBusy) return false;
+    if (!root || clientMode || proofingPackOpen || copyingPicks || reviewSyncOpen || closingRef.current || saving || scanning || backupBusy) return false;
     closingRef.current = true;
     setClosing(true);
     setHandoffError("");
@@ -1945,7 +1947,7 @@ export default function App() {
 
   async function installSignedUpdate() {
     if (installingUpdate || closingRef.current) return;
-    if (backupBusy || saving || scanning || copyingPicks || analyzingAi || indexingSemantic || clusteringPeople || reviewSyncOpen || deliveryReport) {
+    if (backupBusy || saving || scanning || copyingPicks || analyzingAi || indexingSemantic || clusteringPeople || clientMode || proofingPackOpen || reviewSyncOpen || deliveryReport) {
       setUpdateError("還有工作進行中，請等候完成或取消後再安裝。");
       return;
     }
@@ -2035,12 +2037,12 @@ export default function App() {
     },
   });
 
-  const dialogOpen = Boolean(deliveryReport) || reviewSyncOpen || handoffOpen || closing || ingest.panel !== null || aiBatchDialogOpen || copyPicksOpen || analyticsOpen ||
+  const dialogOpen = Boolean(clientMode || deliveryReport) || reviewSyncOpen || handoffOpen || closing || ingest.panel !== null || aiBatchDialogOpen || copyPicksOpen || analyticsOpen ||
     peopleDialogOpen || iptcDialogOpen || proofingPackOpen;
   const backupBusy = ingest.running || ingest.checkingEject || ingest.checkingRecovery || ingest.creatingFolder;
   const windowCloseRef = useRef<() => Promise<boolean>>(async () => true);
   windowCloseRef.current = async () => {
-    if (deliveryReport || installingUpdate || reviewSyncOpen || closingRef.current || saving || scanning || backupBusy || copyingPicks) {
+    if (deliveryReport || clientMode || proofingPackOpen || installingUpdate || reviewSyncOpen || closingRef.current || saving || scanning || backupBusy || copyingPicks) {
       notify("仍有工作進行中，請等候完成或取消後再關閉。");
       return false;
     }
@@ -2081,6 +2083,15 @@ export default function App() {
   } : undefined;
   const commandPaletteItems = useCommandPaletteItems({
     deliveryActions: [
+      { id: "action:client-compare", label: "比對與採用客戶回覆…", group: "交付", disabled: !root || scanning || saving || copyingPicks,
+        onSelect: () => {
+          const generation = libraryGenerationRef.current;
+          void flushNotes().then(() => {
+            if (generation === libraryGenerationRef.current && !closingRef.current) setClientMode("compare");
+          }).catch(() => notify("備註尚未儲存，請完成後再比對。"));
+        } },
+      { id: "action:delivery-history", label: "交付紀錄與續傳…", group: "交付", disabled: !root || scanning || saving || copyingPicks,
+        onSelect: () => setClientMode("history") },
       { id: "action:client-import", label: "匯入客戶回覆（JSON）…", group: "交付", disabled: !root || scanning || saving, onSelect: () => void importExternalDecisions("json") },
       { id: "action:client-replies", label: "查看已保存的客戶回覆…", group: "交付", disabled: !root || scanning, onSelect: () => void showFeedback() },
       ...(lastFailure ? [{ id: "action:xmp-errors", label: "查看 XMP 失敗清單…", group: "交付", onSelect: () => reportDelivery(lastFailure) }] : []),
@@ -2895,12 +2906,27 @@ export default function App() {
         </Suspense>
       )}
 
+      {clientMode && root && <Suspense fallback={null}>
+        <ClientDelivery root={root} mode={clientMode} photos={photos} onClose={() => setClientMode(null)}
+          onChange={changes => {
+            const touched = new Set(changes.map(change => change.path));
+            setLibrary(library => ({
+              ...library,
+              photos: applyPhotoChanges(library.photos, library.photoIndex,
+                changes.map(({ path, after }) => ({ paths: [path], patch: after }))),
+            }));
+            setUndoStack(stack => stack.filter(action => !action.photos.some(p => touched.has(p.relativePath))));
+            if (autoSyncXmp) queueXmp([...touched]);
+            setStatus("已更新 " + changes.length + " 張照片，可在客戶回覆比對復原最近一次採用。");
+          }} />
+      </Suspense>}
       {copyPicksOpen && (
         <Suspense fallback={null}>
           <CopyPicksDialog
             open={copyPicksOpen}
             photos={photos}
             visiblePhotos={visible}
+            onPause={() => void tauriApi.pauseDelivery(root).catch(e => notify(String(e)))}
             copying={copyingPicks}
             progress={copyPicksProgress}
             lastResult={copyPicksResult}

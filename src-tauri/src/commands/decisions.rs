@@ -682,11 +682,46 @@ pub async fn save_burst_best_frame(
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ReviewEdit {
-    relative_path: String,
-    decision: Option<String>,
-    rating: Option<u8>,
-    color_label: Option<String>,
-    note: Option<String>,
+    pub(crate) relative_path: String,
+    pub(crate) decision: Option<String>,
+    pub(crate) rating: Option<u8>,
+    pub(crate) color_label: Option<String>,
+    pub(crate) note: Option<String>,
+}
+
+pub(crate) fn write_edits(
+    tx: &rusqlite::Transaction<'_>,
+    edits: &[ReviewEdit],
+) -> Result<(), String> {
+    let batch = history_batch_id();
+    for edit in edits {
+        let path = &edit.relative_path;
+        let (before, stars) = current_decision(tx, path)?;
+        let decision = edit.decision.as_deref().unwrap_or(&before);
+        let rating = edit.rating.unwrap_or(stars);
+        let color = match &edit.color_label {
+            Some(s) => s.clone(),
+            None => current_color_label(tx, path)?,
+        };
+        tx.execute(
+            "INSERT INTO decisions(relative_path,decision,rating,color_label,note,updated_at)
+        VALUES(?1,?2,?3,?4,COALESCE(?5,''),unixepoch())
+        ON CONFLICT(relative_path) DO UPDATE SET decision=excluded.decision,rating=excluded.rating,
+        color_label=excluded.color_label,note=COALESCE(?5,decisions.note),updated_at=unixepoch()",
+            params![path, decision, rating, color, edit.note],
+        )
+        .map_err(|e| e.to_string())?;
+        if decision != before || stars != rating {
+            record_decision_history(tx, &batch, path, &before, decision, stars, rating)?;
+        }
+        if cfg!(target_os = "macos")
+            && (edit.decision.is_some() || edit.color_label.is_some() || edit.rating.is_some())
+        {
+            tx.execute("INSERT OR REPLACE INTO native_sync_queue(relative_path,decision,color_label,queued_at)
+            VALUES(?1,?2,?3,unixepoch())",params![path,decision,color]).map_err(|e|e.to_string())?;
+        }
+    }
+    Ok(())
 }
 
 // One UI action always crosses the commit boundary as one unit.
@@ -712,30 +747,11 @@ fn commit_review(db: &DbState, root: &Path, edits: Vec<ReviewEdit>) -> Result<()
             return Err("批次包含重複路徑或無效的審片資料".into());
         }
     }
-    db.with_manifest(root,|conn,_|{
-    let tx=conn.transaction().map_err(|e|e.to_string())?;
-    let batch=history_batch_id();
-    for edit in &edits {
-       let path=&edit.relative_path;
-       let (before,stars)=current_decision(&tx,path)?;
-       let decision=edit.decision.as_deref().unwrap_or(&before);
-       let rating=edit.rating.unwrap_or(stars);
-       let color=match &edit.color_label{Some(s)=>s.clone(),None=>current_color_label(&tx,path)?};
-       tx.execute("INSERT INTO decisions(relative_path,decision,rating,color_label,note,updated_at)
-        VALUES(?1,?2,?3,?4,COALESCE(?5,''),unixepoch())
-        ON CONFLICT(relative_path) DO UPDATE SET decision=excluded.decision,rating=excluded.rating,
-        color_label=excluded.color_label,note=COALESCE(?5,decisions.note),updated_at=unixepoch()",
-        params![path,decision,rating,color,edit.note]).map_err(|e|e.to_string())?;
-       if decision!=before || stars!=rating{
-          record_decision_history(&tx,&batch,path,&before,decision,stars,rating)?;
-       }
-       if cfg!(target_os="macos") && (edit.decision.is_some() || edit.color_label.is_some() || edit.rating.is_some()){
-          tx.execute("INSERT OR REPLACE INTO native_sync_queue(relative_path,decision,color_label,queued_at)
-            VALUES(?1,?2,?3,unixepoch())",params![path,decision,color]).map_err(|e|e.to_string())?;
-       }
-    }
-    tx.commit().map_err(|e|e.to_string())
- })
+    db.with_manifest(root, |conn, _| {
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        write_edits(&tx, &edits)?;
+        tx.commit().map_err(|e| e.to_string())
+    })
 }
 
 #[tauri::command]

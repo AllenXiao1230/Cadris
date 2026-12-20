@@ -1,20 +1,19 @@
-2026-12-18 13:48:30+08:00
+2026-12-20 19:31:00+08:00
 
-本文件只反映撰寫當時的狀態。接手前請重新核對工作目錄、分支、標籤、PR、議題、CI 與 GitHub Release。
+以下狀態只反映撰寫時間。接手前請重新核對工作目錄、分支、標籤、PR、議題、CI 與 GitHub Release。
 
 ## 目前進度
 
-已依 [v1.7.0 完整檢查](docs/v1.7.0-project-review.md)處理 24 項問題，準備從 master 提交 v1.7.1。版本判斷與測試見 [任務 53](docs/task-log.md)，細節見[修復對照](docs/v1.7.1-verification.md)及[發行說明](docs/release-notes/v1.7.1.md)。
+v1.7.1 已發布並核對附件與更新簽章。本次在 master 完成 v1.8.0 客戶交付流程，準備提交發布。見[工作流程](docs/v1.8.0-client-delivery.md)、[任務 54](docs/task-log.md)、[架構](docs/architecture.md)及[發行說明](docs/release-notes/v1.8.0.md)。
 
 ## 接手核對
 
-- 以推送的提交 SHA 查閱 CI & Release 工作流程，依 [版本規範](docs/versioning.md)由 CI 建立標籤。發布後可按 [實機檢查表](docs/release-smoke-test.md)驗證附件、更新與跨裝置流程。
-- 關注 macOS Finder、原生 WebKit、不同縮放倍率、實體 SSD 與讀卡機。Windows 本機的瀏覽器與暫存檔測試範圍見修復對照。
-- 留意 RustSec 對 chrono 和 fxhash 的維護警告。後者經 tokenizers 間接引入。
+- 以實際推送 SHA 查詢 CI & Release，核對三平台建置、公開附件和三份更新簽章。依[版本規範](docs/versioning.md)交給 CI 建立標籤。
+- 下次實機驗收按[檢查表](docs/release-smoke-test.md)執行，尤其要測外接 SSD 跨機交接、暫停續作、恢復前的目標核對和復原衝突。建置成功與附件雜湊無法取代安裝後驗收。
+- 目前支援本機與直連 SSD。未來 NAS 需分離媒體與狀態服務，保留單一寫入者。留意 chrono 與 fxhash 停止維護警告。
 
 ## Suggested Skills
 
-- 發行與安裝檔核對使用 cadris-release-check、cadris-native-platform。
-- 圖庫交接、備份及交付驗證使用 cadris-backup-integrity、cadris-metadata-color、cadris-tauri-contracts。
-- 跨平台顯示、AI 與介面回歸使用 cadris-loupe-gpu、cadris-image-performance、cadris-offline-ai、playwright-interactive。
-- 提交前依 handoff 更新本文件。
+- 發行與跨平台核對使用 cadris-release-check、cadris-native-platform。
+- 交付與圖庫使用 cadris-backup-integrity、cadris-metadata-color、cadris-tauri-contracts、rust-best-practices。
+- 介面驗收使用 impeccable、playwright-interactive，提交前依 handoff 更新本文件。

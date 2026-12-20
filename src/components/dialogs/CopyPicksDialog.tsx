@@ -19,6 +19,7 @@ type CopyPicksDialogProps = {
   lastResult: CopyPicksResult | null;
   onStartCopy: (params: { destination: string; relativePaths: string[]; preserveStructure: boolean }) => void;
   onClose: () => void;
+  onPause: () => void;
 };
 
 export function CopyPicksDialog({
@@ -29,6 +30,7 @@ export function CopyPicksDialog({
   progress,
   lastResult,
   onStartCopy,
+  onPause,
   onClose,
 }: CopyPicksDialogProps) {
   const [scope, setScope] = useState<CopyScope>("keep");
@@ -205,6 +207,7 @@ export function CopyPicksDialog({
         </div>
 
         <div className="modal-dialog-footer">
+          {copying && <button type="button" onClick={onPause}>暫停交付</button>}
           <button type="button" disabled={copying} onClick={onClose}>關閉</button>
           <button
             type="button"
